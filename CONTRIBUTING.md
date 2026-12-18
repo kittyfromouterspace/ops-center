@@ -15,7 +15,8 @@ mix test
 ## Before you open a pull request
 
 - Run the quality gate: `scripts/quality.sh precommit` while iterating and
-  `scripts/quality.sh gate` before pushing. CI runs the same gate.
+  `scripts/quality.sh gate` before pushing. There is no hosted CI: the
+  gate on your machine is the check, and maintainers re-run it locally.
 - Write or update a failing test first for behaviour changes, and always for
   anything under `risk_paths` in `.opscenter/repo.json`.
 - Keep the change focused; describe what and why in the PR.

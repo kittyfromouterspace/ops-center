@@ -72,6 +72,10 @@ playbooks under `infrastructure/runbooks/`.
 
 Current release: **v1.1.0** (see `docs/upgrading.md` when coming from an
 earlier version). Apache-2.0 — see `LICENSE` and `NOTICE`.
+
+OpsCenter is distributed as source only: there are no prebuilt binaries,
+images or GitHub releases, and no hosted CI. Every installation builds its
+own release from a tagged checkout.
 The `ops-center-mgmt` template is yours to fork: everything
 organisation-specific (domains, hosts, credentials, Jira/GitHub wiring)
 belongs in your fork, never upstream.

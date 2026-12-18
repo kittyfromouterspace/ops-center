@@ -72,9 +72,9 @@ live in the quality gate). Run the profiles deliberately:
 and reports what it touched; `scripts/quality.sh gate` runs everything back to
 back before a PR.
 
-CI runs the same gate on every push and pull request (`.github/workflows/quality-gate.yml`);
-protect `main` by requiring its `ops-center/quality-gate` status in your
-repository settings.
+The public repositories run no hosted CI (GitHub Actions is disabled: a CI
+that runs on pull requests executes untrusted code). The gate runs locally;
+if your fork wants CI, run the same command on infrastructure you control.
 
 Note: Colocated Phoenix hooks (in `lib/`) require `mix compile` before `mix assets.deploy` to generate the hook JS files.
 
