@@ -33,6 +33,9 @@ vault_fusebox_ops_center_cookie: "CHANGEME"
 vault_fusebox_mgmt_cookie: "CHANGEME"
 vault_discord_webhook_url: "CHANGEME"
 vault_github_webhook_secret: "CHANGEME"
+# Port-knocking sequence (B-4963), only used when
+# external_access.ssh.knock.enabled: 3 or more distinct TCP ports.
+vault_ssh_knock_sequence: []
 vault_release_cookie: "CHANGEME"
 vault_tarsnap_key: "CHANGEME"
 vault_fusebox_replication_private_key: "CHANGEME"

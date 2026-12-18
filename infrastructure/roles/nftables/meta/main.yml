@@ -1,0 +1,4 @@
+---
+# B-4963: validate external_access (and run the lockout guard) first.
+dependencies:
+  - role: external_access

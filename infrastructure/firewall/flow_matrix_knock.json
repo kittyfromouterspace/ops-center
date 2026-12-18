@@ -1,0 +1,8 @@
+{
+  "extends": "flow_matrix.json",
+  "description": "Scenario: port knocking enabled (render-vars-knock.yml). A first packet from any source, allowed or not, is dropped on the SSH port and on every knock port; only a source that completed the sequence (not modelled: dynamic sets start empty) may connect.",
+  "allow": {
+    "internet_admin": ["tcp/80", "tcp/443", "udp/51820"]
+  },
+  "probe": ["tcp/7001", "tcp/7002", "tcp/7003"]
+}

@@ -62,14 +62,32 @@ template to copy from.
    Keep the files next to your inventory and nothing else is needed;
    otherwise pass `-e ops_vars_dir=/path/to/group_vars`.
 
-3. Provision servers (run playbooks from `infrastructure/`, where
+3. Decide external access (`external_access` in `group_vars/all.yml`,
+   required): the public SSH port, the networks allowed to reach it
+   (`sources`: CIDRs or `["any"]`) and optional port knocking. Every host
+   role reads it: sshd, both firewall profiles, fail2ban. Safety nets:
+   - onboarding refuses an empty or invalid policy;
+   - a lockout guard refuses a policy that excludes the machine running
+     Ansible;
+   - a firewall change that blocks a fresh SSH login is rolled back
+     automatically;
+   - moving the port requires `-e ssh_transition_port=<current port>` for one
+     run.
+
+   With knocking enabled, the sequence lives in the vault
+   (`vault_ssh_knock_sequence`). People and Ansible knock with
+   `scripts/ssh-knock.sh`: export `OPS_SSH_KNOCK` and set the ProxyCommand
+   shown in the example `all.yml`. Knocking reduces noise; it is not
+   authentication.
+
+4. Provision servers (run playbooks from `infrastructure/`, where
    `ansible.cfg` sets the roles path):
    ```bash
    cd ../ops-center/infrastructure
    ansible-playbook -i ../../ops-center-mgmt/ansible/inventories/production/hosts.yml playbooks/site.yml
    ```
 
-4. Deploy projects:
+5. Deploy projects:
    ```bash
    # Deploy all projects
    ansible-playbook -i ../../ops-center-mgmt/ansible/inventories/production/hosts.yml playbooks/deploy-all.yml
@@ -78,12 +96,12 @@ template to copy from.
    ansible-playbook -i ../../ops-center-mgmt/ansible/inventories/production/hosts.yml playbooks/deploy-project.yml -e project=ops_center
    ```
 
-5. Rolling deploy:
+6. Rolling deploy:
    ```bash
    ansible-playbook -i ../../ops-center-mgmt/ansible/inventories/production/hosts.yml playbooks/rolling-deploy.yml -e project=other_app
    ```
 
-6. Maintenance mode:
+7. Maintenance mode:
    ```bash
    # Drain server1
    ansible-playbook -i ../../ops-center-mgmt/ansible/inventories/production/hosts.yml playbooks/maintenance.yml -e target=server1 -e state=drain
@@ -161,17 +179,17 @@ The build container is always running and accessible via WireGuard at 10.80.1.10
 1. Build new release on build container
 2. Stop VM on server1
 3. Wait for connections to drain (30s)
-4. Start new VM on server1
-5. Wait for health check to pass
-6. Repeat for server2
+5. Start new VM on server1
+6. Wait for health check to pass
+7. Repeat for server2
 
 ## Maintenance Mode
 
 1. Disable HAProxy backends for this server's services
 2. Wait for existing connections to drain
 3. Stop all VMs
-4. Server can be taken offline
-5. When ready, restart VMs (Fusebox re-enables HAProxy backends)
+5. Server can be taken offline
+6. When ready, restart VMs (Fusebox re-enables HAProxy backends)
 
 ## Monitoring
 

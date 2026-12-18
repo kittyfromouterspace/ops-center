@@ -23,12 +23,33 @@ defmodule OpsCenter.Firewall.Check do
           got: term()
         }
 
-  @doc "Load the matrix JSON."
+  @doc """
+  Load the matrix JSON. A matrix may name a base with `"extends"` (a path
+  relative to itself): its zones and allows replace the base's per zone, its
+  probes are added. Used for scenario matrices (port knocking, the minimal
+  host profile) that differ from the main matrix in a few cells.
+  """
   @spec load_matrix(Path.t()) :: map()
   # sobelow_skip ["Traversal.FileModule"]
   # The path comes from the operator's command line or the repo default, never
   # from a request.
-  def load_matrix(path), do: path |> File.read!() |> Jason.decode!()
+  def load_matrix(path) do
+    matrix = path |> File.read!() |> Jason.decode!()
+
+    case Map.pop(matrix, "extends") do
+      {nil, m} ->
+        m
+
+      {base_path, m} ->
+        base = load_matrix(Path.join(Path.dirname(path), base_path))
+
+        base
+        |> Map.merge(Map.drop(m, ["zones", "allow", "probe"]))
+        |> Map.put("zones", Map.merge(base["zones"] || %{}, m["zones"] || %{}))
+        |> Map.put("allow", Map.merge(base["allow"] || %{}, m["allow"] || %{}))
+        |> Map.put("probe", Enum.uniq((base["probe"] || []) ++ (m["probe"] || [])))
+    end
+  end
 
   @doc """
   Run the check. `opts[:wan]` names the interface that stands for the

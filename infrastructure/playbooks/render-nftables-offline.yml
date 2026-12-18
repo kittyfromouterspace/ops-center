@@ -8,7 +8,9 @@
 # Usage:
 #   ansible-playbook -i inventories/example/hosts.yml \
 #     playbooks/render-nftables-offline.yml \
-#     -e nft_render_host=server1 -e nft_render_dest=/tmp/out.conf
+#     -e nft_render_host=server1 -e nft_render_dest=/tmp/out.conf \
+#     [-e nft_render_template=nftables-sentinel.conf.j2] [-e @vars.yml]
+# The gate runs every scenario in infrastructure/firewall/scenarios.json.
 
 - name: Render the nftables ruleset offline for the invariant checker
   hosts: "{{ nft_render_host | default('none') }}"
@@ -23,7 +25,7 @@
 
     - name: Render the ruleset template
       ansible.builtin.template:
-        src: "{{ playbook_dir }}/../roles/nftables/templates/nftables.conf.j2"
+        src: "{{ playbook_dir }}/../roles/nftables/templates/{{ nft_render_template | default('nftables.conf.j2') }}"
         dest: "{{ nft_render_dest }}"
         mode: "0644"
       delegate_to: localhost

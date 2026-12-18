@@ -28,7 +28,6 @@ node_version: "22"
 
 admin_ssh_keys: []
 
-ssh_port: 22
 
 firewall_extra_service_ports: []
 

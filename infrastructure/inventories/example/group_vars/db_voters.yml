@@ -4,7 +4,6 @@
 # first run use the provider's initial login (e.g. -u root) instead.
 ansible_user: ops
 ansible_python_interpreter: /usr/bin/python3
-ssh_port: 22
 wireguard_port: 51820
 
 host_capabilities: [postgres_voter, tarsnap_backup]

@@ -4,8 +4,10 @@
 # This file replaces UFW with a declarative, minimal ruleset.
 
 flush ruleset
+{% import '_ssh_wan.j2' as ssh_wan with context %}
 
 table inet filter {
+{{ ssh_wan.sets() }}
     chain input {
         type filter hook input priority 0; policy drop;
 
@@ -25,8 +27,9 @@ table inet filter {
         ip protocol icmp accept
         ip6 nexthdr icmpv6 accept
 
-        # External: SSH, HTTP, HTTPS.
-        #
+{{ ssh_wan.rules() }}
+
+        # External: public web ports (SSH is above, from external_access).
         iif {{ ansible_facts.default_ipv4.interface }} tcp dport { {{ nftables_wan_tcp_ports }} } accept
 
         # WireGuard

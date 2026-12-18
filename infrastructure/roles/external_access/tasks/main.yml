@@ -1,0 +1,139 @@
+---
+# B-4963: validate the external access policy before anything renders it into
+# sshd or nftables, and refuse to lock the operator out.
+#
+# A dependency of the nftables and ssh_hardening roles (meta/main.yml), so it
+# runs once per host per play, before either touches the host.
+
+- name: The external access policy is set (onboarding parameter)
+  ansible.builtin.assert:
+    that:
+      - external_access is defined
+      - external_access.ssh is defined
+      - external_access.ssh.port is defined
+      - external_access.ssh.sources is defined
+      - external_access.ssh.sources is iterable
+      - external_access.ssh.sources is not string
+      - external_access.ssh.sources | length > 0
+    fail_msg: >-
+      external_access.ssh is not set for {{ inventory_hostname }}. Choose who
+      may reach SSH from the internet in your inventory (group_vars/all.yml):
+      `external_access.ssh.sources` is a list of CIDRs (e.g. your office or VPN
+      egress, "203.0.113.0/24") or ["any"]. An empty list is refused on
+      purpose: this is a decision, not a default. See the example inventory.
+    quiet: true
+
+- name: SSH sources are CIDRs or a lone "any"
+  ansible.builtin.assert:
+    that:
+      - >-
+        external_access.ssh.sources
+        | reject('match', '^any$')
+        | reject('match', '^(\d{1,3}\.){3}\d{1,3}(/(\d|[12]\d|3[0-2]))?$')
+        | reject('match', '^[0-9a-fA-F:]*:[0-9a-fA-F:]*(/(\d{1,2}|1[01]\d|12[0-8]))?$')
+        | list | length == 0
+      - "'any' not in external_access.ssh.sources or external_access.ssh.sources | length == 1"
+    fail_msg: >-
+      external_access.ssh.sources must hold IPv4/IPv6 addresses or CIDRs, or
+      the single entry "any" (not mixed with CIDRs). Got:
+      {{ external_access.ssh.sources }}
+    quiet: true
+
+- name: The SSH port is valid and not also a public web port
+  ansible.builtin.assert:
+    that:
+      - external_access.ssh.port | int >= 1
+      - external_access.ssh.port | int <= 65535
+      - (external_access.ssh.port | string) not in (nftables_wan_tcp_ports | default('') | string).split(',') | map('trim') | list
+    fail_msg: >-
+      external_access.ssh.port ({{ external_access.ssh.port }}) must be 1-65535
+      and must not appear in nftables_wan_tcp_ports
+      ({{ nftables_wan_tcp_ports | default('') }}): ports listed there are open
+      to the whole internet and would bypass external_access.ssh.sources.
+    quiet: true
+
+- name: Moving the SSH port needs the transition step
+  ansible.builtin.assert:
+    that:
+      - >-
+        ansible_port is not defined
+        or (ansible_port | int) == (external_access.ssh.port | int)
+        or (ssh_transition_port is defined and (ssh_transition_port | int) == (ansible_port | int))
+    fail_msg: >-
+      This run connects on port {{ ansible_port | default('?') }} but
+      external_access.ssh.port is {{ external_access.ssh.port }}. Moving the
+      port in one pass would close the port this run depends on. Run once with
+      -e ssh_transition_port={{ ansible_port | default('?') }} (both ports stay
+      open), verify `ssh -p {{ external_access.ssh.port }}` works, then set
+      ansible_port: {{ external_access.ssh.port }} in hosts.yml and run again
+      without the transition port.
+    quiet: true
+
+- name: Port-knocking sequence is usable
+  ansible.builtin.assert:
+    that:
+      - vault_ssh_knock_sequence is defined
+      - vault_ssh_knock_sequence | length >= 3
+      - vault_ssh_knock_sequence | unique | length == vault_ssh_knock_sequence | length
+      - vault_ssh_knock_sequence | map('int') | select('ge', 1) | select('le', 65535) | list | length == vault_ssh_knock_sequence | length
+      - (external_access.ssh.port | int) not in (vault_ssh_knock_sequence | map('int') | list)
+      - (ssh_transition_port | default(0) | int) not in (vault_ssh_knock_sequence | map('int') | list)
+      - >-
+        vault_ssh_knock_sequence | map('string')
+        | intersect((nftables_wan_tcp_ports | default('') | string).split(',') | map('trim') | list)
+        | length == 0
+    fail_msg: >-
+      external_access.ssh.knock.enabled is true, so the vault needs
+      vault_ssh_knock_sequence: at least 3 distinct TCP ports (1-65535), none
+      of them the SSH port, the transition port or a public web port.
+    quiet: true
+  when: external_access.ssh.knock.enabled | default(false) | bool
+
+# Lockout guard: the address this host sees our SSH connection come from must
+# be allowed, unless the connection runs over the WireGuard mesh (host-to-host
+# SSH on the mesh is not governed by external_access).
+- name: Read the address of the current SSH connection
+  ansible.builtin.command: printenv SSH_CLIENT
+  become: false
+  register: external_access_ssh_client
+  changed_when: false
+  failed_when: false
+  check_mode: false
+  when: "'any' not in external_access.ssh.sources"
+
+- name: Lockout guard — this controller's address is an allowed SSH source
+  ansible.builtin.command:
+    argv: "{{ external_access_guard_argv + external_access.ssh.sources }}"
+  vars:
+    external_access_guard_argv:
+      - python3
+      - -c
+      - |
+        import ipaddress, sys
+        ip = ipaddress.ip_address(sys.argv[1])
+        nets = [ipaddress.ip_network(n, strict=False) for n in sys.argv[2:]]
+        sys.exit(0 if any(ip in n for n in nets) else 1)
+      - "{{ external_access_ssh_client.stdout.split()[0] }}"
+      - "{{ nftables_mesh_cidr | default('10.80.0.0/16') }}"
+      - "{{ topology_bridge_prefix | default('172.20') }}.0.0/16"
+  register: external_access_guard
+  changed_when: false
+  failed_when: false
+  check_mode: false
+  when:
+    - "'any' not in external_access.ssh.sources"
+    - external_access_ssh_client.stdout | default('') | length > 0
+    - not (external_access_skip_lockout_guard | bool)
+
+- name: Refuse to cut off this controller
+  ansible.builtin.fail:
+    msg: >-
+      This run connects to {{ inventory_hostname }} from
+      {{ external_access_ssh_client.stdout.split()[0] }}, which is not in
+      external_access.ssh.sources ({{ external_access.ssh.sources | join(', ') }}).
+      Applying the policy would block new SSH connections from here. Add this
+      address (or its network) to the sources, run from an allowed network, or
+      — only with console access — pass -e external_access_skip_lockout_guard=true.
+  when:
+    - external_access_guard.rc is defined
+    - external_access_guard.rc != 0

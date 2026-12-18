@@ -25,9 +25,13 @@ table inet filter {
         ip protocol icmp accept
         ip6 nexthdr icmpv6 accept
 
-        # External: SSH, HTTP, HTTPS.
-        #
-        iif eth0 tcp dport { 22, 80, 443 } accept
+        # SSH from the internet (B-4963 external_access.ssh): port(s)
+        # 22 from 203.0.113.0/24, 2001:db8:1::/48.
+        iif eth0 ip saddr { 203.0.113.0/24 } tcp dport { 22 } accept
+        iif eth0 ip6 saddr { 2001:db8:1::/48 } tcp dport { 22 } accept
+
+        # External: public web ports (SSH is above, from external_access).
+        iif eth0 tcp dport { 80, 443 } accept
 
         # WireGuard
         iif eth0 udp dport 51820 accept

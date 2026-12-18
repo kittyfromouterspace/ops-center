@@ -1,5 +1,6 @@
 ---
-ssh_port: 22
+# B-4963: from the external_access onboarding policy.
+ssh_port: "{{ external_access.ssh.port | default(22) }}"
 
 # B-2727: Ubuntu 22.10+ socket-activates sshd (ssh.socket owns the ports);
 # Debian runs ssh.service and reads Port from the sshd_config.d drop-in.

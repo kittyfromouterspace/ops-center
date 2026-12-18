@@ -42,8 +42,41 @@ cluster_vxlan_mtu: "{{ wireguard_mtu - 50 }}"
 postgresql_version: 17
 postgresql_max_connections: 500
 
-# SSH port for host administration. 22 by default; set your own.
-ssh_port: 22
+# ── External access (B-4963): an onboarding decision, no default ──────────
+# Who may reach the hosts' SSH from the internet, and on which port. Every host
+# role reads this block (sshd, nftables on both rulesets, fail2ban). Onboarding
+# refuses to run until `sources` is set, and refuses to apply a policy that
+# would cut off the machine running Ansible (lockout guard); a firewall change
+# that blocks a fresh SSH login is rolled back automatically.
+#
+#   port     the public SSH port. To move an existing fleet, run once with
+#            -e ssh_transition_port=<old port> (both stay open), verify the new
+#            one, then change ansible_port in hosts.yml and run again without it.
+#   sources  CIDRs allowed to reach SSH (IPv4 and/or IPv6: your office, VPN
+#            egress, admin home IPs), or ["any"] for the whole internet.
+#   knock    optional port knocking in front of SSH. The sequence (3+ TCP
+#            ports) goes in the vault as vault_ssh_knock_sequence; clients use
+#            infrastructure/scripts/ssh-knock.sh (see ansible_ssh_common_args
+#            below). Noise reduction, not authentication: keys and `sources`
+#            remain the controls.
+#
+# SSH between fleet hosts over the WireGuard mesh is not affected.
+external_access:
+  ssh:
+    port: 22
+    sources: []                 # REQUIRED, e.g. ["203.0.113.0/24"] or ["any"]
+    knock:
+      enabled: false
+      step_timeout: 10          # seconds allowed between two knocks
+      open_timeout: 30          # seconds to open new SSH connections after the last knock
+
+# Derived; do not set separately.
+ssh_port: "{{ external_access.ssh.port }}"
+
+# With knocking enabled, make every Ansible connection knock first (export the
+# sequence as OPS_SSH_KNOCK, comma-separated, in the shell running Ansible):
+# ansible_ssh_common_args: >-
+#   -o ProxyCommand="{{ playbook_dir }}/../scripts/ssh-knock.sh --proxy %h %p"
 
 # Databases rendered into PostgreSQL and PgBouncer. The pgbouncer
 # leader-update template renders its [databases] section from this bare

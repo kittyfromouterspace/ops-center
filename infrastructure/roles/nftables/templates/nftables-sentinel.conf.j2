@@ -7,8 +7,10 @@
 # `nftables_conf_template: nftables-sentinel.conf.j2` (playbooks/sentinel.yml).
 
 flush ruleset
+{% import '_ssh_wan.j2' as ssh_wan with context %}
 
 table inet filter {
+{{ ssh_wan.sets() }}
     chain input {
         type filter hook input priority 0; policy drop;
 
@@ -24,10 +26,10 @@ table inet filter {
         ip protocol icmp accept
         ip6 nexthdr icmpv6 accept
 
-        # SSH: target port 22 + the transition port (22) while migrating, so
-        # the old port stays reachable until 22 is verified. Drop the
+        # SSH: the target port plus the transition port while migrating, so the
+        # old port stays reachable until the new one is verified. Drop the
         # transition port in a later pass (omit ssh_transition_port).
-        iif {{ ansible_facts.default_ipv4.interface }} tcp dport { {{ ssh_port | default(22) }}{% if ssh_transition_port is defined %}, {{ ssh_transition_port }}{% endif %} } accept
+{{ ssh_wan.rules() }}
 
         # WireGuard
         iif {{ ansible_facts.default_ipv4.interface }} udp dport {{ wireguard_port | default(51820) }} accept

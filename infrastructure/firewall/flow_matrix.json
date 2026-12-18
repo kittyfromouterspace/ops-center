@@ -3,6 +3,7 @@
   "policy": {"input": "drop"},
   "zones": {
     "internet": {"iifname": "@wan", "saddr": "198.51.100.10"},
+    "internet_admin": {"iifname": "@wan", "saddr": "203.0.113.10"},
     "mesh_host": {"iifname": "wg0", "saddr": "10.80.2.1"},
     "mesh_other": {"iifname": "wg0", "saddr": "10.80.200.9"},
     "guest": {"iifname": "fc-bridge", "saddr": "172.20.1.50"},
@@ -10,7 +11,8 @@
     "remote_guest": {"iifname": "wg0", "saddr": "172.20.2.50"}
   },
   "allow": {
-    "internet": ["tcp/22", "tcp/80", "tcp/443", "udp/51820"],
+    "internet": ["tcp/80", "tcp/443", "udp/51820"],
+    "internet_admin": ["tcp/22", "tcp/80", "tcp/443", "udp/51820"],
     "mesh_host": [
       "tcp/22", "udp/4789", "tcp/4369", "tcp/9200-9210", "tcp/9090",
       "tcp/5010", "tcp/5432", "tcp/8008", "tcp/8888", "tcp/5140",
@@ -36,6 +38,7 @@
     "remote_guest": ["tcp/6432", "tcp/6433"]
   },
   "notes": {
+    "internet / internet_admin": "B-4963: WAN SSH only from external_access.ssh.sources (render-vars.yml: 203.0.113.0/24); every other internet source is dropped on the SSH port. Web and WireGuard stay public.",
     "guest_rpc tcp/9429, tcp/8008": "log store reads and the consensus REST API hairpin are for control-plane VMs only (marked taps); ordinary guests are dropped",
     "guest_rpc tcp/4369, tcp/9200-9210": "only guests whose traffic the bridge table marks as control-plane RPC; unmarked guests are dropped",
     "mesh_other": "any mesh address (e.g. an operator workstation): host-agent distribution and HTTP are reachable mesh-wide until routed guest subnets (docs/design/routed-guest-subnets.md) narrow it",

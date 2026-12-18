@@ -93,6 +93,35 @@ defmodule OpsCenter.Firewall.CheckTest do
     end
   end
 
+  describe "matrix scenarios (B-4963)" do
+    @tag :tmp_dir
+    test "a matrix can extend another and override zones, allows and probes", %{tmp_dir: dir} do
+      base = %{
+        "zones" => %{"internet" => %{"iifname" => "@wan", "saddr" => "198.51.100.10"}},
+        "allow" => %{"internet" => ["tcp/22", "tcp/443"]},
+        "probe" => ["tcp/22"]
+      }
+
+      File.write!(Path.join(dir, "base.json"), Jason.encode!(base))
+
+      File.write!(
+        Path.join(dir, "knock.json"),
+        Jason.encode!(%{
+          "extends" => "base.json",
+          "zones" => %{"internet_admin" => %{"iifname" => "@wan", "saddr" => "203.0.113.10"}},
+          "allow" => %{"internet" => ["tcp/443"], "internet_admin" => ["tcp/443"]},
+          "probe" => ["tcp/7001"]
+        })
+      )
+
+      m = Check.load_matrix(Path.join(dir, "knock.json"))
+      assert m["zones"] |> Map.keys() |> Enum.sort() == ["internet", "internet_admin"]
+      assert m["allow"]["internet"] == ["tcp/443"]
+      assert Enum.sort(m["probe"]) == ["tcp/22", "tcp/7001"]
+      refute Map.has_key?(m, "extends")
+    end
+  end
+
   describe "port-knocking rules (B-4963)" do
     # A knock ruleset: three knock ports feed timed sets; SSH is accepted only
     # from a source in the last set. The checker decides a first packet from a

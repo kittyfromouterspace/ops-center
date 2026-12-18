@@ -1,0 +1,61 @@
+{#- B-4963: WAN SSH from external_access.ssh, shared by nftables.conf.j2 and
+    nftables-sentinel.conf.j2. Import with context:
+      {% import '_ssh_wan.j2' as ssh_wan with context %}
+    then {{ ssh_wan.sets() }} at table level and {{ ssh_wan.rules() }} in the
+    input chain. The external_access role validates the block first. -#}
+{%- set ea = external_access.ssh -%}
+{%- set ssh_ports = [ea.port | int] -%}
+{%- if ssh_transition_port is defined and (ssh_transition_port | int) not in ssh_ports -%}
+{%-   set _ = ssh_ports.append(ssh_transition_port | int) -%}
+{%- endif -%}
+{%- set any_source = 'any' in ea.sources -%}
+{%- set v4 = ea.sources | reject('equalto', 'any') | reject('search', ':') | list -%}
+{%- set v6 = ea.sources | select('search', ':') | list -%}
+{%- set knock = ea.knock is defined and (ea.knock.enabled | default(false) | bool) -%}
+{%- set seq = (vault_ssh_knock_sequence | default([])) if knock else [] -%}
+{%- set wan = ansible_facts.default_ipv4.interface -%}
+{%- set fams = [('ip', 'ipv4_addr', 'ssh_knock', v4), ('ip6', 'ipv6_addr', 'ssh6_knock', v6)] -%}
+
+{% macro sets() %}
+{% if knock %}
+    # B-4963 port knocking: a source walks the knock ports in order, each step
+    # within {{ ea.knock.step_timeout | default(10) }}s; after the last one it may
+    # open new SSH connections for {{ ea.knock.open_timeout | default(30) }}s.
+{% for fam, typ, pre, nets in fams if any_source or nets %}
+{% for _ in seq[:-1] %}
+    set {{ pre }}_{{ loop.index }} {
+        type {{ typ }}
+        flags timeout
+        timeout {{ ea.knock.step_timeout | default(10) }}s
+    }
+{% endfor %}
+    set {{ pre }}ed {
+        type {{ typ }}
+        flags timeout
+        timeout {{ ea.knock.open_timeout | default(30) }}s
+    }
+{% endfor %}
+{% endif %}
+{% endmacro %}
+
+{% macro rules() %}
+        # SSH from the internet (B-4963 external_access.ssh): port(s)
+        # {{ ssh_ports | join(', ') }} from {{ ea.sources | join(', ') }}{{ ', behind port knocking' if knock else '' }}.
+{% if knock %}
+{% for fam, typ, pre, nets in fams if any_source or nets %}
+{% set src = '' if any_source else fam ~ ' saddr { ' ~ (nets | join(', ')) ~ ' } ' %}
+{% for k in seq %}
+{% set from = '' if loop.first else fam ~ ' saddr @' ~ pre ~ '_' ~ (loop.index - 1) ~ ' ' %}
+{% set to = (pre ~ 'ed') if loop.last else (pre ~ '_' ~ loop.index) %}
+        iif {{ wan }} {{ src }}tcp dport {{ k }} {{ from }}add @{{ to }} { {{ fam }} saddr } drop
+{% endfor %}
+        iif {{ wan }} {{ fam }} saddr @{{ pre }}ed tcp dport { {{ ssh_ports | join(', ') }} } accept
+{% endfor %}
+{% elif any_source %}
+        iif {{ wan }} tcp dport { {{ ssh_ports | join(', ') }} } accept
+{% else %}
+{% for fam, typ, pre, nets in fams if nets %}
+        iif {{ wan }} {{ fam }} saddr { {{ nets | join(', ') }} } tcp dport { {{ ssh_ports | join(', ') }} } accept
+{% endfor %}
+{% endif %}
+{% endmacro %}

@@ -2,7 +2,8 @@
 # EXAMPLE group_vars (firewall). Copy into your private mgmt fork and adapt.
 
 nftables_public_web_tcp_ports: "80, 443"
-nftables_wan_tcp_ports: "{{ ssh_port | default(22) }}, {{ nftables_public_web_tcp_ports }}"
+# SSH is not listed here: its port and sources come from external_access.
+nftables_wan_tcp_ports: "{{ nftables_public_web_tcp_ports }}"
 nftables_wan_udp_ports: "{{ wireguard_port | default(51820) }}"
 
 nftables_guest_service_tcp_ports: "4000"

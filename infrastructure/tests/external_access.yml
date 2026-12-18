@@ -1,0 +1,88 @@
+---
+# B-4963: behaviour test for roles/external_access (validation + lockout
+# guard). Runs locally, contacts no host:
+#   ansible-playbook -i localhost, tests/external_access.yml
+# Run by test/infrastructure/external_access_role_test.exs.
+#
+# Each case runs the role with its own vars inside block/rescue and asserts
+# whether it passed or failed. SSH_CLIENT is faked through `environment`.
+
+- name: external_access role behaviour
+  hosts: localhost
+  connection: local
+  gather_facts: false
+  vars:
+    nftables_wan_tcp_ports: "80, 443"
+    cases:
+      - name: empty sources are refused
+        ea: {ssh: {port: 22, sources: []}}
+        expect: fail
+      - name: missing block is refused
+        ea: null
+        expect: fail
+      - name: any mixed with a CIDR is refused
+        ea: {ssh: {port: 22, sources: ["any", "203.0.113.0/24"]}}
+        expect: fail
+      - name: a non-address source is refused
+        ea: {ssh: {port: 22, sources: ["office"]}}
+        expect: fail
+      - name: an SSH port that is also a public web port is refused
+        ea: {ssh: {port: 443, sources: ["any"]}}
+        expect: fail
+      - name: moving the port without a transition port is refused
+        ea: {ssh: {port: 2222, sources: ["any"]}}
+        conn_port: 22
+        expect: fail
+      - name: moving the port with the transition port passes
+        ea: {ssh: {port: 2222, sources: ["any"]}}
+        conn_port: 22
+        transition: 22
+        expect: pass
+      - name: knocking without a usable sequence is refused
+        ea: {ssh: {port: 22, sources: ["any"], knock: {enabled: true}}}
+        knock_seq: [7001, 7002]
+        expect: fail
+      - name: a knock port equal to the SSH port is refused
+        ea: {ssh: {port: 22, sources: ["any"], knock: {enabled: true}}}
+        knock_seq: [7001, 22, 7003]
+        expect: fail
+      - name: a valid knock setup passes
+        ea: {ssh: {port: 2222, sources: ["any"], knock: {enabled: true}}}
+        knock_seq: [7001, 7002, 7003]
+        expect: pass
+      - name: any passes without a guard check
+        ea: {ssh: {port: 22, sources: ["any"]}}
+        client: "198.51.100.7 50000 22"
+        expect: pass
+      - name: guard refuses a controller outside the sources
+        ea: {ssh: {port: 22, sources: ["203.0.113.0/24", "2001:db8:1::/48"]}}
+        client: "198.51.100.7 50000 22"
+        expect: fail
+      - name: guard passes a controller inside the sources
+        ea: {ssh: {port: 22, sources: ["203.0.113.0/24"]}}
+        client: "203.0.113.9 50000 22"
+        expect: pass
+      - name: guard passes an IPv6 controller inside the sources
+        ea: {ssh: {port: 22, sources: ["2001:db8:1::/48"]}}
+        client: "2001:db8:1::5 50000 22"
+        expect: pass
+      - name: guard ignores a connection over the mesh
+        ea: {ssh: {port: 22, sources: ["203.0.113.0/24"]}}
+        client: "10.80.2.1 50000 22"
+        expect: pass
+      - name: the guard can be skipped explicitly
+        ea: {ssh: {port: 22, sources: ["203.0.113.0/24"]}}
+        client: "198.51.100.7 50000 22"
+        skip_guard: true
+        expect: pass
+  tasks:
+    - name: Run every case
+      ansible.builtin.include_tasks: external_access_case.yml
+      loop: "{{ cases }}"
+      loop_control:
+        loop_var: case
+        label: "{{ case.name }}"
+
+    - name: Summary
+      ansible.builtin.debug:
+        msg: "all {{ cases | length }} external_access cases behaved as expected"

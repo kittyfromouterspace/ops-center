@@ -52,7 +52,7 @@
   vars:
     # Minimal host firewall, NOT the server ruleset (no fc-bridge/VM/HAProxy).
     nftables_conf_template: nftables-sentinel.conf.j2
-    ssh_port: 22
+    # ssh_port comes from external_access.ssh.port (B-4963); never pin it here.
     # The witness runs no BEAM app — skip Erlang/Elixir (on Ubuntu 26.04 it
     # pulls 256 pkgs incl. openjdk + X11/mesa via erlang-wx). B-119.
     common_install_beam: false

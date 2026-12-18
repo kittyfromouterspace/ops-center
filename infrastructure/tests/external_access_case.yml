@@ -1,0 +1,24 @@
+---
+- name: "Case: {{ case.name }}"
+  environment:
+    SSH_CLIENT: "{{ case.client | default('') }}"
+  block:
+    - name: Run the role
+      ansible.builtin.include_role:
+        name: external_access
+      vars:
+        external_access: "{{ case.ea }}"
+        vault_ssh_knock_sequence: "{{ case.knock_seq | default(omit) }}"
+        external_access_skip_lockout_guard: "{{ case.skip_guard | default(false) }}"
+        ansible_port: "{{ case.conn_port | default(omit) }}"
+        ssh_transition_port: "{{ case.transition | default(omit) }}"
+
+    - name: Expected a failure
+      ansible.builtin.fail:
+        msg: "CASE FAILED: '{{ case.name }}' passed but should have been refused"
+      when: case.expect == 'fail'
+  rescue:
+    - name: Expected a pass
+      ansible.builtin.fail:
+        msg: "CASE FAILED: '{{ case.name }}' was refused: {{ ansible_failed_result.msg | default('') }}"
+      when: case.expect == 'pass' or 'CASE FAILED' in (ansible_failed_result.msg | default(''))

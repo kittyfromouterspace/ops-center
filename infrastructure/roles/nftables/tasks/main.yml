@@ -23,6 +23,24 @@
       before rendering the full ruleset — an empty port set is an open hole.
   when: (nftables_conf_template | default('nftables.conf.j2')) == 'nftables.conf.j2'
 
+# B-4963 lockout safety: keep the ruleset we are replacing, so a change that
+# blocks new SSH logins rolls back on its own (dead-man timer below).
+- name: Check for a current ruleset
+  ansible.builtin.stat:
+    path: /etc/nftables.conf
+  register: nftables_current
+
+- name: Keep the current ruleset for rollback
+  ansible.builtin.copy:
+    src: /etc/nftables.conf
+    dest: /etc/nftables.conf.prev
+    remote_src: true
+    owner: root
+    group: root
+    mode: "0644"
+  when: nftables_current.stat.exists
+  changed_when: false
+
 - name: Write nftables ruleset
   ansible.builtin.template:
     # B-119: profile-selectable. Default = the full server ruleset; the sentinel
@@ -32,7 +50,82 @@
     owner: root
     group: root
     mode: "0644"
+    # Never install a ruleset the kernel would refuse.
+    validate: nft -c -f %s
+  register: nftables_written
   notify: reload nftables
+
+# Apply now, with a dead-man rollback: arm a timer that restores the previous
+# ruleset, load the new one, then prove a FRESH SSH login from this controller
+# still works (knocking first when enabled, through ansible_ssh_common_args).
+# Only then disarm. If the login fails, roll back at once over the still-open
+# session (conntrack keeps it alive); if even that session is gone, the timer
+# restores the old ruleset after nftables_rollback_after seconds.
+- name: Apply the ruleset with a rollback timer
+  when:
+    - nftables_written is changed
+    - not ansible_check_mode
+    - nftables_safe_apply | default(true) | bool
+  block:
+    - name: Clear a leftover rollback timer
+      ansible.builtin.shell: |
+        systemctl stop nftables-rollback.timer nftables-rollback.service 2>/dev/null || true
+        systemctl reset-failed nftables-rollback.timer nftables-rollback.service 2>/dev/null || true
+      changed_when: false
+
+    - name: Arm the rollback timer
+      ansible.builtin.command:
+        argv:
+          - systemd-run
+          - --unit=nftables-rollback
+          - "--on-active={{ nftables_rollback_after | default(120) }}"
+          - /bin/sh
+          - -c
+          - >-
+            {{ 'cp /etc/nftables.conf.prev /etc/nftables.conf && nft -f /etc/nftables.conf'
+               if nftables_current.stat.exists else 'nft flush ruleset' }}
+      changed_when: true
+
+    - name: Load the new ruleset
+      ansible.builtin.command: nft -f /etc/nftables.conf
+      changed_when: true
+
+    - name: Prove a fresh SSH login still works from this controller
+      # shell, not argv: ansible_ssh_common_args may carry a quoted ProxyCommand
+      # (the knock client), which must reach ssh exactly as Ansible passes it.
+      ansible.builtin.shell: >-
+        ssh -o ControlPath=none -o BatchMode=yes -o ConnectTimeout=15
+        {% if not (lookup('ansible.builtin.config', 'HOST_KEY_CHECKING') | bool) %}-o StrictHostKeyChecking=no{% endif %}
+        -p {{ ansible_port | default(22) | quote }}
+        {% if ansible_ssh_private_key_file is defined %}-i {{ ansible_ssh_private_key_file | quote }}{% endif %}
+        {{ ansible_ssh_common_args | default('') }}
+        {{ (ansible_user | default(lookup('env', 'USER'))) | quote }}@{{ (ansible_host | default(inventory_hostname)) | quote }}
+        true
+      delegate_to: localhost
+      become: false
+      register: nftables_login_check
+      changed_when: false
+      failed_when: false
+
+    - name: Disarm the rollback timer
+      ansible.builtin.command: systemctl stop nftables-rollback.timer
+      changed_when: true
+      when: nftables_login_check.rc == 0
+
+    - name: Roll back now and stop
+      when: nftables_login_check.rc != 0
+      block:
+        - name: Restore the previous ruleset
+          ansible.builtin.command: systemctl start nftables-rollback.service
+          changed_when: true
+
+        - name: Report the rollback
+          ansible.builtin.fail:
+            msg: >-
+              The new firewall blocked a fresh SSH login to {{ inventory_hostname }}
+              from this controller, so the previous ruleset was restored. Check
+              external_access.ssh (sources, port, knocking) and the controller's
+              knock setup. ssh said: {{ nftables_login_check.stderr | default('') | trim }}
 
 - name: Ensure nftables systemd drop-in directory exists
   ansible.builtin.file:

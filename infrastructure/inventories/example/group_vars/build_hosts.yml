@@ -7,7 +7,6 @@ host_capabilities: [firecracker, fusebox, meili_build, runner]
 # first run use the provider's initial login (e.g. -u root) instead.
 ansible_user: ops
 ansible_python_interpreter: /usr/bin/python3
-ssh_port: 22
 wireguard_port: 51820
 admin_ssh_keys: []
 firewall_extra_service_ports: []

@@ -1,0 +1,8 @@
+[
+  {"name": "compute", "host": "server1", "template": "nftables.conf.j2",
+   "vars": "render-vars.yml", "matrix": "flow_matrix.json"},
+  {"name": "compute-knock", "host": "server1", "template": "nftables.conf.j2",
+   "vars": "render-vars-knock.yml", "matrix": "flow_matrix_knock.json"},
+  {"name": "minimal", "host": "server3", "template": "nftables-sentinel.conf.j2",
+   "vars": "render-vars.yml", "matrix": "flow_matrix_minimal.json"}
+]

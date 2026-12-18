@@ -39,7 +39,7 @@
     # Minimal host firewall (no fc-bridge/VM/HAProxy yet) + the transition-port
     # SSH safety. Swap to the full server ruleset in B-164 once VMs/HAProxy exist.
     nftables_conf_template: nftables-sentinel.conf.j2
-    ssh_port: 22
+    # ssh_port comes from external_access.ssh.port (B-4963); never pin it here.
     # BEAM (erlang/elixir) arrives with fusebox (B-165); skip the 256-pkg pull now.
     common_install_beam: false
   roles:

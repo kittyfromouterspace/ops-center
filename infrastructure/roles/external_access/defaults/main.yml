@@ -1,0 +1,8 @@
+---
+# B-4963: external access policy. The policy itself is an onboarding parameter
+# and has NO default here: `external_access.ssh.sources` must be set in the
+# inventory (group_vars/all.yml). See the example inventory.
+
+# Set true only when you have out-of-band (console) access and accept that
+# the run may cut your own SSH session's successors off.
+external_access_skip_lockout_guard: false
