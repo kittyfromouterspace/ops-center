@@ -18,8 +18,7 @@ defmodule OpsCenter.Infrastructure.SitePlaybookTest do
     end)
   end
 
-  defp template(play),
-    do: get_in(play, ["vars", "nftables_conf_template"]) || "nftables.conf.j2"
+  defp template(play), do: get_in(play, ["vars", "nftables_conf_template"]) || "nftables.conf.j2"
 
   test "a play applies the minimal nftables ruleset to db_voters" do
     voter_plays =
