@@ -9,8 +9,8 @@
   hosts: all
   become: true
   vars_files:
-    - ../group_vars/all.yml
-    - ../group_vars/vault.yml
+    - "{{ ops_vars_dir | default(inventory_dir ~ '/group_vars') }}/all.yml"
+    - "{{ ops_vars_dir | default(inventory_dir ~ '/group_vars') }}/vault.yml"
   vars:
     # postgresql_version is deliberately NOT set here. The fleet's PG major
     # lives in inventory group_vars (17 since B-230); a play-level `vars:`

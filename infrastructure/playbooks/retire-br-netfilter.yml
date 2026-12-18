@@ -14,7 +14,7 @@
   hosts: compute
   become: true
   vars_files:
-    - ../group_vars/all.yml
+    - "{{ ops_vars_dir | default(inventory_dir ~ '/group_vars') }}/all.yml"
   tasks:
     - name: Remove legacy br_netfilter modules-load.d entry
       ansible.builtin.file:

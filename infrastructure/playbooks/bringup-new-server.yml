@@ -33,8 +33,8 @@
   hosts: firecracker_hosts
   become: true
   vars_files:
-    - ../group_vars/all.yml
-    - ../group_vars/vault.yml
+    - "{{ ops_vars_dir | default(inventory_dir ~ '/group_vars') }}/all.yml"
+    - "{{ ops_vars_dir | default(inventory_dir ~ '/group_vars') }}/vault.yml"
   vars:
     # Minimal host firewall (no fc-bridge/VM/HAProxy yet) + the transition-port
     # SSH safety. Swap to the full server ruleset in B-164 once VMs/HAProxy exist.

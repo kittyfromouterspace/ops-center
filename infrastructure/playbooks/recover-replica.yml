@@ -33,12 +33,12 @@
   pre_tasks:
     - name: Load secrets
       ansible.builtin.include_vars:
-        file: "{{ playbook_dir }}/../group_vars/vault.yml"
+        file: "{{ ops_vars_dir | default(inventory_dir ~ '/group_vars') }}/vault.yml"
       tags: [always]
 
     - name: Load postgres group_vars
       ansible.builtin.include_vars:
-        file: "{{ playbook_dir }}/../inventories/production/group_vars/postgres.yml"
+        file: "{{ ops_vars_dir | default(inventory_dir ~ '/group_vars') }}/postgres.yml"
       when: "'servers' in group_names"
 
   tasks:

@@ -26,7 +26,7 @@
 
     - name: Load secrets
       ansible.builtin.include_vars:
-        file: "{{ playbook_dir }}/../group_vars/vault.yml"
+        file: "{{ ops_vars_dir | default(inventory_dir ~ '/group_vars') }}/vault.yml"
       tags: [always]
 
   tasks:

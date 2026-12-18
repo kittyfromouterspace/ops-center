@@ -12,15 +12,15 @@
   hosts: compute
   become: true
   vars_files:
-    - ../group_vars/all.yml
+    - "{{ ops_vars_dir | default(inventory_dir ~ '/group_vars') }}/all.yml"
   pre_tasks:
     - name: Load secrets
       ansible.builtin.include_vars:
-        file: "{{ playbook_dir }}/../group_vars/vault.yml"
+        file: "{{ ops_vars_dir | default(inventory_dir ~ '/group_vars') }}/vault.yml"
       tags: [always]
     - name: Include server group_vars
       ansible.builtin.include_vars:
-        file: "{{ playbook_dir }}/../inventories/production/group_vars/servers.yml"
+        file: "{{ ops_vars_dir | default(inventory_dir ~ '/group_vars') }}/compute.yml"
   tasks:
     - name: Generate OpsCenter env file
       ansible.builtin.template:

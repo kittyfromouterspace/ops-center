@@ -14,8 +14,8 @@
   hosts: compute
   become: true
   vars_files:
-    - ../group_vars/all.yml
-    - ../group_vars/vault.yml
+    - "{{ ops_vars_dir | default(inventory_dir ~ '/group_vars') }}/all.yml"
+    - "{{ ops_vars_dir | default(inventory_dir ~ '/group_vars') }}/vault.yml"
   vars:
     # The build VM is still on server1 during the migration — the new boxes have
     # no local build VM, so pull musl libs from server1 over WireGuard (empty

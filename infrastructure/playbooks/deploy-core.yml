@@ -12,7 +12,7 @@
   pre_tasks:
     - name: Load secrets
       ansible.builtin.include_vars:
-        file: "{{ playbook_dir }}/../group_vars/vault.yml"
+        file: "{{ ops_vars_dir | default(inventory_dir ~ '/group_vars') }}/vault.yml"
       tags: [always]
   roles:
     - wireguard
@@ -24,7 +24,7 @@
   pre_tasks:
     - name: Load secrets
       ansible.builtin.include_vars:
-        file: "{{ playbook_dir }}/../group_vars/vault.yml"
+        file: "{{ ops_vars_dir | default(inventory_dir ~ '/group_vars') }}/vault.yml"
       tags: [always]
   roles:
     - haproxy
@@ -36,11 +36,11 @@
   pre_tasks:
     - name: Load secrets
       ansible.builtin.include_vars:
-        file: "{{ playbook_dir }}/../group_vars/vault.yml"
+        file: "{{ ops_vars_dir | default(inventory_dir ~ '/group_vars') }}/vault.yml"
       tags: [always]
     - name: Include postgres group_vars
       ansible.builtin.include_vars:
-        file: "{{ playbook_dir }}/../inventories/production/group_vars/postgres.yml"
+        file: "{{ ops_vars_dir | default(inventory_dir ~ '/group_vars') }}/postgres.yml"
   roles:
     - postgresql
     - patroni
@@ -52,11 +52,11 @@
   pre_tasks:
     - name: Load secrets
       ansible.builtin.include_vars:
-        file: "{{ playbook_dir }}/../group_vars/vault.yml"
+        file: "{{ ops_vars_dir | default(inventory_dir ~ '/group_vars') }}/vault.yml"
       tags: [always]
     - name: Include postgres group_vars
       ansible.builtin.include_vars:
-        file: "{{ playbook_dir }}/../inventories/production/group_vars/postgres.yml"
+        file: "{{ ops_vars_dir | default(inventory_dir ~ '/group_vars') }}/postgres.yml"
   roles:
     - pgbouncer
 
@@ -67,7 +67,7 @@
   pre_tasks:
     - name: Load secrets
       ansible.builtin.include_vars:
-        file: "{{ playbook_dir }}/../group_vars/vault.yml"
+        file: "{{ ops_vars_dir | default(inventory_dir ~ '/group_vars') }}/vault.yml"
       tags: [always]
   roles:
     - victorialogs
@@ -84,7 +84,7 @@
   pre_tasks:
     - name: Load secrets
       ansible.builtin.include_vars:
-        file: "{{ playbook_dir }}/../group_vars/vault.yml"
+        file: "{{ ops_vars_dir | default(inventory_dir ~ '/group_vars') }}/vault.yml"
       tags: [always]
   roles:
     - db_backup

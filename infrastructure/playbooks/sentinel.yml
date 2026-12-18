@@ -47,8 +47,8 @@
   hosts: db_voters
   become: true
   vars_files:
-    - ../group_vars/all.yml
-    - ../group_vars/vault.yml
+    - "{{ ops_vars_dir | default(inventory_dir ~ '/group_vars') }}/all.yml"
+    - "{{ ops_vars_dir | default(inventory_dir ~ '/group_vars') }}/vault.yml"
   vars:
     # Minimal host firewall, NOT the server ruleset (no fc-bridge/VM/HAProxy).
     nftables_conf_template: nftables-sentinel.conf.j2

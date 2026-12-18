@@ -23,7 +23,7 @@
     # and looks completely successful. Do not remove.
     - name: Load secrets
       ansible.builtin.include_vars:
-        file: "{{ playbook_dir }}/../group_vars/vault.yml"
+        file: "{{ ops_vars_dir | default(inventory_dir ~ '/group_vars') }}/vault.yml"
       tags: [always]
   roles:
     - role: patroni
@@ -37,7 +37,7 @@
     # Same load-bearing tags: [always] as above (B-821).
     - name: Load secrets
       ansible.builtin.include_vars:
-        file: "{{ playbook_dir }}/../group_vars/vault.yml"
+        file: "{{ ops_vars_dir | default(inventory_dir ~ '/group_vars') }}/vault.yml"
       tags: [always]
   roles:
     - role: pgbouncer

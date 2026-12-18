@@ -15,6 +15,6 @@
   become: true
   gather_facts: false
   vars_files:
-    - ../group_vars/all.yml
+    - "{{ ops_vars_dir | default(inventory_dir ~ '/group_vars') }}/all.yml"
   roles:
     - role: floating_ip

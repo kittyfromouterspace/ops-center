@@ -3,8 +3,8 @@
   hosts: server1
   become: true
   vars_files:
-    - ../group_vars/all.yml
-    - ../group_vars/vault.yml
+    - "{{ ops_vars_dir | default(inventory_dir ~ '/group_vars') }}/all.yml"
+    - "{{ ops_vars_dir | default(inventory_dir ~ '/group_vars') }}/vault.yml"
     # B-1063: `../group_vars/postgres.yml` removed. It was a THIRD copy of the DB
     # roster that had drifted — missing coding_agent_memory, and carrying
     # `patroni_scope: ops_infra_cluster` when the live cluster is `ops_infra`.

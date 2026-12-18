@@ -24,7 +24,7 @@
   pre_tasks:
     - name: Load secrets
       ansible.builtin.include_vars:
-        file: "{{ playbook_dir }}/../group_vars/vault.yml"
+        file: "{{ ops_vars_dir | default(inventory_dir ~ '/group_vars') }}/vault.yml"
       tags: [always]
   roles:
     - firecracker
@@ -36,7 +36,7 @@
   pre_tasks:
     - name: Load secrets
       ansible.builtin.include_vars:
-        file: "{{ playbook_dir }}/../group_vars/vault.yml"
+        file: "{{ ops_vars_dir | default(inventory_dir ~ '/group_vars') }}/vault.yml"
       tags: [always]
   tasks:
     - name: Build runtime-base image (Alpine for musl, smaller + faster boot)
@@ -84,7 +84,7 @@
   pre_tasks:
     - name: Load secrets
       ansible.builtin.include_vars:
-        file: "{{ playbook_dir }}/../group_vars/vault.yml"
+        file: "{{ ops_vars_dir | default(inventory_dir ~ '/group_vars') }}/vault.yml"
       tags: [always]
   tasks:
     - name: Run static build-agent fallback role
@@ -98,7 +98,7 @@
   pre_tasks:
     - name: Load secrets
       ansible.builtin.include_vars:
-        file: "{{ playbook_dir }}/../group_vars/vault.yml"
+        file: "{{ ops_vars_dir | default(inventory_dir ~ '/group_vars') }}/vault.yml"
       tags: [always]
   vars:
     fc_ssh_key: /var/lib/firecracker/ssh/exec_key
@@ -246,7 +246,7 @@
   pre_tasks:
     - name: Load secrets
       ansible.builtin.include_vars:
-        file: "{{ playbook_dir }}/../group_vars/vault.yml"
+        file: "{{ ops_vars_dir | default(inventory_dir ~ '/group_vars') }}/vault.yml"
       tags: [always]
   vars:
     deploy_version: "{{ hostvars['server1']['deploy_version'] }}"

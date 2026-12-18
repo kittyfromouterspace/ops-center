@@ -17,7 +17,7 @@
   pre_tasks:
     - name: Load secrets
       ansible.builtin.include_vars:
-        file: "{{ playbook_dir }}/../group_vars/vault.yml"
+        file: "{{ ops_vars_dir | default(inventory_dir ~ '/group_vars') }}/vault.yml"
       tags: [always]
 
     - name: Load postgres group_vars
@@ -29,7 +29,7 @@
       # creating the user (example_app_build, 2026-06-19). A unique namespace has no
       # collision and resolves correctly under become.
       ansible.builtin.include_vars:
-        file: "{{ playbook_dir }}/../inventories/production/group_vars/postgres.yml"
+        file: "{{ ops_vars_dir | default(inventory_dir ~ '/group_vars') }}/postgres.yml"
         name: pg
 
     - name: Check if this host is the Patroni leader

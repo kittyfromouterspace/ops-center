@@ -3,9 +3,8 @@
   hosts: all
   become: true
   vars_files:
-    - ../group_vars/all.yml
-    - ../group_vars/vault.yml
-
+    - "{{ ops_vars_dir | default(inventory_dir ~ '/group_vars') }}/all.yml"
+    - "{{ ops_vars_dir | default(inventory_dir ~ '/group_vars') }}/vault.yml"
   tasks:
     - name: Create project Linux user
       ansible.builtin.user:

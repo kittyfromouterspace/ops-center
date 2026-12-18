@@ -1,13 +1,22 @@
 # LOCAL DEV DUMMY VALUES ONLY — not secrets.
-# Real deployments replace this file with an ansible-vault encrypted
-# vault.yml (kept in the organisation's mgmt fork, never committed here).
-# Key names mirror the production vault schema for lint/template parity.
+# Real deployments keep an ansible-vault encrypted vault.yml next to their own
+# inventory (in the organisation's private mgmt fork, never committed here).
+# Playbooks load it from `ops_vars_dir`, which defaults to the inventory's
+# group_vars directory. Key names and shapes mirror the real vault schema.
 vault_postgres_ops_center_password: "CHANGEME"
 vault_postgres_example_app_password: "CHANGEME"
 vault_postgres_replication_password: "CHANGEME"
 vault_postgres_build_agent_writer_password: "CHANGEME"
-vault_postgres_users: "CHANGEME"
-vault_wireguard_private_key: "CHANGEME"
+# One password per database role (indexed by role name).
+vault_postgres_users:
+  ops_center: "CHANGEME"
+  build_agent_writer: "CHANGEME"
+  example_app: "CHANGEME"
+# One WireGuard private key per host (indexed by inventory hostname).
+vault_wireguard_private_key:
+  server1: "CHANGEME"
+  server2: "CHANGEME"
+  server3: "CHANGEME"
 vault_secret_key_base: "CHANGEME"
 vault_token_signing_secret: "CHANGEME"
 vault_cloak_keys: "CHANGEME"
@@ -32,3 +41,5 @@ vault_ssh_user_ca_public_key: "CHANGEME"
 vault_ssh_user_ca_private_key: "CHANGEME"
 vault_victorialogs_select_password: "CHANGEME"
 vault_mariadb_root_password: "CHANGEME"
+vault_github_client_id: "CHANGEME"
+vault_github_client_secret: "CHANGEME"

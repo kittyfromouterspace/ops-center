@@ -20,7 +20,7 @@
   pre_tasks:
     - name: Load infrastructure variables
       ansible.builtin.include_vars:
-        file: "{{ playbook_dir }}/../group_vars/all.yml"
+        file: "{{ ops_vars_dir | default(inventory_dir ~ '/group_vars') }}/all.yml"
   tasks:
     - name: Build runtime-base image
       ansible.builtin.include_role:

@@ -41,7 +41,7 @@
   pre_tasks:
     - name: Load secrets
       ansible.builtin.include_vars:
-        file: "{{ playbook_dir }}/../group_vars/vault.yml"
+        file: "{{ ops_vars_dir | default(inventory_dir ~ '/group_vars') }}/vault.yml"
       tags: [always]
   roles:
     - common
@@ -56,11 +56,11 @@
   pre_tasks:
     - name: Load secrets
       ansible.builtin.include_vars:
-        file: "{{ playbook_dir }}/../group_vars/vault.yml"
+        file: "{{ ops_vars_dir | default(inventory_dir ~ '/group_vars') }}/vault.yml"
       tags: [always]
     - name: Include postgres group_vars
       ansible.builtin.include_vars:
-        file: "{{ playbook_dir }}/../inventories/production/group_vars/postgres.yml"
+        file: "{{ ops_vars_dir | default(inventory_dir ~ '/group_vars') }}/postgres.yml"
   roles:
     - haproxy
     - postgresql
@@ -81,7 +81,7 @@
   pre_tasks:
     - name: Load secrets
       ansible.builtin.include_vars:
-        file: "{{ playbook_dir }}/../group_vars/vault.yml"
+        file: "{{ ops_vars_dir | default(inventory_dir ~ '/group_vars') }}/vault.yml"
       tags: [always]
     # B-171: fc_bridge_subnet comes from each host's inventory vars — no
     # hardcoded server1/2 map, so a newly-registered host just works.
@@ -102,11 +102,11 @@
   hosts: all
   become: true
   vars_files:
-    - ../group_vars/all.yml
+    - "{{ ops_vars_dir | default(inventory_dir ~ '/group_vars') }}/all.yml"
   pre_tasks:
     - name: Load secrets
       ansible.builtin.include_vars:
-        file: "{{ playbook_dir }}/../group_vars/vault.yml"
+        file: "{{ ops_vars_dir | default(inventory_dir ~ '/group_vars') }}/vault.yml"
       tags: [always]
   vars:
     cluster_prefix: "{{ cluster_network_prefix | default('10.10') }}"
@@ -150,12 +150,12 @@
   pre_tasks:
     - name: Load secrets
       ansible.builtin.include_vars:
-        file: "{{ playbook_dir }}/../group_vars/vault.yml"
+        file: "{{ ops_vars_dir | default(inventory_dir ~ '/group_vars') }}/vault.yml"
       tags: [always]
 
     - name: Load postgres group_vars
       ansible.builtin.include_vars:
-        file: "{{ playbook_dir }}/../inventories/production/group_vars/postgres.yml"
+        file: "{{ ops_vars_dir | default(inventory_dir ~ '/group_vars') }}/postgres.yml"
       when: "'servers' in group_names"
   tasks:
     - name: Check if this host is already the Patroni leader
@@ -293,7 +293,7 @@
   pre_tasks:
     - name: Load secrets
       ansible.builtin.include_vars:
-        file: "{{ playbook_dir }}/../group_vars/vault.yml"
+        file: "{{ ops_vars_dir | default(inventory_dir ~ '/group_vars') }}/vault.yml"
       tags: [always]
   tasks:
     - name: Build runtime-base image

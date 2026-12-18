@@ -17,7 +17,7 @@
   hosts: compute
   become: true
   vars_files:
-    - ../group_vars/all.yml
+    - "{{ ops_vars_dir | default(inventory_dir ~ '/group_vars') }}/all.yml"
   vars:
     cluster_prefix: "{{ cluster_network_prefix | default('10.10') }}"
     vxlan_port: "{{ cluster_vxlan_port | default(4789) }}"
@@ -105,7 +105,7 @@
   hosts: compute
   become: true
   vars_files:
-    - ../group_vars/all.yml
+    - "{{ ops_vars_dir | default(inventory_dir ~ '/group_vars') }}/all.yml"
   tasks:
     - name: List bridges
       ansible.builtin.shell: "ip link show type bridge | grep '^[0-9]' | awk '{print $2}' | tr -d ':' | grep '^br-'"

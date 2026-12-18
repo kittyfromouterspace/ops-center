@@ -12,6 +12,6 @@
   hosts: "{{ target | default('servers') }}"
   become: true
   vars_files:
-    - "{{ playbook_dir }}/../group_vars/vault.yml"
+    - "{{ ops_vars_dir | default(inventory_dir ~ '/group_vars') }}/vault.yml"
   roles:
     - role: fusebox

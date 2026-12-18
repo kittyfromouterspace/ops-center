@@ -34,7 +34,7 @@
 
     - name: Load vault
       ansible.builtin.include_vars:
-        file: "{{ playbook_dir }}/../group_vars/vault.yml"
+        file: "{{ ops_vars_dir | default(inventory_dir ~ '/group_vars') }}/vault.yml"
 
   tasks:
     # Step 1 — blacklist

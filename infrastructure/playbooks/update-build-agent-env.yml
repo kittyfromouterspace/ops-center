@@ -34,11 +34,11 @@
 
     - name: Load secrets
       ansible.builtin.include_vars:
-        file: "{{ playbook_dir }}/../group_vars/vault.yml"
+        file: "{{ ops_vars_dir | default(inventory_dir ~ '/group_vars') }}/vault.yml"
       tags: [always]
     - name: Load shared vars
       ansible.builtin.include_vars:
-        file: "{{ playbook_dir }}/../group_vars/all.yml"
+        file: "{{ ops_vars_dir | default(inventory_dir ~ '/group_vars') }}/all.yml"
   tasks:
     - name: Render env template locally to /tmp
       ansible.builtin.template:

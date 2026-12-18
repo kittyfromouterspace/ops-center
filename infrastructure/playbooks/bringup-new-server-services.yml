@@ -10,8 +10,8 @@
   hosts: compute
   become: true
   vars_files:
-    - ../group_vars/all.yml
-    - ../group_vars/vault.yml
+    - "{{ ops_vars_dir | default(inventory_dir ~ '/group_vars') }}/all.yml"
+    - "{{ ops_vars_dir | default(inventory_dir ~ '/group_vars') }}/vault.yml"
   vars:
     # postgresql_version comes from inventory group_vars — never hardcode it here (B-1503).
   roles:

@@ -18,7 +18,7 @@
   hosts: compute
   become: true
   vars_files:
-    - ../group_vars/all.yml
+    - "{{ ops_vars_dir | default(inventory_dir ~ '/group_vars') }}/all.yml"
   tasks:
     - name: Ensure fc-bridge is up
       ansible.builtin.command: ip link set fc-bridge up

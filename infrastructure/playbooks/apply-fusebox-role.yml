@@ -29,12 +29,12 @@
   become: true
   gather_facts: false
   vars_files:
-    - ../group_vars/all.yml
+    - "{{ ops_vars_dir | default(inventory_dir ~ '/group_vars') }}/all.yml"
     - ../roles/fusebox/defaults/main.yml
   pre_tasks:
     - name: Load secrets
       ansible.builtin.include_vars:
-        file: "{{ playbook_dir }}/../group_vars/vault.yml"
+        file: "{{ ops_vars_dir | default(inventory_dir ~ '/group_vars') }}/vault.yml"
       # `--tags env` etc. must still load the vault, or every templated
       # secret renders undefined (untagged tasks are skipped under --tags).
       tags: always
