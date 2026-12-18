@@ -9,6 +9,7 @@
 # Operator CLI surface invoked via `bin/ops_center rpc/eval` — IO.puts IS
 # the interface there (release/upgrade token setup flows).
 no_debug_output	lib/ops_center/release.ex
+no_debug_output	lib/ops_center/release/bootstrap.ex
 # Remediation hint text mentions IO.inspect inside an rpc command string.
 no_debug_output	lib/ops_center/monitoring/rules/app_probe_stale.ex
 # Node names come from already-connected BEAM node state (bounded set).
