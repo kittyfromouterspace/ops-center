@@ -5,6 +5,7 @@
 # group_vars directory. Key names and shapes mirror the real vault schema.
 vault_postgres_ops_center_password: "CHANGEME"
 vault_postgres_example_app_password: "CHANGEME"
+vault_postgres_example_app_ro_password: "CHANGEME"
 vault_postgres_replication_password: "CHANGEME"
 vault_postgres_build_agent_writer_password: "CHANGEME"
 # One password per database role (indexed by role name).

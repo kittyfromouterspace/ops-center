@@ -17,7 +17,10 @@ db_backup_volume_fstype: ext4
 # /mnt/HC_Volume_<id>. Set this so the role removes that entry — one device,
 # one mountpoint (the staging dir).
 db_backup_volume_provider_mount: ""
-db_backup_tarsnap_enabled: true
+# Off-site upload with Tarsnap. Off by default: it needs a Tarsnap account and
+# key (vault_tarsnap_key). Without it the role keeps local dumps only, which is
+# NOT a backup against losing the host; pick an off-site target for your fleet.
+db_backup_tarsnap_enabled: false
 # Gate the Tarsnap upload on "is this host the Patroni leader?" — true on the
 # core servers, where the timer runs on every node and only the leader may
 # write to the shared Tarsnap key (concurrent writers corrupt the per-key

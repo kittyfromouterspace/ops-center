@@ -20,6 +20,11 @@ postgresql_users:
   - name: replication
     password: "{{ vault_postgres_replication_password }}"
     role_attr_flags: REPLICATION
+  # Login role for the build agent; its table grants come from
+  # postgresql_writer_roles below (applied once migrations have created them).
+  - name: build_agent_writer
+    password: "{{ vault_postgres_build_agent_writer_password }}"
+    role_attr_flags: "LOGIN,NOSUPERUSER,NOCREATEDB,NOCREATEROLE,NOREPLICATION"
 # Narrow writer role for the build agent (only its queue/artifact tables).
 postgresql_writer_roles:
   - name: build_agent_writer

@@ -126,6 +126,15 @@
 # here instead so the operator sees the gap on the next role run.
 # If Tarsnap is genuinely not wanted, flip `db_backup_tarsnap_enabled`
 # to false in inventory.
+# With no off-site target the gap must stay visible on every run.
+- name: Warn that no off-site backup is configured
+  ansible.builtin.debug:
+    msg: >-
+      db_backup keeps LOCAL dumps only on {{ inventory_hostname }}: no off-site
+      target is configured (db_backup_tarsnap_enabled=false). Losing the host
+      loses these dumps too.
+  when: not (db_backup_tarsnap_enabled | bool)
+
 - name: Assert vault_tarsnap_key is present when Tarsnap is enabled
   ansible.builtin.assert:
     that:

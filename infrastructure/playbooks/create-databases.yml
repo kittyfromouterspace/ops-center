@@ -9,9 +9,13 @@
 #
 # To target a specific host (e.g. when you know who the leader is):
 #   ansible-playbook playbooks/create-databases.yml -e db_target_host=server2
+#
+# Table grants for the writer and read-only roles need the tables to exist:
+# run this once before OpsCenter's first boot (databases, roles) and again
+# after its first migration (grants).
 
 - name: Create PostgreSQL databases and users
-  hosts: "{{ db_target_host | default('servers') }}"
+  hosts: "{{ db_target_host | default('compute') }}"
   become: true
   serial: 1
   pre_tasks:
@@ -62,8 +66,9 @@
     # list has no templates and was unaffected, which masked the bug). Resolving here
     # (no become) stores plain strings, so the become'd loop has nothing to re-template.
     #
-    # `pg_password_managed_excludes`: roles whose LIVE password must NOT be reset
-    # from vault because the vault value is known-stale. ops_center is the control
+    # `pg_password_managed_excludes` (default: none): roles whose LIVE password
+    # must NOT be reset from vault because the vault value is known-stale. Set it
+    # in your inventory when that applies; a fresh fleet needs every role created. ops_center is the control
     # plane: its real DB password (in its DB_PASSWORD secret + the PgBouncer SCRAM
     # userlist verifier) diverged from `vault_postgres_ops_center_password`, so a
     # password-sync set Postgres to the stale vault value and broke all new
@@ -79,7 +84,7 @@
       ansible.builtin.set_fact:
         pg_users_resolved: >-
           {{ pg.postgresql_users
-             | rejectattr('name', 'in', pg_password_managed_excludes | default(['ops_center']))
+             | rejectattr('name', 'in', pg_password_managed_excludes | default([]))
              | list }}
 
     - name: Create PostgreSQL users
