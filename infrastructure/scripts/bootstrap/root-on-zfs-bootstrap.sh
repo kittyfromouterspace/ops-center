@@ -240,7 +240,7 @@ phase_configure() {
   cp /root/.ssh/authorized_keys "$MNT/root/.ssh/authorized_keys" 2>/dev/null || true
   chmod 700 "$MNT/root/.ssh"
 
-  local base_pkgs="systemd-sysv locales ca-certificates curl gdisk dosfstools sudo python3 openssh-server grub-pc iproute2 iputils-ping systemd-timesyncd cron logrotate less"
+  local base_pkgs="systemd-sysv locales ca-certificates curl gdisk dosfstools sudo python3 openssh-server grub-pc iproute2 iputils-ping systemd-timesyncd cron logrotate less acl"
   local kernel_pkgs zfs_install network_setup
   if [ "$DISTRO" = debian ]; then
     kernel_pkgs="linux-image-amd64 linux-headers-amd64"
