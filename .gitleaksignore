@@ -6,7 +6,7 @@
 # - test fixtures: token hashes, fake PEM bodies, sk-live-abc123,
 #   webhook_secret containing the literal marker "LEAK"
 infrastructure/runbooks/haproxy-down.md:curl-auth-user:22
-lib/ops_center/infrastructure/github_provisioner.ex:private-key:270
+lib/ops_center/infrastructure/github_provisioner.ex:private-key:277
 test/ops_center/control_plane/b3256_grant_seat_race_test.exs:generic-api-key:128
 test/ops_center/domain/fleet_control_test.exs:generic-api-key:535
 test/ops_center/domain/fleet_control_test.exs:private-key:408
