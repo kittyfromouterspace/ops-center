@@ -289,9 +289,15 @@ if config_env() == :prod do
         []
       end
 
-  postmark_api_key =
-    System.get_env("POSTMARK_SERVER_TOKEN") ||
-      raise "Missing environment variable `POSTMARK_SERVER_TOKEN`!"
+  # Mail is optional: without a provider token OpsCenter runs and drops mail
+  # with a log line (OpsCenter.Mailer.DisabledAdapter). Password-reset and
+  # approval emails then do not arrive; admins are created with a release
+  # command instead.
+  mailer_config =
+    case System.get_env("POSTMARK_SERVER_TOKEN") do
+      token when token in [nil, ""] -> [adapter: OpsCenter.Mailer.DisabledAdapter]
+      token -> [adapter: Swoosh.Adapters.Postmark, api_key: token]
+    end
 
   vlogs_remote =
     case System.get_env("VICTORIALOGS_REMOTE_ENDPOINTS") do
@@ -770,9 +776,7 @@ if config_env() == :prod do
   # B-170: the VictoriaMetrics / Prometheus query path is retired — host
   # CPU/mem/disk now arrive on the fusebox bare-metal heartbeat and are
   # persisted as per-server Metric rows by the heartbeat controller.
-  config :ops_center, OpsCenter.Mailer,
-    adapter: Swoosh.Adapters.Postmark,
-    api_key: postmark_api_key
+  config :ops_center, OpsCenter.Mailer, mailer_config
 
   config :ops_center, OpsCenter.Repo,
     # ssl: true,
