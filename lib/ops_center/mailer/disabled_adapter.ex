@@ -15,6 +15,7 @@ defmodule OpsCenter.Mailer.DisabledAdapter do
   @impl true
   def deliver(%Swoosh.Email{subject: subject}, _config) do
     Logger.warning("OpsCenter.Mailer: mail disabled (no provider configured), dropped #{inspect(subject)}")
+
     {:ok, %{id: "mail-disabled"}}
   end
 end
