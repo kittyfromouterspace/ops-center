@@ -504,10 +504,12 @@ defmodule OpsCenter.Maintenance.Planner do
 
   # --- steps ---------------------------------------------------------------
 
-  # site.yml's nftables play targets `firecracker_hosts`; a db_voters host
-  # (the db voter) gets its minimal sentinel ruleset from sentinel.yml. The old
-  # hint ran site.yml for every host, which on the db voter matches no play and
-  # reports success while checking nothing (found 2026-10-08, before its reboot).
+  # A db_voters host (the db voter) gets its minimal sentinel ruleset from
+  # sentinel.yml. site.yml applies the same ruleset now (its db_voters nftables
+  # play), but sentinel.yml stays the voter's narrow, lockout-reviewed path. The
+  # old hint ran site.yml for every host back when site.yml had no voter play,
+  # so on the db voter it matched nothing and reported success while checking
+  # nothing (found 2026-10-08, before its reboot).
   #
   # A project node (vm2) is the same trap a third time: its inbound firewall is
   # the `project_node_baseline` role in site.yml's project_nodes play, so

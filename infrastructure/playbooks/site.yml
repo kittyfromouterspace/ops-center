@@ -387,6 +387,25 @@
   roles:
     - nftables
 
+# The db voter runs no fc-bridge, VMs or HAProxy, so it gets the minimal
+# (sentinel) ruleset, not the server one. Same ruleset sentinel.yml applies, so
+# a full site.yml run reconciles every core host's firewall, external_access
+# policy included. The nftables role's safe apply (validate, fresh-login check,
+# automatic rollback) covers this host like any other.
+- name: Setup nftables firewall (db voter, minimal profile)
+  hosts: db_voters
+  become: true
+  tags: [security, firewall, nftables]
+  vars:
+    nftables_conf_template: nftables-sentinel.conf.j2
+  pre_tasks:
+    - name: Load secrets
+      ansible.builtin.include_vars:
+        file: "{{ ops_vars_dir | default(inventory_dir ~ '/group_vars') }}/vault.yml"
+      tags: [always]
+  roles:
+    - nftables
+
 - name: Setup per-project cluster networks (BEAM distribution)
   hosts: compute
   become: true

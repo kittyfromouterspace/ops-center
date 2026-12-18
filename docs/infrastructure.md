@@ -114,7 +114,12 @@ VXLAN settings: UDP port 4789, MTU 1370, distribution ports 9100-9155.
 
 ### Firewall (nftables)
 
-Managed by Ansible (`infrastructure/roles/nftables/templates/nftables.conf.j2`). Key rules:
+Managed by Ansible. Two rulesets, both applied by a full `site.yml` run:
+
+- `nftables.conf.j2`, the server ruleset, on `firecracker_hosts` (compute and build hosts);
+- `nftables-sentinel.conf.j2`, a minimal ruleset (SSH, WireGuard, mesh-only PostgreSQL/Patroni), on `db_voters`. `sentinel.yml` applies the same ruleset.
+
+Public SSH on both follows the inventory's `external_access` policy (port, allowed sources, optional knock). Key rules of the server ruleset:
 
 - Bridge isolation: fc-bridge VMs can only reach host services on specific ports
 - Egress filtering: VMs cannot initiate arbitrary outbound connections (managed via Fusebox nftables rules)
