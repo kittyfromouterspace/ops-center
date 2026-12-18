@@ -100,6 +100,11 @@
     name: patroni
     enabled: yes
     state: started
+    # A fresh host has the deb's /usr/lib unit loaded (ConditionPathExists=
+    # /etc/patroni/config.yml, which we never write). The "Reload systemd"
+    # handler only fires at the end of the play, so without this the start
+    # uses the stale unit and is silently skipped.
+    daemon_reload: true
 
 - name: Wait for Patroni to be ready
   ansible.builtin.wait_for:
