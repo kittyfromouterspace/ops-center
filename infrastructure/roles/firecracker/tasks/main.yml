@@ -297,6 +297,16 @@
     mode: "0644"
   register: fcb_network
 
+# fc-bridge is a systemd-networkd netdev. Ubuntu enables networkd by default; a
+# stock Debian install uses ifupdown and leaves networkd off, so the bridge would
+# vanish at the next reboot. Enabling it is safe: networkd only manages links
+# that match a .network file, and ours match fc-bridge only.
+- name: Enable systemd-networkd (fc-bridge lives there)
+  ansible.builtin.systemd:
+    name: systemd-networkd
+    enabled: true
+    state: started
+
 - name: Reload systemd-networkd to create fc-bridge
   ansible.builtin.systemd:
     name: systemd-networkd

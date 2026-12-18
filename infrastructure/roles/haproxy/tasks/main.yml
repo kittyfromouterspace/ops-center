@@ -21,6 +21,15 @@
 # dumps `show servers state` here (tmp→rename, so it needs dir write) before each
 # reload. Same group-fusebox pattern as the certs dir. owner stays root; group
 # fusebox + g+w lets the fusebox daemon write/rename without sudo.
+# The group is normally created by the firecracker/fusebox roles, which run
+# after HAProxy in site.yml. Create it here too (idempotent, same settings) so a
+# fresh host does not fail on the chgrp below.
+- name: Ensure the fusebox group exists
+  ansible.builtin.group:
+    name: fusebox
+    system: true
+    state: present
+
 - name: Make /var/lib/haproxy fusebox-writable (server-state dump before reload)
   ansible.builtin.file:
     path: /var/lib/haproxy

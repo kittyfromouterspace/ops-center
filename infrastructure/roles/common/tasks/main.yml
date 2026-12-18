@@ -18,8 +18,9 @@
       - curl
       - wget
       - gnupg2
-      - software-properties-common
-      - apt-transport-https
+      # No software-properties-common / apt-transport-https: nothing here uses
+      # add-apt-repository, apt speaks https natively, and Debian 13 does not
+      # ship software-properties-common.
       - ca-certificates
       - lsb-release
       - musl
