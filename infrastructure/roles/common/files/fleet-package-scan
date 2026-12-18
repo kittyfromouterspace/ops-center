@@ -1,0 +1,154 @@
+#!/bin/bash
+# B-1071: the slow half of update reporting, kept OUT of the fusebox pump.
+#
+# `Fusebox.HostFacts.updates/0` runs every ~60s and is deliberately restricted to
+# file reads: an apt/dpkg call there takes seconds, and can block on the dpkg
+# lock while unattended-upgrades holds it — a package manager in the hot path of
+# the liveness pump. So the expensive questions are asked here, on an hourly
+# timer, and the answer is left in a small JSON file the pump just reads.
+#
+# Everything below is READ-ONLY with respect to package state. This script never
+# installs, removes or configures anything; if that ever changes, it stops being
+# safe to run unattended next to unattended-upgrades.
+set -uo pipefail
+
+OUT=/var/lib/fusebox/package-status.json
+TMP="$(mktemp "${OUT}.XXXXXX")"
+trap 'rm -f "$TMP"' EXIT
+
+json_array() { # stdin: one item per line -> ["a","b"]
+  local first=1 out="["
+  while IFS= read -r line; do
+    [ -z "$line" ] && continue
+    line=${line//\\/\\\\}; line=${line//\"/\\\"}
+    if [ $first -eq 1 ]; then out="${out}\"${line}\""; first=0; else out="${out},\"${line}\""; fi
+  done
+  echo "${out}]"
+}
+
+# ── upgradable ─────────────────────────────────────────────────────────────
+# B-1071: count the SECURITY pocket ourselves rather than depending on
+# update-notifier's apt-check.
+#
+# The first version of this script preferred `/usr/lib/update-notifier/apt-check`
+# and fell back to a total-only count. That binary comes from
+# `update-notifier-common`, which is installed on NONE of these hosts — so the
+# fallback always ran and `upgradable_security_count` was hard-zero on every
+# host, forever. A security counter that can only ever report "0 security
+# updates" is worse than no counter: it reads as an all-clear.
+#
+# `apt list --upgradable` prints `<pkg>/<pocket> <version> ...`, so the pocket is
+# there for free and needs no extra package. A security update sits in a pocket
+# ending `-security` (e.g. `resolute-security`), which is exactly what
+# unattended-upgrades keys on too.
+UPG_RAW="$(apt list --upgradable 2>/dev/null | grep -v '^Listing')"
+UPG=$(printf '%s\n' "$UPG_RAW" | grep -c . )
+SEC=$(printf '%s\n' "$UPG_RAW" | grep -cE '^[^/]+/[^ ]*-security ' )
+case "$UPG" in ''|*[!0-9]*) UPG=0 ;; esac
+case "$SEC" in ''|*[!0-9]*) SEC=0 ;; esac
+
+# Pocket breakdown, so "37 from -updates, 0 from -security" is answerable from
+# the fact alone rather than by sshing to the host.
+POCKETS="$(printf '%s\n' "$UPG_RAW" | sed 's#^[^/]*/##; s# .*##' | sort | uniq -c \
+            | awk '{printf "%s\"%s\":%s", (NR>1?",":""), $2, $1}')"
+[ -z "$POCKETS" ] && POCKETS=""
+
+UPG_LIST="$(printf '%s\n' "$UPG_RAW" | cut -d/ -f1 | head -40 | json_array)"
+[ -z "$UPG_LIST" ] && UPG_LIST='[]'
+
+# ── services running superseded code ───────────────────────────────────────
+# The gap `/var/run/reboot-required` does NOT cover: a libssl/libgcrypt upgrade
+# sets no marker, but every long-running process keeps the old mapping until it
+# is restarted. `-r l` is LIST-ONLY and must stay that way — needrestart is
+# fully capable of restarting postgres underneath a live cluster.
+NR_AVAIL=false
+SVCS='[]'
+KSTA=""
+if command -v needrestart >/dev/null 2>&1; then
+  NR_AVAIL=true
+  NR_OUT="$(needrestart -b -r l 2>/dev/null || true)"
+  SVCS="$(printf '%s\n' "$NR_OUT" | sed -n 's/^NEEDRESTART-SVC: //p' | sort -u | head -40 | json_array)"
+  [ -z "$SVCS" ] && SVCS='[]'
+  KSTA="$(printf '%s\n' "$NR_OUT" | sed -n 's/^NEEDRESTART-KSTA: //p' | head -1)"
+fi
+
+# ── major-version availability for pinned control apps ─────────────────────
+# Policy (B-1071): minors roll automatically, MAJORS never do — a Postgres major
+# is a migration with a downtime window and a rollback plan, not a package
+# upgrade. So we only ever REPORT that a newer major exists.
+# `psql --version` is the CLIENT and is the wrong answer: server7 is a build
+# host with a psql 18 client, no Postgres server at all, and reporting
+# "running 18" there would invent a cluster that does not exist. pg_lsclusters
+# lists the real server clusters (version, name, status), so a host with none
+# reports nothing — which is the honest answer for every non-database host.
+# The RUNNING server's own binary path is the only source that is both
+# credential-free and actually true here:
+#   * `psql --version` is the client — server7 has a psql 18 client and no
+#     server at all, and reported "running 18" for a cluster that does not exist;
+#   * `pg_lsclusters` is empty on every host in this fleet, because Patroni owns
+#     the data dir directly and never registers with postgresql-common;
+#   * installed packages are ambiguous — server5 still carries postgresql-16
+#     from the B-230 16->17 upgrade alongside the 17 it actually runs.
+# A host with no postgres process reports nothing, which is correct for the
+# build hosts and the db_voter alike.
+PG_RUNNING=""; PG_NEWEST=""
+PG_RUNNING="$(ps -eo cmd 2>/dev/null \
+               | grep -oE '/usr/lib/postgresql/[0-9]+/bin/postgres' \
+               | grep -oE '[0-9]+' | sort -n | tail -1)"
+
+if [ -n "$PG_RUNNING" ]; then
+  PG_NEWEST="$(apt-cache search --names-only '^postgresql-[0-9]+$' 2>/dev/null \
+                | cut -d' ' -f1 | sed 's/postgresql-//' | sort -n | tail -1)"
+fi
+
+maj_json='{}'
+if [ -n "$PG_RUNNING" ] && [ -n "$PG_NEWEST" ]; then
+  maj_json="{\"postgresql\":{\"running\":\"${PG_RUNNING}\",\"newest\":\"${PG_NEWEST}\"}}"
+fi
+
+# ── config left for review by a package upgrade ────────────────────────────
+# When a package ships a new version of a conffile we have modified, dpkg keeps
+# OURS and writes theirs alongside as `.dpkg-dist` (or `.ucf-dist`). That is the
+# moment our config and upstream's diverge, and nothing has ever looked at it.
+#
+# This is the safety net that lets application pins go away: the package is free
+# to roll, and if its config moved we are told to review the diff instead of
+# silently running old config against a new binary. That is exactly the
+# reviewable-rule-diff property B-851 wanted from Falco, obtained without
+# freezing Falco on 0.43.1 to get it.
+PENDING="$(find /etc -maxdepth 6 \( -name '*.dpkg-dist' -o -name '*.dpkg-new' -o -name '*.ucf-dist' \) \
+            -not -path '*/.git/*' 2>/dev/null | sort | head -40 | json_array)"
+[ -z "$PENDING" ] && PENDING='[]'
+
+cat > "$TMP" <<EOF
+{
+  "generated_at": "$(date -u +%Y-%m-%dT%H:%M:%SZ)",
+  "upgradable_count": ${UPG},
+  "upgradable_security_count": ${SEC},
+  "upgradable_by_pocket": {${POCKETS}},
+  "upgradable_sample": ${UPG_LIST},
+  "needrestart_available": ${NR_AVAIL},
+  "services_need_restart": ${SVCS},
+  "needrestart_ksta": "${KSTA}",
+  "major_available": ${maj_json},
+  "config_review_pending": ${PENDING}
+}
+EOF
+
+# Atomic: the pump may read this at any moment and must never see a half-write.
+#
+# NEVER `install -d -m MODE` on the parent unconditionally. That is a chmod of an
+# existing directory, not a create, and on 2026-09-06 an earlier version of this
+# line ran with OUT pointed at /tmp during a validation run — `install -d -m 0755
+# /tmp` stripped the sticky world-writable bit from /tmp on three hosts. The
+# fusebox user (uid 997) could then no longer write there, `System.tmp_dir!/0`
+# raised, Fusebox.StaleVmReaper crash-looped on two hosts, and VM starts on
+# server5 failed for ~30 minutes — taking coding_agent, which is single-homed
+# there, fully down.
+#
+# Create only when absent, and never touch the mode of a directory that exists.
+OUTDIR="$(dirname "$OUT")"
+[ -d "$OUTDIR" ] || mkdir -p "$OUTDIR"
+mv -f "$TMP" "$OUT"
+chmod 0644 "$OUT"
+trap - EXIT

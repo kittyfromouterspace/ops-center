@@ -1,0 +1,17 @@
+# B-1071 — managed by Ansible (roles/common). Do not edit on the host.
+[Unit]
+Description=Fleet package status scan (writes /var/lib/fusebox/package-status.json)
+Documentation=file:///usr/local/sbin/fleet-package-scan
+# apt-check and needrestart both read the dpkg database. Ordering after the
+# apt timers keeps us from contending with an install that is in progress;
+# it is advisory only, and the script tolerates a lock either way.
+After=network-online.target apt-daily.service apt-daily-upgrade.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/fleet-package-scan
+# Bounded, always: this runs unattended next to unattended-upgrades, and an
+# unbounded scan blocked on the dpkg lock would sit here forever.
+TimeoutStartSec={{ common_package_scan_timeout_sec }}
+Nice=10
+IOSchedulingClass=idle

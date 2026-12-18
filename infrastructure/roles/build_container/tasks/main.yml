@@ -1,0 +1,405 @@
+---
+# Build container role — Alpine-based Firecracker build VM.
+#
+# Architecture (post-2026-05-23 rewrite, see manifest §2.2 + the
+# runbook at infrastructure/runbooks/build-agent-rebuild.md):
+#
+#   * Rootfs (build-container.ext4) — IMMUTABLE Alpine image with:
+#     - system packages (build-base, openssh, git, postgresql-client, …)
+#     - /usr/local/sbin/setup-toolchain.sh  (toolchain installer)
+#     - /etc/init-extra.sh                   (boot hook; mounts sidecar,
+#                                             bootstraps, starts daemon)
+#     Rebuildable from scratch in ~5 min via Podman; never mutated by
+#     the running VM.
+#
+#   * Sidecar (build_agent_cache.ext4) — MUTABLE persistent ext4:
+#     - /persistent/build       → bind /build (project clones, _build)
+#     - /persistent/asdf        → bind /root/.asdf (toolchain)
+#     - /persistent/ssh-user    → bind /root/.ssh (deploy keys)
+#     - /persistent/ssh-host    → bind /etc/ssh (host keys, sshd_config)
+#     Survives rootfs rebuilds. Wiped only on `--wipe-cache` rebuild.
+#
+# CRITICAL: NEVER loop-mount the rootfs OR sidecar file on the host
+# while the VM owns it. Linux's loop driver doesn't share cache between
+# two mounts of the same backing file; writes from one are invisible to
+# the other and the most-recent flusher wins per block. The 2026-05-22
+# incident burned this in: the rootfs got loop-mounted at /mnt/build_chroot
+# while Firecracker was using it, and on next VM stop the sidecar's
+# writes from the prior six days were rolled back to the host-chroot's
+# snapshot. See infrastructure/runbooks/build-agent-rebuild.md.
+
+# --- Host-side preparation ---
+
+- name: Refuse static build-agent provisioning unless explicitly enabled
+  ansible.builtin.assert:
+    that:
+      - enable_static_build_agent_fallback | default(false) | bool
+    fail_msg: >
+      Static build-agent provisioning is retired from normal infrastructure
+      runs. build_agent is reconciler-managed now; use the standard pipeline.
+      For the documented cold-start fallback only, rerun with
+      -e enable_static_build_agent_fallback=true.
+
+- name: Ensure Fusebox-managed host directories exist
+  ansible.builtin.file:
+    path: "{{ item }}"
+    state: directory
+    owner: fusebox
+    group: fusebox
+    mode: "0755"
+  with_items:
+    - /var/lib/firecracker/images
+    - /var/lib/firecracker/releases
+    - /var/lib/build_agent
+
+# Deploy keys live on the host at /var/lib/firecracker/deploy_key_<slug>
+# and /var/lib/firecracker/build_agent_deploy_key. They were placed there
+# during initial provisioning (out-of-band — they're not in the vault as
+# `vault_deploy_key_<slug>` variables, by design, to keep the vault small).
+#
+# If a vault entry IS defined, refresh the on-disk file from it; otherwise
+# trust whatever's on disk. This makes the role idempotent on hosts that
+# already have keys and supports vault-driven setup for fresh hosts.
+
+- name: Refresh build_agent deploy key from vault if defined
+  ansible.builtin.copy:
+    content: "{{ vault_build_agent_deploy_key }}"
+    dest: "/var/lib/firecracker/build_agent_deploy_key"
+    owner: root
+    group: root
+    mode: "0600"
+  when: vault_build_agent_deploy_key is defined
+  no_log: true
+
+- name: Refresh per-project deploy keys from vault if defined
+  ansible.builtin.copy:
+    content: "{{ lookup('vars', 'vault_deploy_key_' ~ item.slug, default='') }}"
+    dest: "/var/lib/firecracker/deploy_key_{{ item.slug }}"
+    owner: root
+    group: root
+    mode: "0600"
+  loop: "{{ build_deploy_keys }}"
+  when: lookup('vars', 'vault_deploy_key_' ~ item.slug, default='') != ''
+  no_log: true
+
+- name: Verify build_agent deploy key is on disk
+  ansible.builtin.stat:
+    path: /var/lib/firecracker/build_agent_deploy_key
+  register: build_agent_key_stat
+
+- name: Fail if build_agent deploy key is missing
+  ansible.builtin.fail:
+    msg: >
+      /var/lib/firecracker/build_agent_deploy_key is missing. Either define
+      vault_build_agent_deploy_key in group_vars/vault.yml or copy the key
+      manually as a one-time provisioning step (it's not auto-generated —
+      it's the GitHub deploy key for your-org/build_agent).
+  when: not build_agent_key_stat.stat.exists
+
+# --- Build the Alpine rootfs ---
+
+# Capture this role's path as a fact so the included firecracker_image
+# role can resolve file paths relative to build_container/files. Without
+# this, `{{ role_path }}` resolves to firecracker_image's path when
+# firecracker_image accesses the firecracker_image_layers var lazily.
+- name: Capture build_container role path for nested role file lookups
+  ansible.builtin.set_fact:
+    build_container_files: "{{ role_path }}/files"
+
+- name: Build Alpine build-container image (rootfs only, no toolchain)
+  ansible.builtin.include_role:
+    name: firecracker_image
+  vars:
+    firecracker_image_name: build-container
+    firecracker_image_output_dir: /var/lib/firecracker/images
+    firecracker_image_size_mb: "{{ build_container_image_size_mb }}"
+    firecracker_image_force_build: "{{ build_container_force_rebuild }}"
+    firecracker_image_owner: fusebox
+    firecracker_image_group: fusebox
+    firecracker_image_layers:
+      - name: build-tools
+        packages:
+          # Core build tools
+          - bash
+          - coreutils
+          - build-base
+          - curl
+          - wget
+          - git
+          - tar
+          # Build sandbox (build agent runs untrusted steps in bwrap as an unprivileged uid)
+          - bubblewrap
+          - setpriv
+          # SSH (for GitHub + host communication)
+          - openssh-server
+          - openssh-client
+          - openssh-client-default
+          # Crypto/TLS (for NIF compilation)
+          - openssl
+          - openssl-dev
+          # Alpine-native musl Erlang/Elixir for bootstrapping (asdf
+          # then takes over with project-specific versions)
+          - erlang
+          - erlang-dev
+          - elixir
+          # Alpine-native Node.js (musl-linked, unlike asdf's glibc binaries)
+          - nodejs
+          - npm
+          # Database client (for migration testing)
+          - postgresql-client
+          # Filesystem watching
+          - inotify-tools
+          # Timezone data
+          - tzdata
+          # Rust/Cargo (for Rustler NIFs)
+          - rust
+          - cargo
+          # BEAM runtime dependencies
+          - ncurses-libs
+          - libstdc++
+          - libgcc
+          - zlib
+          # asdf compile deps (Erlang)
+          - autoconf
+          - ncurses-dev
+          - dpkg-dev
+          - perl
+          - perl-utils
+          - linux-headers
+          - pkgconf
+        # Absolute paths because firecracker_image's `copy` task runs in
+        # that role's context — it doesn't search build_container/files.
+        # build_container_files is set above via set_fact.
+        files:
+          - src: "{{ build_container_files }}/setup-toolchain.sh"
+            dest: /usr/local/sbin/setup-toolchain.sh
+            mode: "0755"
+          - src: "{{ build_container_files }}/init-extra.sh"
+            dest: /etc/init-extra.sh
+            mode: "0755"
+        env:
+          LANG: en_US.UTF-8
+          LC_ALL: en_US.UTF-8
+          MIX_ENV: prod
+          HEX_HOME: /build/.hex
+          MIX_HOME: /build/.mix
+        commands:
+          # musl compatibility shim (glibc has sys/unistd.h, musl doesn't).
+          # Required by picosat_elixir and other C NIFs that include <sys/unistd.h>.
+          - "mkdir -p /usr/include/sys && echo '#include <unistd.h>' > /usr/include/sys/unistd.h"
+
+# --- Migrate legacy build-vm name → build-agent (idempotent) ---
+
+- name: Check if legacy build-vm.service exists
+  ansible.builtin.stat:
+    path: /etc/systemd/system/build-vm.service
+  register: legacy_build_vm_service
+
+- name: Stop legacy build-vm.service if present
+  ansible.builtin.systemd:
+    name: build-vm
+    state: stopped
+    enabled: false
+  when: legacy_build_vm_service.stat.exists
+  failed_when: false
+
+- name: Stop legacy build-vm Firecracker VM (via fusebox)
+  ansible.builtin.command:
+    cmd: /usr/local/bin/fusebox-ctl stop build-vm
+  when: legacy_build_vm_service.stat.exists
+  changed_when: false
+  failed_when: false
+
+- name: Remove legacy build-vm systemd unit
+  ansible.builtin.file:
+    path: /etc/systemd/system/build-vm.service
+    state: absent
+  notify: Reload systemd
+
+# --- Sidecar cache volume — ZFS zvol (manifest §2.2, §1.3 carve-out; B-188) ---
+# The build_agent's mutable state lives on a ZFS zvol attached to the VM as
+# /dev/vdb; the in-VM init-extra.sh mounts it. The zvol is created + sized by
+# roles/zfs (host_vars zfs_zvols) and its device is handed to fusebox by the
+# zfs_fusebox_zvol_labels udev rule. This role only ensures the zvol exists
+# (cold-start fallback) and is formatted+labelled. Size/grow is roles/zfs's job
+# now (no more dd/truncate/resize2fs on a file — B-140 retired).
+#
+# CRITICAL (unchanged): never mount the zvol on the host while the VM owns it —
+# fsck/mount divergence corrupts state (the 2026-05-22 loop-mount incident).
+
+- name: Ensure the build cache zvol exists (cold-start fallback; normally roles/zfs)
+  community.general.zfs:
+    name: "{{ build_cache_device | regex_replace('^/dev/zvol/', '') }}"
+    state: present
+    extra_zfs_properties:
+      volsize: "{{ build_cache_zvol_size | default('44G') }}"
+      volblocksize: 16K
+
+- name: Probe the cache zvol for an existing filesystem
+  ansible.builtin.command: "blkid -o value -s TYPE {{ build_cache_device }}"
+  register: build_cache_blkid
+  changed_when: false
+  failed_when: false
+
+- name: Format the cache zvol if raw (mkfs.ext4 + label)
+  ansible.builtin.command: "mkfs.ext4 -q -L {{ build_cache_label }} {{ build_cache_device }}"
+  when: build_cache_blkid.stdout | trim == ""
+  changed_when: true
+
+# --- Push deploy keys to a host-side staging dir ---
+# Fusebox's env injection writes /etc/firecracker/build_agent.env into
+# the rootfs at image-inject time. The deploy keys are too large/many
+# to bake into the env file, so we stage them on the host and let a
+# one-shot push-deploy-keys.yml playbook scp them into the VM after it
+# boots (the sidecar then persists them for subsequent boots).
+
+# --- Build-agent env file on host ---
+
+- name: Create build agent env file on host
+  ansible.builtin.template:
+    src: build-agent.env.j2
+    dest: /etc/firecracker/build_agent.env
+    owner: fusebox
+    group: fusebox
+    mode: "0600"
+
+# --- Install + start the build-agent systemd unit ---
+
+- name: Install build-agent systemd service
+  ansible.builtin.template:
+    src: build-agent.service.j2
+    dest: /etc/systemd/system/build-agent.service
+    mode: "0644"
+  notify: Reload systemd
+
+- name: Enable and start build-agent service
+  ansible.builtin.systemd:
+    name: build-agent
+    state: started
+    enabled: true
+    daemon_reload: true
+
+# --- Wait for the VM to be reachable, then push deploy keys ---
+# Build VM init-extra.sh handles the toolchain + build_agent
+# bootstrap automatically. The keys we push here populate /root/.ssh
+# on the sidecar; subsequent boots find them already there.
+
+- name: Wait for build VM SSH to be ready
+  ansible.builtin.wait_for:
+    port: 22
+    host: "{{ build_vm_ip }}"
+    delay: 5
+    timeout: 180
+
+- name: Push build_agent deploy key into the VM (sidecar bind takes care of persistence)
+  ansible.builtin.shell: |
+    scp -i /var/lib/firecracker/ssh/exec_key \
+      -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null \
+      /var/lib/firecracker/build_agent_deploy_key \
+      root@{{ build_vm_ip }}:/root/.ssh/deploy_key_build_agent \
+      && ssh -i /var/lib/firecracker/ssh/exec_key \
+         -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null \
+         root@{{ build_vm_ip }} 'chmod 600 /root/.ssh/deploy_key_build_agent'
+  # Always push if the on-disk key exists. Earlier check fails the role
+  # if it's missing, so we never reach here without it.
+  changed_when: true
+
+- name: Push per-project deploy keys
+  ansible.builtin.shell: |
+    test -f /var/lib/firecracker/deploy_key_{{ item.slug }} && \
+    scp -i /var/lib/firecracker/ssh/exec_key \
+      -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null \
+      /var/lib/firecracker/deploy_key_{{ item.slug }} \
+      root@{{ build_vm_ip }}:/root/.ssh/deploy_key_{{ item.slug }} && \
+    ssh -i /var/lib/firecracker/ssh/exec_key \
+      -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null \
+      root@{{ build_vm_ip }} 'chmod 600 /root/.ssh/deploy_key_{{ item.slug }}' && \
+    echo "deployed" || echo "skipped (no key file)"
+  loop: "{{ build_deploy_keys }}"
+  register: deploy_key_result
+  changed_when: "'deployed' in deploy_key_result.stdout"
+
+- name: Push SSH config (per-project aliases for git URL rewrites)
+  ansible.builtin.shell: |
+    ssh -i /var/lib/firecracker/ssh/exec_key \
+      -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null \
+      root@{{ build_vm_ip }} 'bash -s' <<'SETUP'
+    cat > /root/.ssh/config <<'SSHCFG'
+    Host github-build_agent
+      HostName github.com
+      User git
+      IdentityFile /root/.ssh/deploy_key_build_agent
+      StrictHostKeyChecking accept-new
+    {% for key in build_deploy_keys %}
+
+    Host github-{{ key.slug }}
+      HostName github.com
+      User git
+      IdentityFile /root/.ssh/deploy_key_{{ key.slug }}
+      StrictHostKeyChecking accept-new
+    {% endfor %}
+
+    SSHCFG
+    chmod 600 /root/.ssh/config
+
+    {# Route every URL shape a mix dep can name a private repo with to that
+       repo's own key. A dep may be declared `github: "org/name"` (mix resolves
+       it to the https URL) or `git: "git@github.com:org/name.git"`; only the
+       https shape used to be rewritten, so an ssh-shape dep reached literal
+       github.com and died with Permission denied (publickey). Prefixes are
+       written WITHOUT the .git suffix so both spellings match — insteadOf is a
+       prefix rewrite. --replace-all then --add keeps re-runs idempotent.
+
+       Deliberately no `Host github.com` identity and no blanket
+       url."git@github.com:".insteadOf "https://github.com/": a catch-all sends
+       PUBLIC git deps over ssh (where this VM has no identity) and masks
+       per-repo routing gaps behind whatever key github.com falls back to.
+       Routing stays explicit and per-repo — build_agent's setup_github_ssh_auth
+       rewrites this same file every build and must agree. #}
+    {% for key in build_deploy_keys %}
+    git config --global --replace-all url."git@github-{{ key.slug }}:{{ key.repo }}".insteadOf "https://github.com/{{ key.repo }}"
+    git config --global --add url."git@github-{{ key.slug }}:{{ key.repo }}".insteadOf "git@github.com:{{ key.repo }}"
+    git config --global --add url."git@github-{{ key.slug }}:{{ key.repo }}".insteadOf "ssh://git@github.com/{{ key.repo }}"
+    {% endfor %}
+    git config --global --replace-all url."git@github-build_agent:your-org/build_agent".insteadOf "https://github.com/your-org/build_agent"
+    git config --global --add url."git@github-build_agent:your-org/build_agent".insteadOf "git@github.com:your-org/build_agent"
+    git config --global --add url."git@github-build_agent:your-org/build_agent".insteadOf "ssh://git@github.com/your-org/build_agent"
+    SETUP
+  changed_when: true
+
+- name: Push env file into VM
+  ansible.builtin.shell: |
+    scp -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null \
+      -i /var/lib/firecracker/ssh/exec_key \
+      /etc/firecracker/build_agent.env root@{{ build_vm_ip }}:/etc/app.env
+  changed_when: true
+
+# --- Trigger an init-extra re-run so it picks up the deploy keys + env ---
+# After the first apk-only boot, init-extra.sh saw /persistent empty and
+# kicked off the toolchain bootstrap. On subsequent boots it just starts
+# the daemon. But on THIS boot we just added keys + env; nudge it to
+# re-run by writing a marker the daemon-start branch checks.
+
+- name: Re-run init-extra inside the VM to pick up new keys/env
+  ansible.builtin.shell: |
+    ssh -i /var/lib/firecracker/ssh/exec_key \
+      -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null \
+      root@{{ build_vm_ip }} '/etc/init-extra.sh'
+  register: init_extra_result
+  changed_when: true
+  failed_when: false
+
+- name: Wait for build_agent /health
+  ansible.builtin.shell: |
+    ssh -i /var/lib/firecracker/ssh/exec_key \
+      -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null \
+      root@{{ build_vm_ip }} 'curl -sf http://127.0.0.1:4001/health'
+  register: health_check
+  retries: 30
+  delay: 10
+  until: health_check.rc == 0
+  failed_when: false
+
+- ansible.builtin.debug:
+    msg: >
+      build_agent /health = {{ health_check.rc == 0 | ternary('OK', 'NOT READY (first-boot toolchain bootstrap can take 10+ min on a fresh sidecar)') }}

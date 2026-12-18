@@ -1,0 +1,24 @@
+[Unit]
+Description=Redis (OpsCenter cache/queue host service)
+After=network.target
+
+[Container]
+Image={{ redis_image }}
+ContainerName={{ redis_container_name }}
+Network=host
+Volume={{ redis_data_dir }}:/data:Z
+Exec=redis-server --port {{ redis_container_port }} --bind {{ fc_bridge_ip }} --protected-mode no --appendonly yes --appendfilename appendonly.aof --dir /data --maxmemory {{ redis_maxmemory }} --maxmemory-policy volatile-lru{% if redis_role == 'replica' %} --replicaof {{ redis_primary_fc_ip }} {{ redis_container_port }}{% endif %}
+
+[Service]
+Restart=always
+RestartSec=5
+{# OOM guard — see roles/meilisearch (one directive per line). #}
+{% if redis_memory_high %}
+MemoryHigh={{ redis_memory_high }}
+{% endif %}
+{% if redis_memory_max %}
+MemoryMax={{ redis_memory_max }}
+{% endif %}
+
+[Install]
+WantedBy=multi-user.target

@@ -1,0 +1,360 @@
+---
+# ── Fusebox system user ─────────────────────────────────────────────
+# Fusebox runs as a dedicated non-root user. Privileged operations
+# (systemd-run, mount, ip tuntap) go through sudoers whitelist.
+
+- name: Create fusebox group
+  ansible.builtin.group:
+    name: fusebox
+    system: true
+    state: present
+
+- name: Create fusebox user
+  ansible.builtin.user:
+    name: fusebox
+    group: fusebox
+    groups: kvm
+    append: true
+    system: true
+    home: "{{ fusebox_install_dir }}"
+    shell: /usr/sbin/nologin
+    create_home: false
+    state: present
+
+# The helper is installed BEFORE the sudoers policy that grants it, so a
+# host is never left with the new grant pointing at a missing program.
+- name: Detect the ZFS dataset backing the Firecracker data root
+  ansible.builtin.command: "zfs list -H -o name {{ fusebox_priv_data_root }}"
+  register: fusebox_priv_detected_dataset
+  changed_when: false
+  failed_when: false
+  check_mode: false
+  when: fusebox_priv_helper_enabled | bool
+  tags: [sudoers, provision, fusebox_priv]
+
+- name: Install the fusebox-priv helper configuration
+  ansible.builtin.template:
+    src: priv.json.j2
+    dest: /etc/fusebox-priv.json
+    owner: root
+    group: root
+    mode: "0644"
+  when: fusebox_priv_helper_enabled | bool
+  tags: [sudoers, provision, fusebox_priv]
+
+- name: Install the fusebox-priv typed privileged helper
+  ansible.builtin.copy:
+    src: "{{ fusebox_source_dir }}/priv/bin/fusebox-priv"
+    dest: /usr/local/sbin/fusebox-priv
+    owner: root
+    group: root
+    mode: "0755"
+  when: fusebox_priv_helper_enabled | bool
+  tags: [sudoers, provision, fusebox_priv]
+
+- name: Install fusebox sudoers policy
+  ansible.builtin.template:
+    src: sudoers.j2
+    dest: /etc/sudoers.d/fusebox
+    owner: root
+    group: root
+    mode: "0440"
+    validate: "visudo -cf %s"
+  tags: [sudoers, provision]
+
+# ── Directories ──────────────────────────────────────────────────────
+
+- name: Create fusebox install directory
+  ansible.builtin.file:
+    path: "{{ fusebox_install_dir }}"
+    state: directory
+    owner: fusebox
+    group: fusebox
+    mode: "0755"
+
+- name: Create fusebox configuration directory
+  ansible.builtin.file:
+    path: "{{ fusebox_config_dir }}"
+    state: directory
+    owner: fusebox
+    group: fusebox
+    mode: "0700"
+
+- name: Create fusebox tmp directory
+  ansible.builtin.file:
+    path: "{{ fusebox_install_dir }}/tmp"
+    state: directory
+    owner: fusebox
+    group: fusebox
+    mode: "0750"
+
+# B-027 Fix 2: staging directory for atomic deploy swap.
+# Must exist and be writable by the fusebox user before
+# extract_and_restart can create hash-named subdirectories
+# under it (File.mkdir_p needs write on the parent).
+- name: Create fusebox staging directory
+  ansible.builtin.file:
+    path: /opt/fusebox-staging
+    state: directory
+    owner: fusebox
+    group: fusebox
+    mode: "0755"
+
+# B-027 Fix 2: atomic_swap renames install_dir → install_dir-prev
+# and staging → install_dir. rename(2) requires write permission
+# on the parent directory (/opt/). Group-writable by fusebox group
+# avoids granting o+w to the whole world.
+- name: Ensure /opt is group-writable for atomic renames
+  ansible.builtin.file:
+    path: /opt
+    owner: root
+    group: fusebox
+    mode: "0775"
+
+- name: Create Firecracker data directories
+  ansible.builtin.file:
+    path: "{{ item }}"
+    state: directory
+    owner: fusebox
+    group: fusebox
+    mode: "0755"
+  loop:
+    - /var/run/firecracker
+    - /var/lib/firecracker
+    - /var/lib/firecracker/images
+    - /var/lib/firecracker/releases
+    - /etc/firecracker
+
+- name: Create Fusebox security data directories
+  ansible.builtin.file:
+    path: "{{ item }}"
+    state: directory
+    owner: fusebox
+    group: fusebox
+    mode: "0750"
+  loop:
+    - /etc/fusebox/security
+    - /etc/fusebox/security/declared_state
+    - /var/lib/fusebox
+    - /var/lib/fusebox/security
+
+# NOT /var/lib/firecracker: since B-2753 each VM's API socket
+# (instances/<vm>/firecracker.sock) is owned by the non-root VMM user
+# `firecracker` (group fusebox) by design, and a recursive chown flipped every
+# running VM's socket to fusebox on each role run. The directory itself is set
+# non-recursively by "Create Firecracker data directories" above.
+- name: Set ownership of existing Firecracker data directories
+  ansible.builtin.file:
+    path: "{{ item }}"
+    state: directory
+    owner: fusebox
+    group: fusebox
+    recurse: true
+  loop:
+    - /var/run/firecracker
+    - /etc/firecracker
+
+- name: Create fusebox SSH directory
+  ansible.builtin.file:
+    path: "{{ fusebox_install_dir }}/.ssh"
+    state: directory
+    owner: fusebox
+    group: fusebox
+    mode: "0700"
+
+# Removed 2026-12-08: "Copy host SSH keys for fusebox" copied ROOT's
+# ~/.ssh/id_ed25519 (remote_src) into the fusebox user's .ssh. fusebox never
+# reads keys from there (lib/fusebox/ssh.ex uses /var/lib/firecracker/ssh and
+# per-VM key dirs), and handing the daemon user root's identity is a privilege
+# leak. It was a no-op only because /opt/fusebox/.ssh happened to be missing.
+
+# B-2848: the "Symlink exec_key to id_ed25519 for Erlang SSH" task is gone with
+# the fleet key; the firecracker role removes the key files and the link.
+
+# ── VXLAN cluster bridges ──────────────────────────────────────────
+# Per-project VXLAN bridges must exist before Fusebox starts VMs.
+# These are also created by cluster-networks.service at boot, but
+# the fusebox role ensures they survive Fusebox restarts mid-uptime.
+
+- name: Create VXLAN cluster bridges
+  ansible.builtin.shell: |
+    if ! ip link show {{ item.key }} &>/dev/null; then
+      ip link add {{ item.key }} type bridge stp_state 0
+      ip link set {{ item.key }} mtu {{ cluster_vxlan_mtu }}
+      echo "CREATED"
+    fi
+    ip addr add {{ item.value }}/24 dev {{ item.key }} 2>/dev/null || true
+    ip link set {{ item.key }} up
+  register: bridge_result
+  changed_when: "'CREATED' in bridge_result.stdout"
+  loop: "{{ fusebox_cluster_bridges | dict2items }}"
+  loop_control:
+    label: "{{ item.key }}"
+  when: fusebox_cluster_bridges is defined and fusebox_cluster_bridges | length > 0
+
+# ── musl shared libraries ────────────────────────────────────────────
+# Fusebox is a musl-linked binary running on Ubuntu (glibc). The `musl`
+# apt package provides only libc.so. The BEAM JIT and NIFs also need
+# libstdc++, libgcc_s, libncursesw, libcrypto, libssl, libz, libzstd —
+# all compiled against musl. These are copied from the Alpine build VM
+# and placed in the musl dynamic linker search path.
+
+- name: Ensure musl library directory exists
+  ansible.builtin.file:
+    path: /lib/x86_64-linux-musl
+    state: directory
+    owner: root
+    group: root
+    mode: "0755"
+
+- name: Copy musl shared libraries from build VM (local bridge)
+  ansible.builtin.shell: |
+    ssh -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null \
+      -i /var/lib/firecracker/ssh/exec_key root@{{ build_vm_ip }} \
+      'cd /usr/lib && tar cf - libstdc++.so.6 libstdc++.so.6.0.* libgcc_s.so.1 \
+       libncursesw.so.6 libncursesw.so.6.* libcrypto.so.3 libssl.so.3 \
+       libz.so.1 libz.so.1.* libzstd.so.1 libzstd.so.1.*' \
+    | tar xf - -C /lib/x86_64-linux-musl/
+  args:
+    creates: /lib/x86_64-linux-musl/libstdc++.so.6
+  when:
+    - fusebox_build_vm_ip | default('') | length > 0
+    - fusebox_start_result is not defined or not fusebox_start_result.failed | default(false)
+
+# WG-fallback for hosts without a local build VM (e.g. build_hosts/server6):
+# pull the already-staged musl libs from the first compute host over WireGuard.
+# B-264: gate was `groups['servers']` — a group B-239 DELETED, so this could
+# never fire — now keyed on `compute`. (Requires host→host root ssh; the operator
+# may pre-stage the libs instead.)
+- name: Copy musl shared libraries from a compute host (via WireGuard)
+  ansible.builtin.shell: |
+    ssh -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null \
+      -p {{ hostvars[groups['compute'][0]].ansible_port | default(22) }} \
+      root@{{ hostvars[groups['compute'][0]].wireguard_ip }} \
+      'cd /lib/x86_64-linux-musl && tar cf - libstdc++.so.6 libstdc++.so.6.0.* libgcc_s.so.1 \
+       libncursesw.so.6 libncursesw.so.6.* libcrypto.so.3 libssl.so.3 \
+       libz.so.1 libz.so.1.* libzstd.so.1 libzstd.so.1.*' \
+    | tar xf - -C /lib/x86_64-linux-musl/
+  args:
+    creates: /lib/x86_64-linux-musl/libstdc++.so.6
+  when:
+    - fusebox_build_vm_ip | default('') | length == 0
+    - groups.get('compute', []) | length > 0
+
+# ── CLI wrapper ──────────────────────────────────────────────────────
+
+- name: Install fusebox-ctl CLI wrapper
+  ansible.builtin.copy:
+    src: "{{ fusebox_source_dir }}/scripts/fusebox-ctl"
+    dest: /usr/local/bin/fusebox-ctl
+    owner: root
+    group: root
+    mode: "0755"
+
+# ── Configuration ────────────────────────────────────────────────────
+
+- name: Write fusebox env file
+  ansible.builtin.template:
+    src: env.j2
+    dest: "{{ fusebox_env_file }}"
+    owner: fusebox
+    group: fusebox
+    mode: "0600"
+  notify: Restart fusebox
+  tags: [env, provision]
+
+# ── vm.args: nothing to patch here ───────────────────────────────────
+# inet_dist_connect_timeout (10s, for BEAM distribution over WireGuard) comes
+# from the release itself: fusebox's rel/env.sh.eex appends it to
+# ELIXIR_ERL_OPTIONS. The lineinfile patch that used to live here edited
+# releases/0.1.0/vm.args, which every fusebox deploy (git push) replaces, so
+# the line was always missing and every role run "changed" it and restarted
+# fusebox for nothing (found 2026-12-08: absent on server4/5, flag active anyway).
+
+# ── Systemd service ──────────────────────────────────────────────────
+
+- name: Install fusebox systemd unit
+  ansible.builtin.copy:
+    src: fusebox.service
+    dest: /etc/systemd/system/{{ fusebox_service_name }}.service
+    owner: root
+    group: root
+    mode: "0644"
+  notify:
+    - Reload systemd
+    - Restart fusebox
+
+- name: Reload systemd daemon
+  ansible.builtin.systemd:
+    daemon_reload: true
+
+- name: Enable fusebox service
+  ansible.builtin.systemd:
+    name: "{{ fusebox_service_name }}"
+    enabled: true
+
+- name: Start fusebox (skipped on bootstrap if binary not yet deployed)
+  ansible.builtin.systemd:
+    name: "{{ fusebox_service_name }}"
+    state: started
+  register: fusebox_start_result
+  failed_when: false
+
+- name: Note if fusebox not yet started
+  ansible.builtin.debug:
+    msg: "Fusebox service not started (binary not yet deployed). Will start after first deploy via OpsCenter pipeline."
+  when: fusebox_start_result.failed | default(false)
+
+# Firewall rules for Fusebox (epmd, BEAM distribution, HTTP API) are
+# managed by the firewall role. See roles/firewall/ for the unified ruleset.
+
+# --- B-194: meili ZFS replication SSH-pipe (zfs send | ssh peer zfs recv) ---
+# The fusebox user is nologin, so the receive half logs in as root over wg with a
+# forced `zfs recv`-only command (least privilege via the wrapper, not a fusebox
+# shell). The private key is fusebox-readable so the daemon can drive the send.
+- name: Ensure the fusebox user's SSH dir exists (daemon writes known_hosts here)
+  # The daemon runs as fusebox with HOME=/opt/fusebox; without ~/.ssh its
+  # `ssh … accept-new` can't record the peer host key and the send half hangs.
+  ansible.builtin.file:
+    path: /opt/fusebox/.ssh
+    state: directory
+    owner: fusebox
+    group: fusebox
+    mode: "0700"
+  tags: [meili_replication, provision]
+
+- name: Install fusebox replication private key
+  ansible.builtin.copy:
+    content: "{{ vault_fusebox_replication_private_key }}\n"
+    dest: /etc/fusebox/replication_key
+    owner: fusebox
+    group: fusebox
+    mode: "0600"
+  no_log: true
+  tags: [meili_replication, provision]
+
+- name: Install the forced-command zfs-recv wrapper
+  ansible.builtin.copy:
+    src: fusebox-replication-recv
+    dest: /usr/local/bin/fusebox-replication-recv
+    owner: root
+    group: root
+    mode: "0755"
+  tags: [meili_replication, provision]
+
+- name: Install the meili page-cache warm helper (B-1958)
+  ansible.builtin.copy:
+    src: meili-warm
+    dest: /usr/local/sbin/meili-warm
+    owner: root
+    group: root
+    mode: "0755"
+  tags: [meili_replication, meili_warm, provision]
+
+- name: Authorize the replication key for root (forced zfs-recv, wg-only)
+  ansible.posix.authorized_key:
+    user: root
+    key: "{{ fusebox_replication_public_key }}"
+    key_options: 'command="/usr/local/bin/fusebox-replication-recv",restrict,from="{{ fusebox_replication_from_cidr }}"'
+    state: present
+  tags: [meili_replication, provision]

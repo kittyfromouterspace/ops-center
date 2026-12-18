@@ -1,0 +1,22 @@
+# Managed by Ansible — roles/project_node_baseline (B-2723).
+# Re-applies the project-node baseline ruleset on a short cadence.
+#
+# Why a separate unit and not re-triggering project-node-firewall.service:
+# that unit is RemainAfterExit, so a timer starting it while it is already
+# "active" is a no-op — systemd would never re-run ExecStart. This unit is a
+# plain oneshot: it runs, verifies, exits.
+#
+# The reapply is one atomic nft transaction (the ruleset file deletes and
+# recreates the table in a single `nft -f`), so there is no window without the
+# firewall, and re-creating the table does not disturb conntrack (the
+# `ct state established,related accept` rule keeps every live flow).
+[Unit]
+Description=Re-assert the project node inbound firewall table (B-2723)
+After=project-node-firewall.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/sbin/nft -f /etc/nftables-project-node-baseline.nft
+# Fail loudly if the table did not land — a persistent flush must show up as a
+# failed unit, not as an unguarded host.
+ExecStartPost=/usr/sbin/nft list table inet project_node_baseline

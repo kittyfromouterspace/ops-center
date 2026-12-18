@@ -1,0 +1,14 @@
+# Meilisearch HAProxy backend — managed by Ansible
+# Phase 1: active/passive — local preferred, peer as backup.
+# Phase 2 (meilisearch_per_node_index=true): active/active — both serve reads.
+
+frontend ft_meilisearch
+    bind {{ fc_bridge_ip }}:{{ meilisearch_haproxy_port }}
+    default_backend be_meilisearch
+
+backend be_meilisearch
+    option httpchk GET /health
+    http-check expect status 200
+    default-server inter 30s fall 3 rise 2
+    server meili-local {{ fc_bridge_ip }}:{{ meilisearch_container_port }} check
+    server meili-peer {{ meilisearch_peer_fc_ip }}:{{ meilisearch_container_port }} check{% if not meilisearch_per_node_index %} backup{% endif %}

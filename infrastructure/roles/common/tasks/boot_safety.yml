@@ -1,0 +1,133 @@
+---
+# Extracted from tasks/main.yml (B-1482) so it can be applied WITHOUT the rest
+# of `common`.
+#
+# Boot recoverability is not a core-host concern. It is the concern of any host
+# that will ever be rebooted — and `project_nodes` were the ones still carrying
+# BOTH of the original traps. vm2, found 2026-09-10: `GRUB_TIMEOUT=0` with
+# `GRUB_TIMEOUT_STYLE=hidden` AND `cloud-init-network.service` at
+# `TimeoutStartUSec=infinity`, sitting sixteen kernel versions behind, on a box
+# whose only recovery path is the hosting provider console. That is the exact pair that
+# turned server3's 2026-09-03 reboot into a 45-minute outage instead of a
+# 3-minute one, still live on the least supervised host we own, because
+# `common` had never run there.
+#
+# Apply it alone from a play that must not take the rest of the role:
+#
+#   - ansible.builtin.include_role:
+#       name: common
+#       tasks_from: boot_safety
+#
+# main.yml imports this file, so `--tags boot_safety` and a full `common` run
+# both behave exactly as they did before the split.
+# ── boot recoverability + cloud-init containment (B-1063) ───────────────────
+#
+# 2026-09-03: server3 was rebooted to activate a kernel it had had installed for
+# 83 days and did not come back. The blocker was `cloud-init-network.service`
+# with `TimeoutStartUSec=infinity` — a unit systemd will wait on FOREVER. On the
+# boots that did complete it was killed by signal at 53-96s; on the one that did
+# not, it simply never returned and the host was gone until someone opened a
+# console.
+#
+# Two independent failures made that a 45-minute outage instead of a 3-minute
+# one, and both are fixed here:
+#   1. an unbounded unit could block boot forever, and
+#   2. `GRUB_TIMEOUT=0` + `hidden` meant there was no menu to fall back to.
+#
+# Fixing only the first would leave the fleet with no escape hatch for the NEXT
+# unbounded thing; fixing only the second leaves a host that needs a human every
+# time. The pair is the fix.
+
+- name: Show the GRUB menu briefly so a failed boot is escapable
+  tags: [boot_safety]
+  ansible.builtin.lineinfile:
+    path: /etc/default/grub
+    regexp: '^GRUB_TIMEOUT='
+    line: "GRUB_TIMEOUT={{ common_grub_timeout }}"
+  register: common_grub_timeout_set
+
+- name: Use a visible GRUB menu rather than a hidden one
+  tags: [boot_safety]
+  ansible.builtin.lineinfile:
+    path: /etc/default/grub
+    regexp: '^GRUB_TIMEOUT_STYLE='
+    line: "GRUB_TIMEOUT_STYLE={{ common_grub_timeout_style }}"
+  register: common_grub_style_set
+
+# Inline rather than a handler, matching this role's existing convention: a
+# /etc/default/grub edit that has not been compiled into grub.cfg has NOT taken
+# effect, and end-of-play is too late to be sure of that on a host we may be
+# about to reboot.
+- name: Regenerate grub.cfg
+  tags: [boot_safety]
+  ansible.builtin.command: update-grub
+  when: common_grub_timeout_set.changed or common_grub_style_set.changed
+  changed_when: true
+
+- name: Detect cloud-init
+  tags: [boot_safety]
+  ansible.builtin.stat:
+    path: /etc/cloud
+  register: common_cloud_init_dir
+
+# The supported off-switch. Networking does NOT depend on this: dhcpcd brings
+# eth0 up ~8s into boot, well before cloud-init's network stage, and
+# /etc/netplan/50-cloud-init.yaml is a static file that persists whether or not
+# cloud-init runs again.
+- name: Disable cloud-init after provisioning
+  tags: [boot_safety]
+  ansible.builtin.copy:
+    dest: /etc/cloud/cloud-init.disabled
+    owner: root
+    group: root
+    mode: "0644"
+    content: |
+      # Managed by Ansible — common role (B-1063).
+      # Disabled 2026-09-03: cloud-init-network.service ran on every boot with an
+      # INFINITE start timeout and hung this host during a kernel-activation
+      # reboot. The host is Ansible-provisioned and long-lived, so cloud-init has
+      # no remaining job. Delete this file to re-enable.
+  when:
+    - common_cloud_init_dir.stat.exists
+    - common_disable_cloud_init | bool
+
+# `copy` will not create the parent, and the drop-in dirs do not exist by
+# default. Named explicitly rather than guessed: this is the unit set cloud-init
+# 26.1 actually ships (`cloud-init-main` is the newer single-process unit, and
+# is the one that failed with a BrokenPipeError on server3).
+- name: Ensure cloud-init drop-in directories exist
+  tags: [boot_safety]
+  ansible.builtin.file:
+    path: "/etc/systemd/system/{{ item }}.service.d"
+    state: directory
+    owner: root
+    group: root
+    mode: "0755"
+  loop: "{{ common_cloud_init_units }}"
+  when: common_cloud_init_dir.stat.exists
+
+- name: Bound cloud-init's boot units so they can never block boot forever
+  tags: [boot_safety]
+  ansible.builtin.copy:
+    dest: "/etc/systemd/system/{{ item }}.service.d/timeout.conf"
+    owner: root
+    group: root
+    mode: "0644"
+    content: |
+      # Managed by Ansible — common role (B-1063).
+      # Upstream ships TimeoutStartUSec=infinity on these. An unbounded unit is
+      # not a slow boot, it is a host that never comes back. Fail instead.
+      [Unit]
+      JobTimeoutSec={{ common_cloud_init_timeout_sec }}
+
+      [Service]
+      TimeoutStartSec={{ common_cloud_init_timeout_sec }}
+  loop: "{{ common_cloud_init_units }}"
+  when: common_cloud_init_dir.stat.exists
+  register: common_cloud_init_timeouts
+
+- name: Reload systemd after bounding cloud-init
+  tags: [boot_safety]
+  ansible.builtin.systemd:
+    daemon_reload: true
+  when: common_cloud_init_timeouts is changed

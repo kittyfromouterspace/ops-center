@@ -1,0 +1,30 @@
+---
+# WireGuard mesh-join for the new boxes.
+#
+# The wireguard role's handler reconciles peers with `wg syncconf` (B-098) — it
+# does NOT tear wg0 down — so running it on a LIVE server only ADDS the new peers
+# without blipping Patroni replication / raft. Still, apply deliberately:
+#
+#   cd infrastructure
+#   # 1) NEW boxes first — brings up wg0 (peers: server1/2 + witness):
+#   ansible-playbook playbooks/mesh-join.yml -l new_servers
+#   # 2) PREVIEW the live-server change (must show ONLY +server4/+server5 peers):
+#   ansible-playbook playbooks/mesh-join.yml -l server1,server2 --check --diff
+#   # 3) APPLY to the live servers (non-disruptive syncconf):
+#   ansible-playbook playbooks/mesh-join.yml -l server1,server2
+#   # 4) verify mesh intact + new handshakes (wg show; ping 10.80.x.1 across).
+#
+# server3 (witness) peering with the new boxes is deferred to B-164 (when they
+# join Patroni) — its wg is managed by setup-patroni-witness.yml, separate inventory.
+#
+# `hosts: all` + ALWAYS pass -l. The production inventory's `all` is only
+# server1/2/4/5 (the witness is a separate inventory), so a stray run can't reach it.
+
+- name: WireGuard mesh-join (B-162)
+  hosts: all
+  become: true
+  vars_files:
+    - ../group_vars/all.yml
+    - ../group_vars/vault.yml
+  roles:
+    - wireguard

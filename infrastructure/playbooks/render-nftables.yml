@@ -1,0 +1,132 @@
+---
+# B-2722 (H10): render-only check for the nftables ruleset.
+#
+# Renders the template on a live host (WITH facts and the role's var space,
+# exactly like the site play) into /tmp and proves the result loads cleanly
+# (`nft -c`) and that the RULES are byte-identical to the deployed
+# /etc/nftables.conf — so a zone-model/data refactor that must not change the
+# ruleset is asserted, not eyeballed.
+#
+# The comparison strips `#` comment lines before cmp: template comments are
+# documentation and move freely; the assertion is that no RULE changed. The
+# full-file cmp is reported informationally (a full match is noted in the
+# success message).
+#
+# Usage:
+#   ansible-playbook playbooks/render-nftables.yml -e nft_render_host=server4
+#   scripts/render-nftables-check.sh server4 [/tmp/nftables-pre-b2722.conf]
+#
+# Optional:
+#   nft_render_dest=...        (default /tmp/nftables-render-check.conf)
+#   nft_render_template=...    (default nftables.conf.j2)
+#   nft_compare_to=<path>      additionally cmp against another render, e.g. a
+#                              pre-refactor capture (also rules-only).
+#   nft_skip_etc_cmp=true      skip the compare vs /etc (pure render test)
+
+- name: Render the nftables ruleset and assert the rules are unchanged (B-2722)
+  # default('none') matches no host: forgetting -e nft_render_host is a no-op,
+  # never an accidental run against a fleet host (also keeps ansible-lint's
+  # static syntax-check able to resolve the pattern).
+  hosts: "{{ nft_render_host | default('none') }}"
+  become: true
+  gather_facts: true
+  tasks:
+    # The role defaults (tap-prefix/marks/enforce vars) are NOT loaded when a
+    # play renders a template directly; the site play gets them via the role.
+    # Load them here so the render sees the same var space as the real apply.
+    - name: Load the nftables role defaults
+      ansible.builtin.include_vars:
+        file: "{{ playbook_dir }}/../roles/nftables/defaults/main.yml"
+
+    - name: Render the ruleset template
+      ansible.builtin.template:
+        src: "{{ playbook_dir }}/../roles/nftables/templates/{{ nft_render_template | default('nftables.conf.j2') }}"
+        dest: "{{ nft_render_dest | default('/tmp/nftables-render-check.conf') }}"
+        mode: "0644"
+
+    - name: Syntax-check the render (nft -c)
+      ansible.builtin.command: "nft -c -f {{ nft_render_dest | default('/tmp/nftables-render-check.conf') }}"
+      changed_when: false
+
+    # --- compare vs /etc/nftables.conf --------------------------------------
+    - name: Full-file compare against the deployed ruleset
+      ansible.builtin.command: "cmp -s /etc/nftables.conf {{ nft_render_dest | default('/tmp/nftables-render-check.conf') }}"
+      changed_when: false
+      failed_when: false
+      register: cmp_etc_full
+      when: not (nft_skip_etc_cmp | default(false) | bool)
+
+    - name: Rules-only compare against the deployed ruleset (comments stripped)
+      ansible.builtin.shell: |
+        set -o pipefail
+        grep -v '^[[:space:]]*#' /etc/nftables.conf        > /tmp/nft-cmp-etc-rules.txt
+        grep -v '^[[:space:]]*#' {{ nft_render_dest | default('/tmp/nftables-render-check.conf') }} > /tmp/nft-cmp-render-rules.txt
+        cmp -s /tmp/nft-cmp-etc-rules.txt /tmp/nft-cmp-render-rules.txt
+      changed_when: false
+      failed_when: false
+      register: cmp_etc_rules
+      when: not (nft_skip_etc_cmp | default(false) | bool)
+
+    - name: Show the rules diff when the render differs from /etc
+      ansible.builtin.command: "diff -u /tmp/nft-cmp-etc-rules.txt /tmp/nft-cmp-render-rules.txt"
+      changed_when: false
+      failed_when: false
+      register: diff_etc
+      when:
+        - not (nft_skip_etc_cmp | default(false) | bool)
+        - cmp_etc_rules.rc is defined and cmp_etc_rules.rc != 0
+
+    - name: Report — rules identical to the deployed ruleset
+      ansible.builtin.assert:
+        that: cmp_etc_rules.rc == 0
+        success_msg: >-
+          nft -c passed; the rendered RULES on {{ inventory_hostname }} are
+          byte-identical to /etc/nftables.conf{{ ' (full file matches too, comments included)' if cmp_etc_full.rc is defined and cmp_etc_full.rc == 0 else ' — only comments differ' }}
+        fail_msg: >-
+          The rendered RULES on {{ inventory_hostname }} DIFFER from
+          /etc/nftables.conf — see the diff above
+      when: not (nft_skip_etc_cmp | default(false) | bool)
+
+    # --- optional compare vs a reference render ------------------------------
+    - name: Full-file compare against the reference render
+      ansible.builtin.command: "cmp -s {{ nft_compare_to }} {{ nft_render_dest | default('/tmp/nftables-render-check.conf') }}"
+      changed_when: false
+      failed_when: false
+      register: cmp_ref_full
+      when: nft_compare_to is defined
+
+    - name: Rules-only compare against the reference render (comments stripped)
+      ansible.builtin.shell: |
+        set -o pipefail
+        grep -v '^[[:space:]]*#' {{ nft_compare_to }} > /tmp/nft-cmp-ref-rules.txt
+        cmp -s /tmp/nft-cmp-ref-rules.txt /tmp/nft-cmp-render-rules.txt
+      changed_when: false
+      failed_when: false
+      register: cmp_ref_rules
+      when: nft_compare_to is defined
+
+    - name: Show the rules diff against the reference render
+      ansible.builtin.command: "diff -u /tmp/nft-cmp-ref-rules.txt /tmp/nft-cmp-render-rules.txt"
+      changed_when: false
+      failed_when: false
+      when:
+        - nft_compare_to is defined
+        - cmp_ref_rules.rc is defined and cmp_ref_rules.rc != 0
+
+    - name: Report — rules identical to the reference render
+      ansible.builtin.assert:
+        that: cmp_ref_rules.rc == 0
+        success_msg: >-
+          The rendered RULES on {{ inventory_hostname }} are byte-identical to
+          the reference render ({{ nft_compare_to }}){{ ' — full file matches too' if cmp_ref_full.rc is defined and cmp_ref_full.rc == 0 else ' — only comments differ' }}
+        fail_msg: >-
+          The rendered RULES on {{ inventory_hostname }} DIFFER from the
+          reference render ({{ nft_compare_to }}) — see the diff above
+      when: nft_compare_to is defined
+
+  post_tasks:
+    - name: Note where the renders are kept for inspection
+      ansible.builtin.debug:
+        msg: >-
+          Renders left in /tmp on {{ inventory_hostname }}:
+          {{ nft_render_dest | default('/tmp/nftables-render-check.conf') }}

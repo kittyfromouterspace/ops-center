@@ -1,0 +1,43 @@
+import Config
+
+if System.get_env("PHX_SERVER") do
+  config :ops_center, OpsCenterWeb.Endpoint, server: true
+end
+
+config :ops_center, OpsCenterWeb.Endpoint,
+  http: [port: String.to_integer(System.get_env("PORT", "4000"))]
+
+if config_env() == :prod do
+  maybe_ipv6 = if System.get_env("ECTO_IPV6") in ~w(true 1), do: [:inet6], else: []
+
+  config :ops_center, OpsCenter.Repo,
+    hostname: System.get_env("DB_HOST") || "localhost",
+    port: String.to_integer(System.get_env("DB_PORT") || "6432"),
+    username: System.get_env("DB_USER") || "ops_center",
+    password: System.get_env("DB_PASSWORD") || "{{ vault_postgres_users.ops_center }}",
+    database: System.get_env("DB_NAME") || "ops_center",
+    pool_size: String.to_integer(System.get_env("POOL_SIZE") || "10"),
+    socket_options: maybe_ipv6
+
+  secret_key_base =
+    System.get_env("SECRET_KEY_BASE") ||
+      "{{ vault_secret_key_base }}"
+
+  host = System.get_env("PHX_HOST") || "{{ projects.ops_center.domain }}"
+
+  config :ops_center, OpsCenterWeb.Endpoint,
+    url: [host: host, port: 443, scheme: "https"],
+    http: [
+      ip: {0, 0, 0, 0, 0, 0, 0, 0}
+    ],
+    secret_key_base: secret_key_base
+
+  config :ops_center,
+    token_signing_secret: "{{ vault_token_signing_secret }}"
+
+  # B-3077: the Cloak keyring (OpsCenter.Vault.Keyring); first entry is the default.
+  config :ops_center, OpsCenter.Vault, keyring: "{{ vault_cloak_keys }}"
+
+  # Backups run on the database host via systemd timer + db-backup script.
+  # OpsCenter triggers/monitors backups via SSH to the host.
+end

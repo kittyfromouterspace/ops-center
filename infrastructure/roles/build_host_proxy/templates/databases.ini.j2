@@ -1,0 +1,8 @@
+; {{ ansible_managed }}
+; B-593: STATIC database routing for the build-host PgBouncer. Every DB the build
+; host serves points at the local build_host_proxy HAProxy (127.0.0.1:6543),
+; which follows the Patroni leader. No leader-update needed here.
+[databases]
+{% for db in build_host_pgbouncer_databases %}
+{{ db }} = host=127.0.0.1 port=6543 dbname={{ db }}
+{% endfor %}

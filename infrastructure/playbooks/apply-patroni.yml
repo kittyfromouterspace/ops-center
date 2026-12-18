@@ -1,0 +1,21 @@
+---
+# run the patroni role on a node. For a NEW box
+# this renders its full-member patroni.yml and STARTS patroni, which joins the
+# live ops_infra cluster as a replica (pg_basebackup from the leader).
+#
+# ALWAYS run with -l <single-node> and watch `patronictl list` on the leader.
+# Prereqs (done): firewall (raft/REST/PG) + leader pg_hba allow the new node.
+- name: Apply patroni role (B-164)
+  hosts: all
+  become: true
+  vars_files:
+    - ../group_vars/all.yml
+    - ../group_vars/vault.yml
+  vars:
+    # postgresql_version is deliberately NOT set here. The fleet's PG major
+    # lives in inventory group_vars (17 since B-230); a play-level `vars:`
+    # entry OVERRIDES inventory group_vars *and* vars_files, so hardcoding it
+    # rendered a PG16 data_dir/bin_dir onto a PG17 cluster (B-1503).
+    patroni_scope: "ops_infra"
+  roles:
+    - patroni

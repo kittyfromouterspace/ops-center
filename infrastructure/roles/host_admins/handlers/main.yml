@@ -1,0 +1,3 @@
+---
+# (no handlers — the sshd validate+reload runs as tasks conditioned on the
+# drop-in change, so a bad config fails the play loudly in the same run)

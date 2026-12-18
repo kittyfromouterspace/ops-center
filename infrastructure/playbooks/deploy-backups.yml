@@ -1,0 +1,12 @@
+---
+- name: Deploy database backup system
+  hosts: all
+  become: true
+  pre_tasks:
+    - name: Load secrets
+      ansible.builtin.include_vars:
+        file: "{{ playbook_dir }}/../group_vars/vault.yml"
+      tags: [always]
+  roles:
+    - role: db_backup
+      tags: [db_backup]

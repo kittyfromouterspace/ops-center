@@ -1,0 +1,106 @@
+---
+admin_ssh_keys: []
+
+# Optional journald disk cap (writes /etc/systemd/journald.conf.d/ops-center.conf).
+# Empty = distro default (uncapped-ish, ~10% of fs). Set on small-disk hosts —
+# server3's journal had grown to 764 MB of a 38 GB root (2026-08-25).
+common_journald_system_max_use: ""
+
+# ── boot recoverability (B-1063) ────────────────────────────────────────────
+# The whole fleet shipped `GRUB_TIMEOUT=0` + `GRUB_TIMEOUT_STYLE=hidden`, i.e.
+# no menu and no window to reach one. That is fine until a boot hangs, at which
+# point the only way back is frame-perfect key-mashing on a console — which is
+# exactly what server3's 2026-09-03 recovery turned into, for 45 minutes.
+# A few seconds of menu on every boot buys an escape hatch on the one boot that
+# needs it. Set `common_grub_timeout: 0` per-host to opt out.
+common_grub_timeout: 5
+common_grub_timeout_style: menu
+
+# cloud-init exists only on the KVM guest (server3); the bare-metal hosts do not
+# have it. There it ran on EVERY boot with `TimeoutStartUSec=infinity` — an
+# unbounded boot blocker, and the direct cause of the 2026-09-03 hang. The box
+# is Ansible-provisioned and long-lived, so cloud-init has no ongoing job.
+common_disable_cloud_init: true
+# Belt-and-braces: bound the units even if cloud-init is ever re-enabled, so it
+# can never again hang a boot indefinitely.
+common_cloud_init_timeout_sec: 120
+common_cloud_init_units:
+  - cloud-init-local
+  - cloud-init-network
+  - cloud-init-main
+  - cloud-config
+  - cloud-final
+
+
+# ── package policy (B-1071) ─────────────────────────────────────────────────
+# Until this block existed the fleet's patch policy was whatever each host's
+# installer wrote. It had already drifted: server3 (cloud image) had needrestart,
+# the four debootstrap hosts did not — so the one host that could detect
+# "a service is still running the old libssl" was the one host that matters
+# least. Declared here so it is reproducible and a change is a diff.
+common_manage_unattended_upgrades: true
+
+# Which pockets unattended-upgrades may install from.
+#
+# `-updates` is INCLUDED, which is a deliberate departure from Ubuntu's default.
+# The fleet's standing instruction is not to sit on stale software, and the cost
+# of the default was visible: 30-57 packages pending on every host with nothing
+# reporting the number and no path by which they would ever land. The safety
+# net for the extra churn is the rest of B-1071 — `services_need_restart` and
+# `upgradable_count` in the host fact, and `HostUpdatesPending` telling us when
+# a bounce is owed.
+#
+# NOTE the first application of this installs that whole backlog, grub-pc and
+# base-files included. Run it host-at-a-time with --check --diff first, and not
+# on the Patroni leader.
+#
+# B-2727: per distro. Ubuntu matches by origin:archive (Allowed-Origins) and
+# includes the two ESM pockets, which only exist with Ubuntu Pro and are inert
+# without it. Debian matches by Origins-Pattern — the form Debian's own
+# 50unattended-upgrades uses — because Debian-Security's Suite is
+# `stable-security` while its Codename is `trixie-security`; matching on
+# codename+label is unambiguous across a stable-release rollover.
+common_unattended_origins_ubuntu:
+  - "${distro_id}:${distro_codename}"
+  - "${distro_id}:${distro_codename}-security"
+  - "${distro_id}:${distro_codename}-updates"
+  - "${distro_id}ESMApps:${distro_codename}-apps-security"
+  - "${distro_id}ESM:${distro_codename}-infra-security"
+
+common_unattended_origins_patterns_debian:
+  - "origin=Debian,codename=${distro_codename},label=Debian"
+  - "origin=Debian,codename=${distro_codename}-updates,label=Debian"
+  - "origin=Debian,codename=${distro_codename},label=Debian-Security"
+  - "origin=Debian,codename=${distro_codename}-security,label=Debian-Security"
+
+common_unattended_origins: >-
+  {{ [] if ansible_facts.distribution == 'Debian' else common_unattended_origins_ubuntu }}
+common_unattended_origins_patterns: >-
+  {{ common_unattended_origins_patterns_debian if ansible_facts.distribution == 'Debian' else [] }}
+
+# Packages unattended-upgrades must never touch.
+#
+# Deliberately EMPTY of application pins. A version pin that exists only to
+# avoid thinking about an upgrade is how falco sat on 0.43.1 while 0.44.1
+# shipped. Where a package genuinely must not roll on its own, the reason
+# belongs here in a comment next to it — not in a role variable nobody revisits.
+#
+# Postgres majors need no entry: a new major is a NEW package (postgresql-18),
+# never an upgrade of postgresql-17, so apt will not cross that line on its own.
+# `fleet-package-scan` reports when one becomes available; moving to it is a
+# migration, not a patch.
+common_unattended_blacklist: []
+
+common_apt_update_lists: "1"
+common_apt_unattended_upgrade: "1"
+common_apt_autoclean_interval: "7"
+
+# needrestart as a SENSOR only (restart = list). See templates/needrestart-ops.conf.j2
+# for why it is never allowed to act on this fleet.
+common_install_needrestart: true
+
+# The hourly out-of-band package scan that feeds the host fact. Kept off the
+# 60s fusebox pump on purpose — see files/fleet-package-scan.
+common_package_scan: true
+common_package_scan_interval: "1h"
+common_package_scan_timeout_sec: 300

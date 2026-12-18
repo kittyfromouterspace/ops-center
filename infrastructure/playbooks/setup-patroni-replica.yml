@@ -1,0 +1,166 @@
+---
+# B-119 Part B — turn server3 (the Patroni raft witness) into a no-failover,
+# no-sync PostgreSQL replica: a 3rd full member that is a quorum vote + hot
+# standby + an off-host copy of the data, but NEVER becomes primary (it is a
+# small 3.7 GB box). Run against the SEPARATE witness inventory:
+#
+#   ansible-playbook -i inventories/witness/hosts.yml playbooks/setup-patroni-replica.yml
+#
+# This play is the STAGED prep: it installs PostgreSQL 16 (PGDG, the same major
+# as the cluster — physical replication requires it), drops the package's
+# auto-created cluster so Patroni owns an empty data dir, and renders server3's
+# full member patroni.yml + service. It deliberately does NOT start patroni and
+# does NOT touch the raft witness — the live cutover is a separate, verified
+# operation (see the runbook / B-119), because it needs per-step quorum checks:
+#
+#   # on server3, after this play:
+#   systemctl stop patroni-raft-witness && systemctl disable patroni-raft-witness
+#   rm -rf /var/lib/patroni/raft/*            # rejoin raft fresh as a full node
+#   chown -R postgres:postgres /var/lib/patroni
+#   systemctl enable --now patroni            # → pg_basebackup from leader → streams
+#   # watch `patronictl list` on a server until server3 = Replica/streaming, lag 0
+#
+# Prereqs already done in Part B prep (live + committed): leader pg_hba accepts
+# 10.80.3.1 (replication + all); servers' nftables allow 5432 + 8008 from
+# 10.80.3.1; server3 sentinel firewall (Part A) allows 8008 + 5432 + raft 5010.
+
+- name: Stage server3 as a no-failover Patroni replica (B-119 Part B)
+  hosts: patroni_witness
+  become: true
+  vars_files:
+    - ../group_vars/all.yml
+    - ../group_vars/vault.yml
+  vars:
+    # postgresql_version comes from inventory group_vars — never hardcode it here (B-1503).
+    patroni_scope: "ops_infra"
+    patroni_raft_port: 5010
+    # The two core PG servers this replica streams from / votes alongside. Mirrors
+    # setup-patroni-witness.yml (the witness inventory has no `servers` group).
+    patroni_core_servers:
+      - { name: server1, wireguard_ip: "10.80.1.1" }
+      - { name: server2, wireguard_ip: "10.80.2.1" }
+    # server3 is a 3.7 GB box — it CANNOT use the cluster-wide 8 GB shared_buffers.
+    # These local overrides win over the DCS dynamic config for non-strict params;
+    # the consistency-required ones (max_connections, max_wal_senders, …) are
+    # deliberately NOT set here so Patroni inherits the primary's values (required
+    # for a hot standby).
+    replica_shared_buffers: "512MB"
+    replica_effective_cache_size: "1536MB"
+    replica_work_mem: "8MB"
+    replica_maintenance_work_mem: "128MB"
+
+  roles:
+    # Installs PGDG repo (resolute-pgdg on 26.04) + postgresql-16 + contrib +
+    # pgvector + psycopg2, stops/disables the default postgresql service, and
+    # sets RemoveIPC=no. Same role the core servers use.
+    - postgresql
+
+  tasks:
+    - name: Drop the package auto-created cluster (Patroni needs an empty data dir)
+      ansible.builtin.command: pg_dropcluster --stop {{ postgresql_version }} main
+      args:
+        removes: /var/lib/postgresql/{{ postgresql_version }}/main/PG_VERSION
+
+    - name: Ensure Patroni dirs exist and are owned by postgres (patroni runs as postgres)
+      ansible.builtin.file:
+        path: "{{ item }}"
+        state: directory
+        owner: postgres
+        group: postgres
+        mode: "0755"
+      loop:
+        - /etc/patroni
+        - /var/lib/patroni
+        - /var/lib/patroni/raft
+
+    - name: Render server3 replica patroni.yml
+      ansible.builtin.copy:
+        dest: /etc/patroni/patroni.yml
+        owner: postgres
+        group: postgres
+        mode: "0600"  # B-2027: holds the superuser/replication/REST passwords
+        content: |
+          # Managed by Ansible — playbooks/setup-patroni-replica.yml (B-119 Part B).
+          # server3: no-failover, no-sync hot-standby member of ops_infra.
+          scope: {{ patroni_scope }}
+          name: {{ inventory_hostname }}
+          restapi:
+            listen: {{ wireguard_ip }}:8008
+            connect_address: {{ wireguard_ip }}:8008
+            # B-2030: basic auth for unsafe endpoints (same secret as the role).
+            authentication:
+              username: patroni
+              password: {{ vault_patroni_restapi_password }}
+          raft:
+            data_dir: /var/lib/patroni/raft
+            self_addr: "{{ wireguard_ip }}:{{ patroni_raft_port }}"
+            partner_addrs:
+          {% for s in patroni_core_servers %}
+              - "{{ s.wireguard_ip }}:{{ patroni_raft_port }}"
+          {% endfor %}
+          # No bootstrap section: server3 JOINS the existing cluster (the DCS
+          # already has a leader). It must never initialize a cluster or PATCH the
+          # DCS — nofailover keeps it from ever becoming the node that does either.
+          postgresql:
+            database: postgres
+            user: postgres
+            connect_address: {{ wireguard_ip }}
+            listen: "127.0.0.1,{{ wireguard_ip }}"
+            data_dir: /var/lib/postgresql/{{ postgresql_version }}/main
+            bin_dir: /usr/lib/postgresql/{{ postgresql_version }}/bin
+            # No on_role_change/on_start callbacks: server3 runs no PgBouncer and
+            # never becomes leader, so the pgbouncer-leader-update hook is N/A.
+            authentication:
+              replication:
+                username: replication
+                password: {{ vault_postgres_replication_password }}
+              superuser:
+                username: postgres
+                password: {{ vault_postgres_superuser_password }}
+            parameters:
+              unix_socket_directories: /var/run/postgresql
+              # Local overrides for the small box (win over DCS for non-strict params).
+              shared_buffers: {{ replica_shared_buffers }}
+              effective_cache_size: {{ replica_effective_cache_size }}
+              work_mem: {{ replica_work_mem }}
+              maintenance_work_mem: {{ replica_maintenance_work_mem }}
+          watchdog:
+            mode: off
+          tags:
+            nofailover: true
+            nosync: true
+            noloadbalance: true
+            clonefrom: false
+
+    - name: Render patroni systemd unit (runs as postgres, like the core servers)
+      ansible.builtin.copy:
+        dest: /etc/systemd/system/patroni.service
+        mode: "0644"
+        content: |
+          [Unit]
+          Description=Patroni PostgreSQL HA (server3 no-failover replica)
+          After=syslog.target network.target
+          [Service]
+          Type=simple
+          User=postgres
+          Group=postgres
+          ExecStart=/usr/local/bin/patroni /etc/patroni/patroni.yml
+          ExecReload=/bin/kill -HUP $MAINPID
+          KillMode=process
+          KillSignal=SIGTERM
+          Restart=on-failure
+          LimitNOFILE=65536
+          [Install]
+          WantedBy=multi-user.target
+
+    - name: Reload systemd (do NOT start patroni — cutover is a separate gated step)
+      ansible.builtin.systemd:
+        daemon_reload: true
+
+    - name: Staged — next step is the manual, verified cutover
+      ansible.builtin.debug:
+        msg: >-
+          server3 staged. CUTOVER (verify quorum at each step): stop+disable
+          patroni-raft-witness; rm -rf /var/lib/patroni/raft/*; chown -R
+          postgres:postgres /var/lib/patroni; systemctl enable --now patroni; then
+          watch `patronictl list` for server3 Replica/streaming, lag 0.

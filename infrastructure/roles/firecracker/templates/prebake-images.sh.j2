@@ -1,0 +1,194 @@
+#!/usr/bin/env bash
+#
+# Rebuild pre-baked VM images for projects that have a .packages file.
+# Run daily by systemd timer to keep packages up to date.
+#
+set -euo pipefail
+
+IMAGE_DIR="/var/lib/firecracker/images"
+RELEASES_DIR="/var/lib/firecracker/releases"
+BASE_IMAGE="${IMAGE_DIR}/runtime-base.ext4"
+LOG_TAG="prebake-images"
+
+log() { echo "$(date -u +%Y-%m-%dT%H:%M:%SZ) [$LOG_TAG] $*"; }
+
+if [[ ! -f "$BASE_IMAGE" ]]; then
+    log "ERROR: Base image not found: $BASE_IMAGE"
+    exit 1
+fi
+
+# Per-project prebake base size (MB), rendered from the firecracker role's
+# `firecracker_prebake_sizes`. A toolchain-heavy project (build_agent: gcc +
+# rust + erlang + elixir) does NOT fit the 512 MB runtime-base; without a
+# grow, apk ENOSPCs and silently leaves a half-baked base (B-124). Listed
+# projects grow the base before apk add (sparsified afterwards, so it's cheap
+# on disk). Unlisted projects prebake at the base size (no resize).
+declare -A PREBAKE_SIZE_MB=(
+{% for slug, size in firecracker_prebake_sizes.items() %}
+    ["{{ slug }}"]="{{ size }}"
+{% endfor %}
+)
+
+# Validate that a freshly-baked image is a genuinely valid, non-trivial ext4
+# filesystem BEFORE it is promoted over the last-good base. The old gate was
+# `[[ -s "$tmp_output" ]]` — apparent size > 0 — which a *sparse* 8 GB file with
+# ZERO real content still passes. A transient/partial `image-prebake` that
+# exited 0 but wrote no filesystem was therefore promoted as the live base
+# (8 GB apparent, ~1 KB allocated, no superblock), silently poisoning every
+# subsequent VM assembly and hard-downing build_agent's self-deploy (B-712,
+# 2026-07-24). Validate the filesystem itself, not the file's apparent length:
+#
+#   1. dumpe2fs -h   — the superblock is readable (rejects the no-fs case that
+#                      caused B-712; a sparse-empty file has no superblock).
+#   2. e2fsck -f -n  — the fs is structurally sound (0 = clean, 1 = would-correct;
+#                      both fine on a read-only check). >=2 (incl. 8 = operational
+#                      error, exactly what Image.inject hit on the bad base) rejects.
+#   3. real bytes    — actually-allocated size (`du -B1`, NOT apparent) exceeds a
+#                      floor, catching a grossly truncated write that still has a
+#                      superblock. NOTE: this does NOT catch a valid-but-empty fs
+#                      that mkfs'd fine but whose apk step failed (the B-124
+#                      half-baked-toolchain case) — that needs content verification,
+#                      out of scope here.
+PREBAKE_MIN_ALLOC_BYTES=4194304   # 4 MiB — garbage is ~1 KiB; any real base is 18 MiB+
+verify_ext4_image() {
+    local img="$1"
+    if ! dumpe2fs -h "$img" >/dev/null 2>&1; then
+        log "  reject: no valid ext4 superblock in $(basename "$img")"
+        return 1
+    fi
+    local fsck_rc=0
+    e2fsck -f -n "$img" >/dev/null 2>&1 || fsck_rc=$?
+    if [[ "$fsck_rc" -gt 1 ]]; then
+        log "  reject: e2fsck -fn exit ${fsck_rc} on $(basename "$img")"
+        return 1
+    fi
+    # B-651: `du` reports ALLOCATED bytes, and on ZFS those are not visible until
+    # the txg commits — a freshly written 474 MB image reads as 1024 bytes for
+    # several seconds. Without this sync the floor below can reject a perfectly
+    # good bake (observed 2026-07-26 while snapshotting a known-good base).
+    sync
+    local actual
+    actual=$(du -B1 "$img" 2>/dev/null | cut -f1)
+    if [[ -z "$actual" || "$actual" -lt "$PREBAKE_MIN_ALLOC_BYTES" ]]; then
+        log "  reject: only ${actual:-0} bytes allocated in $(basename "$img") (< ${PREBAKE_MIN_ALLOC_BYTES})"
+        return 1
+    fi
+    return 0
+}
+
+rebuilt=0
+failures=0
+# B-651: images THIS run actually baked and verified. Only these are
+# distributed — see the distribution block below for why that matters.
+baked_images=()
+
+for slug_dir in "$RELEASES_DIR"/*/; do
+    [[ -d "$slug_dir" ]] || continue
+    slug=$(basename "$slug_dir")
+
+    # Find the most recent .packages file for this project.
+    # `|| true` is required: under `set -euo pipefail`, a project dir with
+    # no .packages file makes `ls` exit non-zero, which (via pipefail) fails
+    # the command substitution and aborts the whole run BEFORE the skip
+    # guard below — the script never prebakes anything. (Caused
+    # prebake-images.service to exit 2 on every run once a release dir
+    # without packages, e.g. blog, sorted first.)
+    packages_file=$(ls -t "${slug_dir}"*.packages 2>/dev/null | head -1 || true)
+    [[ -n "$packages_file" ]] || continue
+
+    output="${IMAGE_DIR}/${slug}-prebaked.ext4"
+    # Bake to a temp file and only move it into place on a verified success.
+    # A failed prebake then keeps the last-good base intact AND cannot log a
+    # false "Success" — the old code reused $output, so a non-zero/partial run
+    # (or fusebox-ctl exiting 0 on a crashed RPC) left yesterday's image and
+    # logged success regardless (B-124).
+    tmp_output="${output}.new"
+    rm -f "$tmp_output"
+
+    size_arg=()
+    if [[ -n "${PREBAKE_SIZE_MB[$slug]:-}" ]]; then
+        size_arg=(--size "${PREBAKE_SIZE_MB[$slug]}")
+        log "Rebuilding pre-baked image for ${slug} (size ${PREBAKE_SIZE_MB[$slug]}MB)..."
+    else
+        log "Rebuilding pre-baked image for ${slug}..."
+    fi
+
+    if /usr/local/bin/fusebox-ctl image-prebake "$BASE_IMAGE" "$tmp_output" \
+            --packages "$packages_file" "${size_arg[@]}" && verify_ext4_image "$tmp_output"; then
+        mv -f "$tmp_output" "$output"
+        log "Success: ${output}"
+        rebuilt=$((rebuilt + 1))
+        baked_images+=("$output")
+    else
+        rm -f "$tmp_output"
+        failures=$((failures + 1))
+        log "ERROR: Failed to prebake image for ${slug} (invalid/partial bake — kept previous base if any)"
+    fi
+done
+
+log "Done. Rebuilt ${rebuilt} image(s)."
+
+# Distribute pre-baked images to peer servers via fusebox (BEAM distribution
+# over WireGuard, cluster-cookie auth) instead of scp. scp failed here on the
+# non-default SSH port/publickey (server2 bases went stale) and read sparse
+# images as full; the fusebox cluster is the single authenticated cross-host
+# channel. `fusebox-ctl distribute-prebaked` auto-discovers connected peers —
+# no per-host loop, no SSH keys — and is a clean no-op on a single-node host.
+#
+# B-651 — ONLY distribute what THIS run baked. This loop used to iterate every
+# `*-prebaked.ext4` on disk, whether or not this host produced it. Every
+# firecracker host runs this timer, so all three hosts blindly re-broadcast
+# every base they happened to have, to every peer, concurrently, with no notion
+# of ownership or freshness — last writer wins. That destroyed the build_agent
+# base on 2026-07-26:
+#
+#   03:00:00 server5  "Rebuilt 0 image(s)" → distributes its STALE copy
+#   03:01:42 server6  "Rebuilt 0 image(s)" → distributes its STALE copy
+#   03:04:41 server4  bakes a GOOD base, verifies it, promotes it
+#   03:05:30 server5's stale copy lands on server4   ← overwrites the good base
+#   03:10:08 server6's stale copy lands on server4   ← overwrites it again
+#   03:11:37 server4 then re-broadcasts that poisoned base back to the peers
+#
+# Result: an 8 GB sparse file with ~33 KB allocated and no ext4 superblock on
+# all three hosts, and a hard-down build_agent self-deploy the next morning.
+# The B-712 `verify_ext4_image` gate could not help — it guards the BAKE path,
+# while the corruption arrives over the distribution channel, and the good base
+# is destroyed by a PEER, not by anything this host does.
+#
+# A host that baked nothing now sends nothing, so the baking host is the single
+# writer for its slug (manifest §4 invariant 1 applied to the artifact store).
+# Re-verify immediately before sending too: never propagate an image that has
+# stopped verifying between the bake and the send.
+# NB: test `$rebuilt`, not `${'{'}#baked_images[@]}` — a `${'{'}#` sequence opens a Jinja2
+# comment and this file is an Ansible template. `rebuilt` is incremented in
+# lockstep with the array append, so the two are equivalent.
+if [[ "$rebuilt" -eq 0 ]]; then
+    log "Nothing baked on this host — skipping distribution (B-651)."
+fi
+
+for img in ${baked_images[@]+"${baked_images[@]}"}; do
+    [[ -f "$img" ]] || continue
+    if ! verify_ext4_image "$img"; then
+        failures=$((failures + 1))
+        log "ERROR: $(basename "$img") no longer verifies — refusing to distribute (B-651)."
+        continue
+    fi
+    log "Distributing $(basename "$img") to fusebox peers..."
+    /usr/local/bin/fusebox-ctl distribute-prebaked "$img" || {
+        failures=$((failures + 1))
+        log "WARNING: fusebox distribute failed for $(basename "$img")"
+    }
+done
+
+# B-651: exit non-zero on ANY bake/verify/distribute failure. This used to exit 0
+# unconditionally, so a run that produced no usable base still reported success
+# and `systemctl status prebake-images` looked clean — the failure was visible
+# only to someone reading the journal. A non-zero exit puts the unit in `failed`
+# state, which is a checkable signal (`systemctl --failed`) and gives the unit an
+# `OnFailure=` hook to hang a real alert on. Note the base itself is unchanged on
+# failure: the bake path keeps the last-good image, so a failed run degrades to
+# "the base is getting stale", not "the base is broken".
+if [[ "$failures" -gt 0 ]]; then
+    log "ERROR: ${failures} prebake failure(s) this run — see above."
+    exit 1
+fi

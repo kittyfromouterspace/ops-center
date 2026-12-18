@@ -1,0 +1,68 @@
+---
+# B-596: standalone HAProxy instance exposing a Patroni-following read-replica
+# Postgres endpoint (:6433 by default) to on-host Firecracker VMs. Coexists with
+# the compute `haproxy` role and `build_host_proxy` — its own config, systemd
+# unit, pidfile, and stats socket, so the three haproxy instances never collide.
+- name: Install HAProxy
+  ansible.builtin.apt:
+    name: haproxy
+    state: present
+    update_cache: yes
+
+- name: Allow HAProxy to bind the fc-bridge IP before it is up (boot-order safe)
+  # The frontend binds {{ pg_replica_proxy_bind_ip }} (the fc-bridge gateway the
+  # firecracker role brings up); ip_nonlocal_bind lets HAProxy start even if it
+  # races the bridge address at host boot instead of failing the bind.
+  ansible.posix.sysctl:
+    name: net.ipv4.ip_nonlocal_bind
+    value: "1"
+    sysctl_set: yes
+    state: present
+    reload: yes
+
+# B-2525: the health check is a majority-of-voters verdict. The helper lives in
+# the pgbouncer role (pgbouncer-leader-update uses it too); install it here as
+# well so this role never depends on role order. Same file, same path.
+- name: Deploy patroni-quorum-leader helper
+  ansible.builtin.copy:
+    src: "{{ role_path }}/../pgbouncer/files/patroni-quorum-leader"
+    dest: /usr/local/bin/patroni-quorum-leader
+    owner: root
+    group: root
+    mode: "0755"
+
+- name: Deploy the pg-replica-check external health check
+  ansible.builtin.template:
+    src: pg-replica-check.j2
+    dest: /usr/local/bin/pg-replica-check
+    owner: root
+    group: root
+    mode: "0755"
+
+- name: Deploy pg_replica_proxy HAProxy config
+  ansible.builtin.template:
+    src: pg-replica-proxy.cfg.j2
+    dest: /etc/haproxy/pg-replica-proxy.cfg
+    owner: root
+    group: root
+    mode: "0644"
+    validate: "haproxy -c -f %s"
+  notify: Restart pg_replica_proxy
+
+- name: Deploy pg_replica_proxy systemd unit
+  ansible.builtin.template:
+    src: pg-replica-proxy.service.j2
+    dest: /etc/systemd/system/pg-replica-proxy.service
+    owner: root
+    group: root
+    mode: "0644"
+  notify:
+    - Reload systemd
+    - Restart pg_replica_proxy
+
+- name: Enable and start pg_replica_proxy
+  ansible.builtin.systemd:
+    name: pg-replica-proxy
+    enabled: yes
+    state: started
+    daemon_reload: yes

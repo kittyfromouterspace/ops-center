@@ -1,0 +1,4 @@
+// B-1071 — managed by Ansible (roles/common). Do not edit on the host.
+APT::Periodic::Update-Package-Lists "{{ common_apt_update_lists }}";
+APT::Periodic::Unattended-Upgrade "{{ common_apt_unattended_upgrade }}";
+APT::Periodic::AutocleanInterval "{{ common_apt_autoclean_interval }}";

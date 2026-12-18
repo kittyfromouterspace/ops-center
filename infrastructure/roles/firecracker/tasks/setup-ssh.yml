@@ -1,0 +1,36 @@
+---
+# B-2848 (H9): VMs are reached with a PER-VM key fusebox generates at each VM
+# start (instances/<vm>/ssh) and injects into the rootfs. The fleet-wide
+# exec_key is retired: its private half sat in this repo for five months (still
+# in git history), so it must exist NOWHERE on a host — not as a key file
+# fusebox could fall back to, and not in root's authorized_keys.
+#
+# The directory stays: FUSEBOX_SSH_KEY_DIR points at it and fusebox keeps its
+# known_hosts there.
+- name: Ensure SSH directory exists
+  ansible.builtin.file:
+    path: "{{ firecracker_ssh_dir }}"
+    state: directory
+    owner: fusebox
+    group: fusebox
+    mode: "0755"
+
+- name: Remove the retired fleet exec_key from the host
+  ansible.builtin.file:
+    path: "{{ item }}"
+    state: absent
+  loop:
+    - "{{ firecracker_ssh_key }}"
+    - "{{ firecracker_ssh_key }}.pub"
+    - "{{ firecracker_ssh_dir }}/id_ed25519"
+
+# Root logins are forced-commands-only on the mesh and refused elsewhere, so
+# these entries (no command=) were inert — but a leaked key one config change
+# away from root does not stay. Public halves only; nothing secret here.
+- name: Remove retired keys from root's authorized_keys
+  ansible.posix.authorized_key:
+    user: root
+    key: "{{ item }}"
+    state: absent
+  loop: "{{ firecracker_retired_root_keys | default([]) }}"
+  when: (firecracker_retired_root_keys | default([])) | length > 0

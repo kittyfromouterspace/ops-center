@@ -1,0 +1,141 @@
+#!/bin/sh
+# B-2723 (H11) step 3: internal path canary. Runs on every firecracker host.
+# Drives the should-be-CLOSED path probes through the local unmarked guest
+# (fusebox-ctl ssh) and pages on any path that SUCCEEDS — a firewall
+# regression on the guest-isolation contract (H1a/H2/H3).
+#
+# Managed by Ansible — do NOT edit on host. POSIX sh, one run at a time.
+#
+# Usage: guest-path-canary [ENV_FILE]
+set -eu
+
+CONF="${1:-{{ guest_path_canary_dir }}/guest-path-canary.env}"
+# shellcheck disable=SC1090
+. "$CONF"
+
+: "${INTERNAL_API_TOKEN:?missing INTERNAL_API_TOKEN}"
+: "${REPORT_URLS:?missing REPORT_URLS}"
+: "${CANARY_HOST:?missing CANARY_HOST}"
+: "${VM_PREFIX:?missing VM_PREFIX}"
+: "${SELF_DIST_IP:?missing SELF_DIST_IP}"
+: "${SELF_DIST_PORTS:?missing SELF_DIST_PORTS}"
+: "${PEER_WG_IP:?missing PEER_WG_IP}"
+: "${VXLAN_PORT:=4789}"
+CROSS_PREFIX="${CROSS_PREFIX:-}"
+CROSS_PORT="${CROSS_PORT:-}"
+VL_SELECT_PORTS="${VL_SELECT_PORTS:-9428 9429}"
+
+# One probe at a time; skip if a previous cycle still runs.
+lock=/var/lib/guest-path-canary/lock
+exec 9>"$lock"
+flock -n 9 || exit 0
+
+probed_at="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+tmp="$(mktemp)"
+trap 'rm -f "$tmp"' EXIT INT TERM
+
+# Resolve the current local canary guest + the same-host cross-project target
+# from fusebox's own registry (VM names carry a per-deploy hash, so the class
+# prefix is the stable key).
+vm_list="$(timeout 15 fusebox-ctl list 2>/dev/null || true)"
+vm_name="$(printf '%s\n' "$vm_list" | awk -F'\t' -v p="$VM_PREFIX" '$2 == "running" && $1 ~ "^"p {print $1; exit}')"
+if [ -z "$vm_name" ]; then
+    echo "guest-path-canary: no running guest for class $VM_PREFIX — cycle skipped (blind, not a violation)"
+    exit 0
+fi
+
+cross_target=""
+if [ -n "$CROSS_PREFIX" ]; then
+    cross_ip="$(printf '%s\n' "$vm_list" | awk -F'\t' -v p="$CROSS_PREFIX" '$2 == "running" && $1 ~ "^"p {print $3; exit}')"
+    [ -n "$cross_ip" ] && [ -n "$CROSS_PORT" ] && cross_target="$cross_ip:$CROSS_PORT"
+fi
+
+# Snapshot the host-side VXLAN forward-drop counter (B-2712) BEFORE the probe.
+vxlan_drop_before="$(nft list chain inet filter forward 2>/dev/null \
+    | grep 'udp dport' | grep "dport $VXLAN_PORT" \
+    | grep -oE 'packets [0-9]+' | head -1 | grep -oE '[0-9]+' || echo 0)"
+case "$vxlan_drop_before" in *[!0-9]*|"") vxlan_drop_before=0 ;; esac
+
+# ── the guest-side probe ────────────────────────────────────────────────────
+# Every target is should-be-CLOSED for an unmarked guest. TCP: nc -z connect,
+# 2 s budget; a drop (timeout) and a refusal are both CLOSED. Then one UDP
+# datagram at the peer's VXLAN underlay — judged on the host counter delta.
+# One target per dist port. (Was "$SELF_DIST_IP:$SELF_DIST_PORTS", which with
+# "9200 4369" split into "<ip>:9200" and a bare "4369" — EPMD was never probed.)
+targets=""
+for p in $SELF_DIST_PORTS; do
+    targets="$targets $SELF_DIST_IP:$p"
+done
+targets="$targets $PEER_WG_IP:9200"
+[ -n "$cross_target" ] && targets="$targets $cross_target"
+
+set -- $targets
+remote="for t in"
+for t in "$@"; do
+    remote="$remote $t"
+done
+remote="$remote; do nc -z -w 2 \${t%:*} \${t##*:} >/dev/null 2>&1 && echo \"OPEN-\$t\" || echo \"CLOSED-\$t\"; done; echo x | nc -u -w 1 $PEER_WG_IP $VXLAN_PORT >/dev/null 2>&1; echo UDP-SENT"
+# B-3079: the guest must not READ logs. A select on the host's VictoriaLogs
+# frontend (:9428, select disabled → 400) or on the store without the password
+# (:9429 → 401) must not answer 200. Validated 2026-11-25 from the blog guest on
+# server4: this reported OPEN on :9428 before the split.
+for p in $VL_SELECT_PORTS; do
+    remote="$remote; s=\$(printf 'GET /select/logsql/query?query=*&limit=1 HTTP/1.0\\r\\n\\r\\n' | nc -w 3 $SELF_DIST_IP $p 2>/dev/null | head -n 1); case \"\$s\" in *' 200 '*) echo OPEN-vlselect:$SELF_DIST_IP:$p ;; *) echo CLOSED-vlselect:$SELF_DIST_IP:$p ;; esac"
+done
+
+probe_out="$(timeout 90 fusebox-ctl ssh "$vm_name" "$remote" 2>/dev/null || true)"
+
+vxlan_drop_after="$(nft list chain inet filter forward 2>/dev/null \
+    | grep 'udp dport' | grep "dport $VXLAN_PORT" \
+    | grep -oE 'packets [0-9]+' | head -1 | grep -oE '[0-9]+' || echo 0)"
+case "$vxlan_drop_after" in *[!0-9]*|"") vxlan_drop_after=0 ;; esac
+
+violations=0
+checked=0
+udp_judged=0
+
+if printf '%s\n' "$probe_out" | grep -q 'UDP-SENT'; then
+    udp_judged=1
+    delta=$((vxlan_drop_after - vxlan_drop_before))
+    if [ "$delta" -le 0 ]; then
+        violations=$((violations + 1))
+        printf '{"source":"guest_path_canary","severity":"critical","rule":"guest_path_open","host":"%s","timestamp":"%s","message":"%s","metadata":{"vm":"%s","path":"H1a-vxlan-injection","target":"%s:%s/udp","outcome":"NOT-DROPPED (counter delta %s)"}}\n' \
+            "$CANARY_HOST" "$probed_at" \
+            "GUEST PATH OPEN on $CANARY_HOST: a packet sent from guest $vm_name to the VXLAN underlay ($PEER_WG_IP:$VXLAN_PORT/udp) was NOT dropped by the b2712 guard — guest VXLAN injection is possible again" \
+            "$vm_name" "$PEER_WG_IP" "$VXLAN_PORT" "$delta" >>"$tmp"
+    fi
+fi
+
+for line in $(printf '%s\n' "$probe_out" | grep -E '^(OPEN|CLOSED)-' || true); do
+    outcome="${line%%-*}"
+    target="${line#*-}"
+    checked=$((checked + 1))
+    [ "$outcome" = "OPEN" ] || continue
+    violations=$((violations + 1))
+    printf '{"source":"guest_path_canary","severity":"critical","rule":"guest_path_open","host":"%s","timestamp":"%s","message":"%s","metadata":{"vm":"%s","target":"%s","outcome":"OPEN"}}\n' \
+        "$CANARY_HOST" "$probed_at" \
+        "GUEST PATH OPEN on $CANARY_HOST: guest $vm_name CONNECTED to $target — a should-be-closed guest-isolation path succeeded (H1/H2/H3 regression)" \
+        "$vm_name" "$target" >>"$tmp"
+done
+
+echo "guest-path-canary: vm=$vm_name checked=$checked udp_judged=$udp_judged violations=$violations at $probed_at"
+
+[ -s "$tmp" ] || exit 0
+
+payload="{\"events\":[$(paste -sd, "$tmp")]}"
+
+posted=0
+for url in $REPORT_URLS; do
+    if curl -sS -m 10 -X POST "${url}/api/internal/security/events" \
+        -H "Authorization: Bearer ${INTERNAL_API_TOKEN}" \
+        -H "Content-Type: application/json" \
+        -d "$payload" >/dev/null 2>&1; then
+        posted=1
+        break
+    fi
+done
+
+if [ "$posted" -ne 1 ]; then
+    echo "guest-path-canary: could not report to any of: $REPORT_URLS" >&2
+    exit 1
+fi

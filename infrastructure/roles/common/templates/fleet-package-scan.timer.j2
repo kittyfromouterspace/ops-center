@@ -1,0 +1,13 @@
+# B-1071 — managed by Ansible (roles/common). Do not edit on the host.
+[Unit]
+Description=Hourly fleet package status scan
+
+[Timer]
+OnBootSec=5min
+OnUnitActiveSec={{ common_package_scan_interval }}
+# Spread the fleet so five hosts do not all hit their mirrors together.
+RandomizedDelaySec=300
+Persistent=true
+
+[Install]
+WantedBy=timers.target

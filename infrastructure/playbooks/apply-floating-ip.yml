@@ -1,0 +1,20 @@
+---
+# Bind each host's the hosting provider floating IP (roles/floating_ip).
+#
+# the hosting provider routes the IP to the server; the host must ALSO own the address or the
+# kernel drops the packets. This play installs the oneshot unit that does that,
+# so the binding survives a reboot instead of living in someone's shell history.
+#
+#   ansible-playbook playbooks/apply-floating-ip.yml
+#   ansible-playbook playbooks/apply-floating-ip.yml --limit server4
+#
+# Hosts with no `floating_ip` in the inventory are skipped, so this is safe to
+# run fleet-wide before every box has one.
+- name: Bind the hosting provider floating IPs
+  hosts: firecracker_hosts
+  become: true
+  gather_facts: false
+  vars_files:
+    - ../group_vars/all.yml
+  roles:
+    - role: floating_ip

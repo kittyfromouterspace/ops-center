@@ -1,0 +1,81 @@
+---
+# B-2371: the guest kernel is now a versioned, checksum-pinned pin exactly like
+# the firecracker binary (B-2274): the pin must never claim a version a host
+# does not run, a download must fail loudly on a wrong checksum, and the
+# replaced kernel stays next to the live one for a one-file rollback.
+#
+# The live file keeps the name `vmlinux` — fusebox starts every VM
+# (lib/fusebox/vm/instance.ex) from <image_dir>/vmlinux hard-coded — so a
+# version change is an atomic file swap with the B-2274 zero-downtime property:
+# a running VM keeps the kernel it booted with; the next boot picks the new one
+# up. Idempotent via the .version sidecar this task writes after every install.
+- name: Read the installed guest kernel version (sidecar written by this task)
+  # `always`: this is the pin-comparison prerequisite — under
+  # `--tags firecracker_kernel` the dynamic include's other tasks inherit the
+  # tag, but a prerequisite must never be tag-filtered away from the `when`
+  # that depends on it.
+  ansible.builtin.command: "cat {{ firecracker_kernel_path }}.version"
+  register: guest_kernel_installed
+  changed_when: false
+  failed_when: false
+  tags: [always]
+
+- name: Install the pinned guest kernel
+  when:
+    - guest_kernel_installed is defined
+    - guest_kernel_installed.stdout | default('') | trim != firecracker_kernel_version
+  block:
+    - name: Download guest kernel {{ firecracker_kernel_version }}
+      ansible.builtin.get_url:
+        url: "{{ firecracker_kernel_url }}"
+        dest: "/tmp/vmlinux-{{ firecracker_kernel_version }}"
+        mode: "0644"
+        checksum: "sha256:{{ firecracker_kernel_sha256s[firecracker_kernel_version] }}"
+
+    # Same B-2274 shape as the binary: keep the replaced kernel for a one-file
+    # rollback. The slot is `vmlinux-previous` rather than version-suffixed:
+    # hosts predating this task have no .version sidecar to name the old file
+    # from, and a deterministic name never collides. It always holds the kernel
+    # the fleet ran immediately before the current pin.
+    - name: Check the live kernel exists before capturing a rollback copy
+      ansible.builtin.stat:
+        path: "{{ firecracker_kernel_path }}"
+      register: guest_kernel_live
+
+    - name: Keep the replaced guest kernel for rollback (vmlinux-previous)
+      ansible.builtin.copy:
+        src: "{{ firecracker_kernel_path }}"
+        dest: "{{ firecracker_kernel_path }}-previous"
+        remote_src: true
+        force: true
+        mode: "0644"
+      when: guest_kernel_live.stat.exists
+
+    - name: Swap the live guest kernel into place
+      ansible.builtin.copy:
+        src: "/tmp/vmlinux-{{ firecracker_kernel_version }}"
+        dest: "{{ firecracker_kernel_path }}"
+        remote_src: true
+        mode: "0644"
+        owner: firecracker
+        group: firecracker
+
+    - name: Verify the installed kernel is a valid ELF binary
+      ansible.builtin.command: file "{{ firecracker_kernel_path }}"
+      register: guest_kernel_verify
+      changed_when: false
+      failed_when: "'ELF' not in guest_kernel_verify.stdout"
+
+    - name: Record the installed kernel version (idempotency marker)
+      ansible.builtin.copy:
+        content: "{{ firecracker_kernel_version }}\n"
+        dest: "{{ firecracker_kernel_path }}.version"
+        mode: "0644"
+  always:
+    - name: Clear the staged download
+      ansible.builtin.file:
+        path: "/tmp/vmlinux-{{ firecracker_kernel_version }}"
+        state: absent
+  # `--tags firecracker_kernel` upgrades just the kernel, without re-running the
+  # rest of the role (bridge, rootfs, prebake) — mirrors --tags firecracker_binary.
+  tags: [firecracker_kernel]

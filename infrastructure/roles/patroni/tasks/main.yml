@@ -1,0 +1,280 @@
+---
+# B-1499: Patroni comes from PGDG (apt.postgresql.org) — the same repository
+# that already supplies PostgreSQL itself (added by roles/postgresql, which must
+# run first on a fresh box). This replaced
+# `pip install patroni[raft] psycopg2-binary --break-system-packages`.
+#
+# Two reasons, in order of importance:
+#
+#  1. That pip install was the ONLY thing that wanted python3-pip on the DB
+#     hosts, and python-pip is what USN-8344-1/2/3 (CVE-2025-66471, CVSS 8.9)
+#     fires on across server3/4/5. Its fix ships ONLY through Ubuntu Pro ESM
+#     (25.1.1+dfsg-1ubuntu2+esm3), so `apt upgrade` can never install it — the
+#     alert had no reachable remedy. Removing pip removes the finding at its
+#     source instead of buying a subscription to patch a package we do not use.
+#     Verified on server3 2026-09-11: `apt-cache rdepends --installed
+#     python3-pip` lists no reverse dependency, and simulating the removal takes
+#     exactly python3-pip + python3-dev and nothing else.
+#  2. PGDG ships a NEWER Patroni than we pinned by hand (4.1.5 vs the 4.1.3 pip
+#     left us on) and keeps it patched. Its python3-psycopg2 dependency is
+#     distro-built, which also retires the pip `psycopg2-binary` wheel — that
+#     wheel statically bundles its own libpq and was a second, invisible CVE
+#     surface that no host package scan would ever have reported.
+#
+# `libpq-dev` is gone from the install list rather than actively removed: it
+# existed only to compile psycopg2 from source, and it is already absent on
+# server3. Leaving it alone avoids this role deleting a header package another
+# role legitimately put on a shared host.
+
+# Rendered BEFORE the package goes on, deliberately. The patroni deb's postinst
+# enables AND starts patroni.service; on a fresh box with no
+# /etc/patroni/patroni.yml that start fails and aborts the install.
+- name: Create patroni directories
+  ansible.builtin.file:
+    path: "{{ item }}"
+    state: directory
+    owner: postgres
+    group: postgres
+    mode: "0755"
+  with_items:
+    - /etc/patroni
+    - /var/lib/patroni
+    - /var/lib/patroni/raft
+
+# B-2027: patroni.yml carries the PostgreSQL SUPERUSER and replication
+# passwords. It was 0644, so every local account (ops, observer, service users)
+# could read the superuser password. Only Patroni (running as postgres) reads
+# it; patronictl is run as root. 0600 postgres:postgres.
+# NOTE: this task notifies "Restart patroni" — a mode-only drift on a running
+# node would restart Patroni (failover risk). Hosts were chmod'ed to 0600 by
+# hand before this change landed, so the role finds them already conformant.
+- name: Configure Patroni
+  ansible.builtin.template:
+    src: patroni.yml.j2
+    dest: /etc/patroni/patroni.yml
+    owner: postgres
+    group: postgres
+    mode: "0600"
+  notify: Restart patroni
+
+# B-2027: one-off backups (B-168, B-206, the PG16 upgrade) were left 0644 next
+# to the live file — the same superuser/replication passwords, world-readable.
+# Keep them (they document past configs) but root-only. No restart: the
+# running config is untouched.
+- name: Find old patroni.yml backups
+  ansible.builtin.find:
+    paths: /etc/patroni
+    patterns: "patroni.yml.bak*"
+  register: patroni_yml_backups
+
+- name: Restrict old patroni.yml backups to root (B-2027)
+  ansible.builtin.file:
+    path: "{{ item.path }}"
+    owner: root
+    group: root
+    mode: "0600"
+  loop: "{{ patroni_yml_backups.files }}"
+  loop_control:
+    label: "{{ item.path }}"
+
+- name: Install Patroni from PGDG
+  ansible.builtin.apt:
+    name:
+      - patroni # /usr/bin/patroni + patronictl; depends on python3-psycopg2
+      - python3-pysyncobj # the raft backend — what `patroni[raft]` used to pull in
+      - python3-yaml # read by the "Sync DCS config" task at the end of this role
+    state: present
+    update_cache: true
+
+- name: Create patroni systemd service
+  ansible.builtin.template:
+    src: patroni.service.j2
+    dest: /etc/systemd/system/patroni.service
+    mode: "0644"
+  notify:
+    - Reload systemd
+    - Restart patroni
+
+- name: Enable and start patroni
+  ansible.builtin.systemd:
+    name: patroni
+    enabled: yes
+    state: started
+
+- name: Wait for Patroni to be ready
+  ansible.builtin.wait_for:
+    # restapi.listen is the WireGuard IP, not 127.0.0.1 — probing localhost
+    # times out even when Patroni is healthy (B-164).
+    host: "{{ wireguard_ip }}"
+    port: 8008
+    delay: 5
+    timeout: 300
+
+# B-1499 — the handlers must fire HERE, not at the end of the play. The cleanup
+# below deletes the pip-installed Patroni, and until the restart has actually
+# moved the service onto /usr/bin/patroni the live process is still executing
+# out of /usr/local/lib/python3*/dist-packages. CPython imports lazily, so
+# pulling those files out from under a running Patroni can crash it on the next
+# not-yet-imported module — on the node holding the PostgreSQL leader.
+- name: Apply any pending patroni restart before touching the old install
+  ansible.builtin.meta: flush_handlers
+
+- name: Wait for Patroni to be ready again after the restart
+  ansible.builtin.wait_for:
+    host: "{{ wireguard_ip }}"
+    port: 8008
+    delay: 5
+    timeout: 300
+
+- name: Look for a leftover pip-installed Patroni
+  ansible.builtin.stat:
+    path: /usr/local/bin/patroni
+  register: patroni_pip_binary
+
+# Guarded on the binary's presence so the role stays idempotent: on a host that
+# has already migrated, pip itself is gone and `pip: state=absent` would fail.
+- name: Remove the pip-installed Patroni stack (superseded by the PGDG packages)
+  ansible.builtin.pip:
+    name:
+      - patroni
+      - psycopg2-binary
+      - pysyncobj
+    state: absent
+    executable: pip3
+    extra_args: --break-system-packages
+  when: patroni_pip_binary.stat.exists
+
+- name: Remove the pip toolchain that only existed to install Patroni
+  # This is what actually clears the python-pip host_vulnerable alert
+  # (USN-8344-1/2/3). See the header of this file for the verification.
+  ansible.builtin.apt:
+    name:
+      - python3-pip
+      - python3-dev
+    state: absent
+
+# B-1666 (2026-10-01): the pip removal above uninstalled patroni,
+# psycopg2-binary and pysyncobj, but NOT what pip had pulled in for them —
+# requests, urllib3, psutil, click, prettytable, py_consul, ... stayed in
+# /usr/local/lib/python3*/dist-packages. That path precedes
+# /usr/lib/python3/dist-packages on sys.path, so the PGDG Patroni kept
+# importing the orphaned pip copies (urllib3 2.7.0 -> three GHSA advisories,
+# host_vulnerable on server4/5, which apt can never fix). Every one of them has
+# a distro package the patroni deb already depends on.
+#
+# pip itself is gone, so this does what `pip uninstall` would: delete exactly
+# the files each package's dist-info RECORD lists (including console scripts in
+# /usr/local/bin), then the dist-info. Only the named packages are touched;
+# anything else in /usr/local is left alone. Prints one line per package
+# removed, so `changed` is honest and the restart below only fires when needed.
+- name: Remove the orphaned pip dependencies of the retired pip Patroni (B-1666)
+  ansible.builtin.shell: |
+    python3 - <<'PY'
+    import glob, os, csv
+    names = {"certifi", "charset_normalizer", "click", "idna", "prettytable",
+             "psutil", "py_consul", "python_dateutil", "requests", "six",
+             "urllib3", "wcwidth", "ydiff"}
+    for site in glob.glob("/usr/local/lib/python3*/dist-packages"):
+        for info in glob.glob(os.path.join(site, "*.dist-info")):
+            name = os.path.basename(info)[: -len(".dist-info")].rsplit("-", 1)[0].lower().replace("-", "_")
+            if name not in names:
+                continue
+            record = os.path.join(info, "RECORD")
+            dirs = set()
+            if os.path.exists(record):
+                with open(record) as f:
+                    for row in csv.reader(f):
+                        path = os.path.normpath(os.path.join(site, row[0]))
+                        if os.path.isfile(path) or os.path.islink(path):
+                            os.remove(path)
+                        dirs.add(os.path.dirname(path))
+            for root, _, files in os.walk(info, topdown=False):
+                for fn in files:
+                    os.remove(os.path.join(root, fn))
+                os.rmdir(root)
+            for d in sorted(dirs, key=len, reverse=True):
+                while d.startswith(site + "/") and os.path.isdir(d) and not os.listdir(d):
+                    os.rmdir(d)
+                    d = os.path.dirname(d)
+            print("removed " + os.path.basename(info))
+    PY
+  register: patroni_pip_orphans
+  changed_when: patroni_pip_orphans.stdout | length > 0
+
+# The restart above moved the service onto /usr/bin/patroni, which is what let
+# the cleanup run safely. It does NOT leave a clean process: Python resolves
+# /usr/local/lib/python3*/dist-packages BEFORE /usr/lib/python3/dist-packages,
+# so the freshly restarted Patroni imported psycopg2 from the *pip* wheel that
+# was still on disk at that moment, and the cleanup then unlinked it underneath
+# the running process.
+#
+# Measured on server4 (2026-09-11, first run of this role): 86 mappings in
+# /proc/<patroni>/maps marked `(deleted)`, all of them
+# /usr/local/lib/python3.14/dist-packages/psycopg2_binary.libs — i.e. still
+# executing the exact vendored-libpq wheel this migration exists to retire, from
+# unlinked inodes. `needrestart` flags it, and rightly.
+#
+# So the pip removal needs a restart on BOTH sides: one before, so the cleanup
+# does not pull modules out from under the old binary, and one after, so the
+# surviving process is loading from the distro packages. This second one is a
+# no-op on an already-migrated host, because nothing was removed.
+- name: Restart Patroni again so it loads from the distro packages
+  ansible.builtin.systemd:
+    name: patroni
+    state: restarted
+  when: patroni_pip_binary.stat.exists or patroni_pip_orphans.changed
+
+- name: Wait for Patroni to be ready after the post-cleanup restart
+  ansible.builtin.wait_for:
+    host: "{{ wireguard_ip }}"
+    port: 8008
+    delay: 5
+    timeout: 300
+  when: patroni_pip_binary.stat.exists or patroni_pip_orphans.changed
+
+# B-1504 — the same trap B-164 caught in the wait_for above: restapi.listen
+# binds the WireGuard IP, so probing localhost never answers, even on a
+# healthy leader. This probe used to target loopback AND swallow failures,
+# so it failed silently on every node and the DCS sync below never executed
+# (the play reported it as a green ignored=1). Probe the WireGuard IP and
+# let a genuinely unreachable API fail the play.
+- name: Check if this node is the Patroni leader
+  ansible.builtin.uri:
+    url: "http://{{ wireguard_ip }}:8008/leader"
+    status_code: [200, 503]
+  register: patroni_leader_check
+
+- name: Sync DCS config from local Patroni config (leader only)
+  ansible.builtin.shell: |
+    # Extract bootstrap.dcs from the config and PATCH it into the running DCS.
+    # This ensures pg_hba and other DCS settings stay in sync on existing clusters
+    # (bootstrap.dcs only applies on initial cluster creation).
+    python3 -c "
+    import base64, yaml, json, urllib.request
+    with open('/etc/patroni/patroni.yml') as f:
+        config = yaml.safe_load(f)
+    dcs = config.get('bootstrap', {}).get('dcs', {})
+    if dcs:
+        data = json.dumps(dcs).encode()
+        headers = {'Content-Type': 'application/json'}
+        # B-2030: PATCH /config is an unsafe endpoint and needs the REST API
+        # basic auth, read from the same local config (never logged).
+        auth = config.get('restapi', {}).get('authentication') or {}
+        if auth.get('username'):
+            token = base64.b64encode(('%s:%s' % (auth['username'], auth['password'])).encode()).decode()
+            headers['Authorization'] = 'Basic ' + token
+        req = urllib.request.Request(
+            'http://{{ wireguard_ip }}:8008/config',
+            data=data,
+            headers=headers,
+            method='PATCH'
+        )
+        resp = urllib.request.urlopen(req)
+        print(f'DCS config updated: {resp.status}')
+    "
+  register: dcs_sync
+  changed_when: "'updated' in dcs_sync.stdout"
+  when: (patroni_leader_check.status | default(0)) == 200
+
+# NOTE: PostgreSQL users/databases creation skipped due to Patroni clustering issues
+# These can be created manually after the cluster is stable

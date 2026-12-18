@@ -1,0 +1,53 @@
+---
+# One-shot: apply the network-perfect-world.md bridge-netfilter retirement.
+# - removes /etc/modules-load.d/br_netfilter.conf
+# - unloads the br_netfilter module
+# - strips legacy net.bridge.bridge-nf-call-* entries from /etc/sysctl.conf
+# - re-applies the 99-ops-center-network.conf drop-in (which sets them to 0)
+#
+# Idempotent. Safe to re-run.
+#
+# Usage:
+#   ansible-playbook playbooks/retire-br-netfilter.yml
+
+- name: Retire br_netfilter (manifest §5.1, network-perfect-world.md)
+  hosts: compute
+  become: true
+  vars_files:
+    - ../group_vars/all.yml
+  tasks:
+    - name: Remove legacy br_netfilter modules-load.d entry
+      ansible.builtin.file:
+        path: /etc/modules-load.d/br_netfilter.conf
+        state: absent
+
+    - name: Unload br_netfilter if loaded
+      ansible.builtin.modprobe:
+        name: br_netfilter
+        state: absent
+      failed_when: false
+
+    - name: Strip legacy bridge-nf-call entries from /etc/sysctl.conf
+      ansible.builtin.lineinfile:
+        path: /etc/sysctl.conf
+        regexp: '^\s*net\.bridge\.bridge-nf-call-(iptables|ip6tables|arptables)\s*='
+        state: absent
+
+    - name: Re-apply sysctl drop-ins so 99-ops-center-network.conf wins
+      ansible.builtin.command: sysctl --system
+      changed_when: true
+
+    - name: Verify bridge-nf-call-iptables is unset (module gone) or 0
+      ansible.builtin.shell: |
+        set -e
+        v=$(sysctl -n net.bridge.bridge-nf-call-iptables 2>/dev/null || echo unset)
+        case "$v" in
+          0|unset) echo "OK: $v";;
+          *) echo "FAIL: still $v"; exit 1;;
+        esac
+      register: verify
+      changed_when: false
+
+    - name: Show verification
+      ansible.builtin.debug:
+        msg: "{{ inventory_hostname }} bridge-nf-call-iptables → {{ verify.stdout }}"

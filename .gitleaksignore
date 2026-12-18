@@ -1,0 +1,15 @@
+# Reviewed false positives / test fixtures (B-4790 CI pass).
+# gitleaks 8.21.2 (CI pin) flags these; 8.30.x does not. Every entry
+# below was read and confirmed fake/placeholder on 2026-12-17:
+# - runbook curl example with admin:admin placeholder creds
+# - PEM header literals in code that generates keys (no key material)
+# - test fixtures: token hashes, fake PEM bodies, sk-live-abc123,
+#   webhook_secret containing the literal marker "LEAK"
+infrastructure/runbooks/haproxy-down.md:curl-auth-user:22
+lib/ops_center/infrastructure/github_provisioner.ex:private-key:270
+test/ops_center/control_plane/b3256_grant_seat_race_test.exs:generic-api-key:128
+test/ops_center/domain/fleet_control_test.exs:generic-api-key:535
+test/ops_center/domain/fleet_control_test.exs:private-key:408
+test/ops_center/planning/backlog_write_gate_test.exs:generic-api-key:43
+test/ops_center/planning/backlog_write_gate_test.exs:private-key:49
+test/ops_center/review_probes_test.exs:generic-api-key:84

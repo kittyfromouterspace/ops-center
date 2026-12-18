@@ -1,0 +1,8 @@
+# B-1740: drop pure noise before it reaches /var/log/syslog or VictoriaLogs.
+# Managed by Ansible (victorialogs role).
+#
+# Firecracker guest consoles echo every Phoenix request line into the host
+# journal — `GET /health` + `Sent 200 in …` about once a second per VM. The
+# apps ship their own structured logs to VictoriaLogs (service=<slug>), so
+# these console copies are duplicates that buried everything else.
+if $programname == 'firecracker' and re_match($msg, '(GET|HEAD) /health|\\] Sent [0-9]+ in [0-9.]+(µs|ms|s)') then stop

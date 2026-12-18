@@ -1,0 +1,21 @@
+[Unit]
+Description={{ project_name }} application
+After=network.target postgresql.service
+
+[Service]
+Type=exec
+User={{ project_name }}
+Group={{ project_name }}
+WorkingDirectory=/home/{{ project_name }}/{{ project_name }}
+ExecStart=/home/{{ project_name }}/{{ project_name }}/_build/prod/rel/{{ project_name }}/bin/{{ project_name }} start
+ExecStop=/home/{{ project_name }}/{{ project_name }}/_build/prod/rel/{{ project_name }}/bin/{{ project_name }} stop
+Restart=on-failure
+RestartSec=5
+Environment=MIX_ENV=prod
+Environment=PHX_SERVER=true
+Environment=PORT={{ project_port | default(4000) }}
+Environment=HOME=/home/{{ project_name }}
+LimitNOFILE=65536
+
+[Install]
+WantedBy=multi-user.target

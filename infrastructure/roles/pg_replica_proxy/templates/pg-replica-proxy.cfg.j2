@@ -1,0 +1,81 @@
+# {{ ansible_managed }}
+# B-596 pg_replica_proxy — a standalone HAProxy instance exposing a STABLE
+# read-replica Postgres endpoint on {{ pg_replica_proxy_bind_ip }}:{{ pg_replica_proxy_port }}
+# to on-host Firecracker VMs. It follows Patroni and, since B-1910, is
+# SITE-AWARE: it prefers an in-site Postgres member and reads cross-site only
+# when the local site has no eligible node.
+#
+# Health check (B-2525): an external check, /usr/local/bin/pg-replica-check,
+# asks EVERY Patroni voter and admits a member only if a majority list it AND it
+# is the confirmed leader or a streaming replica within {{ pg_replica_proxy_max_lag }}
+# lag. A `noloadbalance` node (the db_voter server3, the Tarsnap backup host) is
+# excluded, a lagging replica drops out, and the endpoint re-points on failover.
+# It used to be each member's own `GET /read-only?lag=`, which a raft-wedged
+# member answers 200 forever (it cannot know it is behind): 7.5 h of stale reads
+# on 2026-11-05. With no majority reachable the script falls back to exactly that
+# per-member answer, so a voter outage degrades rather than taking reads down.
+#
+# Locality comes from the `site:` host var: in-site members render as normal
+# `server` lines, cross-site members as `backup`, so the leader's site serves
+# reads from the leader when no in-site replica is healthy and no read crosses
+# the DE↔FI WAN unless the whole local site is down.
+#
+# This is a SECOND haproxy process, deliberately separate from:
+#   - the compute `haproxy` role (Fusebox-managed :80/:443 tenant router), and
+#   - `build_host_proxy` (the build-host :6432 leader path).
+# It owns its own config, pidfile, and stats socket so the three never collide.
+#
+# Consumed by a project's REPLICA_DATABASE_URL (e.g. ExampleApp.Repo.ReadReplica),
+# which OpsCenter EnvBuilder emits as `pb_ip:{{ pg_replica_proxy_port }}` only for
+# projects opted in via `project.config["enable_read_replica"]`.
+global
+    log /dev/log local0
+    maxconn 2048
+    pidfile /run/pg-replica-proxy.pid
+    stats socket /run/pg-replica-proxy.sock mode 660 level admin
+    user haproxy
+    group haproxy
+    # B-2525: the health check is a forked script (see backend pg_replica).
+    external-check
+    insecure-fork-wanted
+
+defaults
+    mode    tcp
+    log     global
+    option  tcplog
+    # Detect a dead peer (crashed VM / promoted replica) and reap its
+    # connection promptly instead of lingering the full 1h timeout.
+    option  tcpka
+    timeout connect 5s
+    timeout client  1h
+    timeout server  1h
+    timeout check   3s
+
+frontend pg_replica_in
+    bind {{ pg_replica_proxy_bind_ip }}:{{ pg_replica_proxy_port }}
+    default_backend pg_replica
+
+backend pg_replica
+    # B-1910 site-aware: in-site members are primaries; cross-site members are
+    # `backup`, used only if no in-site member is up. B-2525: health is the
+    # majority-of-voters check, not the member's own word.
+    option external-check
+    external-check path "/usr/bin:/bin"
+    external-check command /usr/local/bin/pg-replica-check
+    # The script asks every voter in parallel (2-3 s worst case).
+    timeout check 5s
+    default-server inter 3s fall 2 rise 1 on-marked-down shutdown-sessions
+{# Patroni MEMBERS only (compute leaders + db_voters), NOT groups['core'] —
+   core also contains build_hosts (server6/7), which run no Postgres/:8008 and
+   would sit as permanently-DOWN backends spamming refused health checks.
+   Their `site` is still read below for the proxy host's own locality. #}
+{% for host in (groups['compute'] + groups['db_voters']) %}
+    server {{ host }} {{ hostvars[host].wireguard_ip }}:5432 check{{ ' backup' if (hostvars[host].site | default('')) != (hostvars[inventory_hostname].site | default('')) else '' }}
+{% endfor %}
+
+# --- Local stats (host-only; distinct port from the serving haproxy's :8404) ---
+listen stats
+    bind 127.0.0.1:8405
+    mode http
+    stats enable
+    stats uri /

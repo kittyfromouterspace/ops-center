@@ -1,0 +1,92 @@
+---
+# Re-template /etc/app.env on the build VM and restart the build agent.
+# Use after editing infrastructure/roles/build_container/templates/build-agent.env.j2
+# without rebuilding the build VM image.
+#
+# Usage:
+#   ansible-playbook playbooks/update-build-agent-env.yml -e enable_static_build_agent_fallback=true
+#
+# Runs against every host that owns a build VM. Each host gets its own
+# rendering — the build_agent points at the LOCAL bridge ops_center
+# (`http://<ops_center_vm_ip>:4000`), not a cross-server WireGuard
+# DNAT. The earlier WG indirection was put in to "fail over" when a
+# server's local ops_center crashed; with a build VM per host, that
+# trade-off is wrong: a host whose ops_center is down should let its
+# peer keep working, not redirect its own polling away from local.
+
+- name: Update build-agent env on build VM
+  hosts: "{{ build_vm_hosts | default('server1') }}"
+  become: true
+  gather_facts: false
+  vars:
+    enable_static_build_agent_fallback: false
+    build_vm_ip: "172.20.1.11"
+    build_vm_key: "/var/lib/firecracker/ssh/exec_key"
+  pre_tasks:
+    - name: Require explicit static build-agent fallback opt-in
+      ansible.builtin.assert:
+        that:
+          - enable_static_build_agent_fallback | bool
+        fail_msg: >
+          update-build-agent-env.yml targets the retired static build-agent VM.
+          Use EnvWriter/reconciler-managed config normally; rerun with
+          -e enable_static_build_agent_fallback=true only for cold-start fallback.
+
+    - name: Load secrets
+      ansible.builtin.include_vars:
+        file: "{{ playbook_dir }}/../group_vars/vault.yml"
+      tags: [always]
+    - name: Load shared vars
+      ansible.builtin.include_vars:
+        file: "{{ playbook_dir }}/../group_vars/all.yml"
+  tasks:
+    - name: Render env template locally to /tmp
+      ansible.builtin.template:
+        src: ../roles/build_container/templates/build-agent.env.j2
+        dest: /tmp/build-agent.env.rendered
+        mode: "0640"
+      vars:
+        build_vm_ip: "{{ build_vm_ip }}"
+        # Public HAProxy URL — survives every OpsCenter swap. Post-2026-05-19
+        # migration: OpsCenter VMs use hash-derived pool IPs that change per
+        # deploy, so a static VM IP is wrong by tomorrow.
+        ops_center_url: "https://ops-center.example.com"
+        mgmt_host_ips:
+          server1: "10.80.1.1"
+          server2: "10.80.2.1"
+        fusebox_cookie: "{{ vault_fusebox_mgmt_cookie }}"
+        build_erlang_version: "28.5.0.8"
+        build_elixir_version: "1.20.5-otp-28"
+        build_nodejs_version: "22.23.2"
+
+    - name: Copy rendered env to build VM
+      ansible.builtin.shell: |
+        scp -i {{ build_vm_key }} \
+            -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null \
+            /tmp/build-agent.env.rendered \
+            root@{{ build_vm_ip }}:/etc/app.env
+      args:
+        executable: /bin/bash
+
+    - name: Restart build agent (re-source new env via init-extra)
+      ansible.builtin.shell: |
+        ssh -i {{ build_vm_key }} \
+            -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null \
+            root@{{ build_vm_ip }} '/etc/init-extra.sh'
+      args:
+        executable: /bin/bash
+      register: result
+
+    - name: Show result tail
+      ansible.builtin.debug:
+        msg: "{{ result.stdout_lines[-10:] }}"
+
+    - name: Probe build agent /health
+      ansible.builtin.uri:
+        url: "http://172.20.1.11:4001/health"
+        return_content: yes
+      register: ba
+
+    - name: Show health
+      ansible.builtin.debug:
+        msg: "{{ ba.json | default(ba.content) }}"

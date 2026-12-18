@@ -1,0 +1,49 @@
+---
+# Emergency: restart systemd-networkd to recreate fc-bridge + per-project
+# bridges from /etc/systemd/network/*.netdev. Then restart fusebox so it
+# can rebind its HTTP API. Use after a network glitch that left bridges
+# missing (e.g. the 2026-05-22 br_netfilter retirement that took out
+# fc-bridge as a side effect).
+
+- name: Restore fc-bridge + per-project bridges
+  hosts: compute
+  become: true
+  serial: 1
+  tasks:
+    - name: Restart systemd-networkd
+      ansible.builtin.systemd:
+        name: systemd-networkd
+        state: restarted
+
+    - name: Wait for fc-bridge to appear with its IP
+      ansible.builtin.shell: |
+        for i in $(seq 1 30); do
+          ip -4 addr show fc-bridge 2>/dev/null | grep -q "inet " && exit 0
+          sleep 1
+        done
+        echo "fc-bridge never came back" >&2
+        exit 1
+      changed_when: false
+
+    - name: Show fc-bridge address
+      ansible.builtin.command: ip -4 addr show fc-bridge
+      changed_when: false
+      register: fc_bridge_addr
+
+    - name: Display fc-bridge state
+      ansible.builtin.debug:
+        msg: "{{ inventory_hostname }}: {{ fc_bridge_addr.stdout_lines | select('match', 'inet ') | list }}"
+
+    - name: Restart fusebox so it can rebind HTTP API
+      ansible.builtin.systemd:
+        name: fusebox
+        state: restarted
+
+    - name: Wait for fusebox to come back up
+      ansible.builtin.shell: |
+        for i in $(seq 1 30); do
+          systemctl is-active --quiet fusebox && exit 0
+          sleep 1
+        done
+        exit 1
+      changed_when: false

@@ -1,0 +1,332 @@
+---
+# Rebuild a single server from scratch.
+#
+# This playbook orchestrates the full recovery of a server that was wiped or
+# rebuilt. It applies all infrastructure roles, recovers the PostgreSQL replica,
+# sets up cluster networks, and prepares the server for VM deployment.
+#
+# Usage (rebuild server1 with server2 as the Patroni leader):
+#   ansible-playbook playbooks/rebuild-server.yml \
+#     --limit server1 \
+#     -e leader=server2
+#
+# Usage (rebuild server2 with server1 as the Patroni leader):
+#   ansible-playbook playbooks/rebuild-server.yml \
+#     --limit server2 \
+#     -e leader=server1
+#
+# What it does:
+#   Phase 1: Base infrastructure (common, SSH, fail2ban, WireGuard)
+#   Phase 2: Services (HAProxy, PostgreSQL/Patroni, PgBouncer, VictoriaLogs)
+#   Phase 3: Monitoring — RETIRED (B-170): VictoriaMetrics stack gone; host
+#            metrics ride the fusebox heartbeat. VictoriaLogs stays (Phase 2).
+#   Phase 4: VM infrastructure (Firecracker, Podman, Fusebox, db_backup, nftables)
+#   Phase 5: Cluster networks (management VXLAN + per-project VXLANs)
+#   Phase 6: PostgreSQL replica recovery (pg_basebackup from leader)
+#   Phase 7: Build infrastructure (build VM, base images — server1 only)
+#
+# Prerequisites:
+#   - Fresh Ubuntu install with SSH access
+#   - The leader server must be running with a healthy PostgreSQL cluster
+#   - Ansible vault password available
+#
+# After this playbook completes:
+#   - Deploy project VMs via OpsCenter or manually via bootstrap-vms.yml
+#   - Fusebox binary needs deploying via OpsCenter pipeline (role sets up config only)
+
+# ── Phase 1: Base infrastructure ────────────────────────────────────────
+- name: "Phase 1: Base infrastructure"
+  hosts: all
+  become: true
+  pre_tasks:
+    - name: Load secrets
+      ansible.builtin.include_vars:
+        file: "{{ playbook_dir }}/../group_vars/vault.yml"
+      tags: [always]
+  roles:
+    - common
+    - ssh_hardening
+    - fail2ban
+    - wireguard
+
+# ── Phase 2: Core services ─────────────────────────────────────────────
+- name: "Phase 2: Core services"
+  hosts: all
+  become: true
+  pre_tasks:
+    - name: Load secrets
+      ansible.builtin.include_vars:
+        file: "{{ playbook_dir }}/../group_vars/vault.yml"
+      tags: [always]
+    - name: Include postgres group_vars
+      ansible.builtin.include_vars:
+        file: "{{ playbook_dir }}/../inventories/production/group_vars/postgres.yml"
+  roles:
+    - haproxy
+    - postgresql
+    - patroni
+    - pgbouncer
+    - victorialogs
+
+# ── Phase 3: Monitoring ────────────────────────────────────────────────
+# B-170: the VictoriaMetrics metrics stack (node_exporter + vmagent + central
+# VictoriaMetrics) is retired — host CPU/mem/disk now ride the fusebox
+# bare-metal heartbeat, persisted as per-server Metric rows by the OpsCenter
+# heartbeat controller. VictoriaLogs (Phase 2 above) is unaffected.
+
+# ── Phase 4: VM infrastructure ──────────────────────────────────────────
+- name: "Phase 4: VM infrastructure"
+  hosts: all
+  become: true
+  pre_tasks:
+    - name: Load secrets
+      ansible.builtin.include_vars:
+        file: "{{ playbook_dir }}/../group_vars/vault.yml"
+      tags: [always]
+    # B-171: fc_bridge_subnet comes from each host's inventory vars — no
+    # hardcoded server1/2 map, so a newly-registered host just works.
+    - name: Assert fc-bridge subnet is defined for this host
+      ansible.builtin.assert:
+        that:
+          - fc_bridge_subnet is defined
+        fail_msg: "fc_bridge_subnet host var missing for {{ inventory_hostname }} — set it in the inventory"
+  roles:
+    - firecracker
+    - podman
+    - fusebox
+    - db_backup
+    - nftables
+
+# ── Phase 5: Cluster networks ──────────────────────────────────────────
+- name: "Phase 5: Cluster networks"
+  hosts: all
+  become: true
+  vars_files:
+    - ../group_vars/all.yml
+  pre_tasks:
+    - name: Load secrets
+      ansible.builtin.include_vars:
+        file: "{{ playbook_dir }}/../group_vars/vault.yml"
+      tags: [always]
+  vars:
+    cluster_prefix: "{{ cluster_network_prefix | default('10.10') }}"
+    vxlan_port: "{{ cluster_vxlan_port | default(4789) }}"
+  tasks:
+    # Management VXLAN (br-mgmt) retired 2026-05-19; Fusebox cluster runs
+    # exclusively over WireGuard. Per-project VXLANs below stay for BEAM.
+
+    - name: Create per-project cluster networks (servers only)
+      include_tasks: tasks/create-project-network.yml
+      loop: "{{ projects | dict2items | selectattr('value.network_id', 'defined') | list }}"
+      loop_control:
+        loop_var: project_item
+      vars:
+        _default_slug: "{{ project_item.key | replace('_', '-') }}"
+        _bridge_name: "{{ project_item.value.cluster_bridge_name | default('br-' ~ _default_slug) }}"
+        _vxlan_suffix: "{{ _bridge_name | regex_replace('^br-', '') }}"
+        network_id: "{{ project_item.value.network_id }}"
+        bridge_name: "{{ _bridge_name }}"
+        vxlan_name: "vx-{{ _vxlan_suffix }}"
+        project_slug: "{{ _vxlan_suffix }}"
+        bridge_ip: "{{ cluster_prefix }}.{{ project_item.value.network_id }}.254"
+        local_wg_ip: "{{ wireguard_ip }}"
+        peer_wg_ips: >-
+          {{ groups['compute']
+             | reject('equalto', inventory_hostname)
+             | map('extract', hostvars, 'wireguard_ip')
+             | list }}
+      when: inventory_hostname in groups['compute']
+
+# ── Phase 6: PostgreSQL replica recovery ────────────────────────────────
+- name: "Phase 6: Recover PostgreSQL replica"
+  hosts: all
+  become: true
+  vars:
+    leader_host: "{{ leader | default(omit) }}"
+    _pg_version: "{{ postgresql_version | default(16) }}"
+    postgresql_data_dir: "/var/lib/postgresql/{{ _pg_version }}/main"
+    _patroni_scope: "{{ patroni_scope | default('ops_infra_cluster') }}"
+    _patroni_namespace: "{{ patroni_namespace | default('/db/') }}"
+  pre_tasks:
+    - name: Load secrets
+      ansible.builtin.include_vars:
+        file: "{{ playbook_dir }}/../group_vars/vault.yml"
+      tags: [always]
+
+    - name: Load postgres group_vars
+      ansible.builtin.include_vars:
+        file: "{{ playbook_dir }}/../inventories/production/group_vars/postgres.yml"
+      when: "'servers' in group_names"
+  tasks:
+    - name: Check if this host is already the Patroni leader
+      ansible.builtin.uri:
+        url: "http://127.0.0.1:8008/leader"
+        status_code: [200, 503]
+      register: am_i_leader
+      ignore_errors: true
+
+    - name: Skip replica recovery if already leader or leader not specified
+      ansible.builtin.debug:
+        msg: >
+          {{ 'This host is already the Patroni leader — skipping replica recovery.'
+             if (am_i_leader.status | default(0)) == 200
+             else 'No leader specified (-e leader=serverX) — skipping replica recovery. Patroni will attempt to bootstrap or join on its own.' }}
+      when: (am_i_leader.status | default(0)) == 200 or leader_host is not defined
+
+    - name: Check if Patroni is healthy as replica
+      ansible.builtin.uri:
+        url: "http://127.0.0.1:8008/replica"
+        status_code: [200]
+      register: am_i_replica
+      ignore_errors: true
+      when: (am_i_leader.status | default(0)) != 200 and leader_host is defined
+
+    - name: Skip if already a healthy replica
+      ansible.builtin.debug:
+        msg: "This host is already a healthy Patroni replica — skipping recovery."
+      when:
+        - (am_i_leader.status | default(0)) != 200
+        - leader_host is defined
+        - (am_i_replica.status | default(0)) == 200
+
+    - name: Run replica recovery
+      when:
+        - (am_i_leader.status | default(0)) != 200
+        - leader_host is defined
+        - (am_i_replica.status | default(0)) != 200
+      block:
+        - name: Get leader's WireGuard IP
+          ansible.builtin.set_fact:
+            leader_wg_ip: "{{ hostvars[leader_host].wireguard_ip }}"
+
+        - name: Verify leader PostgreSQL is reachable
+          ansible.builtin.wait_for:
+            host: "{{ leader_wg_ip }}"
+            port: 5432
+            timeout: 10
+
+        - name: Get Patroni cluster state from leader's REST API
+          ansible.builtin.uri:
+            url: "http://{{ leader_wg_ip }}:8008/cluster"
+            return_content: true
+            status_code: [200]
+          register: leader_cluster_state
+
+        - name: Extract initialize key from cluster state
+          ansible.builtin.set_fact:
+            cluster_initialize_key: "{{ leader_cluster_state.json.initialize | default('') }}"
+
+        - name: Fail if no initialize key
+          ansible.builtin.fail:
+            msg: "Cannot find Patroni initialize key on leader {{ leader_host }}. Is the Patroni cluster initialized?"
+          when: cluster_initialize_key == ''
+
+        - name: Stop Patroni
+          ansible.builtin.systemd:
+            name: patroni
+            state: stopped
+          ignore_errors: true
+
+        - name: Wipe PostgreSQL data directory
+          ansible.builtin.file:
+            path: "{{ postgresql_data_dir }}"
+            state: absent
+
+        - name: Recreate PostgreSQL data directory
+          ansible.builtin.file:
+            path: "{{ postgresql_data_dir }}"
+            state: directory
+            owner: postgres
+            group: postgres
+            mode: "0700"
+
+        - name: Stream base backup from leader
+          ansible.builtin.shell: |
+            PGPASSWORD="{{ vault_postgres_replication_password }}" \
+            pg_basebackup \
+              -h {{ leader_wg_ip }} \
+              -U replication \
+              -D {{ postgresql_data_dir }} \
+              -Fp -Xs -P -R \
+              --checkpoint=fast \
+              --wal-method=stream
+          become_user: postgres
+          timeout: 600
+
+        # With Raft DCS, Patroni stores cluster state locally in /var/lib/patroni/raft/.
+        # The initialize key is embedded in the Raft state when the node joins.
+        # No external DCS write needed — Patroni will join via REST API discovery.
+
+        - name: Start Patroni
+          ansible.builtin.systemd:
+            name: patroni
+            state: started
+
+        - name: Wait for Patroni REST API
+          ansible.builtin.wait_for:
+            port: 8008
+            delay: 5
+            timeout: 120
+
+        - name: Wait for replica streaming
+          ansible.builtin.uri:
+            url: "http://127.0.0.1:8008/replica"
+            status_code: [200]
+          register: replica_check
+          retries: 30
+          delay: 5
+          until: replica_check.status == 200
+
+        - name: Show cluster status
+          ansible.builtin.shell: patronictl -c /etc/patroni/patroni.yml list
+          register: cluster_status
+          changed_when: false
+
+        - name: Display cluster status
+          ansible.builtin.debug:
+            var: cluster_status.stdout_lines
+
+# ── Phase 7: Runtime image infrastructure (server1 only) ───────────────
+- name: "Phase 7: Runtime image infrastructure (server1 only)"
+  hosts: server1
+  become: true
+  pre_tasks:
+    - name: Load secrets
+      ansible.builtin.include_vars:
+        file: "{{ playbook_dir }}/../group_vars/vault.yml"
+      tags: [always]
+  tasks:
+    - name: Build runtime-base image
+      ansible.builtin.include_role:
+        name: firecracker_image
+      vars:
+        firecracker_image_name: runtime-base
+        firecracker_image_output_dir: /var/lib/firecracker/images
+        firecracker_image_size_mb: 512
+        firecracker_image_layers:
+          - name: runtime
+            packages:
+              - bash
+              - coreutils
+              - curl
+              - openssl
+              - ca-certificates
+              - ncurses-libs
+              - libstdc++
+              - libgcc
+              - zlib
+              - openssh-server
+              - postgresql-client
+            env:
+              LANG: en_US.UTF-8
+            commands:
+              - "mkdir -p /opt/app/bin /var/log/app /run/sshd"
+              - "ssh-keygen -A"
+
+    - name: Copy runtime-base to server2
+      ansible.builtin.shell: |
+        scp -P 22 -o StrictHostKeyChecking=no \
+          /var/lib/firecracker/images/runtime-base.ext4 \
+          {{ hostvars['server2']['wireguard_ip'] }}:/var/lib/firecracker/images/runtime-base.ext4
+      when: "'server2' in groups.get('servers', [])"
+      changed_when: true

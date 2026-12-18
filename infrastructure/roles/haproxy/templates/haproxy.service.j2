@@ -1,0 +1,25 @@
+# Systemd override for HAProxy — managed by Ansible
+
+[Unit]
+# B-698: a transient start failure must never become PERMANENT death.
+#
+# Debian ships haproxy.service with Restart=always but RestartSec=100ms and
+# StartLimitBurst=5 over a 10s window. Five fast failures therefore burn the
+# whole budget in ~half a second, systemd trips the start limit, and the unit
+# stays dead until a human runs `systemctl reset-failed`. That is exactly how
+# server6's haproxy exited 226/NAMESPACE on 2026-07-16 and stayed down for a
+# WEEK — silently cutting every VM on that host off from the control plane,
+# because the :443 ops_center hairpin lives in that host's proxy.
+#
+# Disabling the start limit means systemd keeps retrying forever; RestartSec
+# below bounds the retry rate so this is a slow retry, not a hot loop. For a
+# proxy that carries all traffic, retrying is strictly safer than staying dead
+# — and B-624's lesson was precisely that the start-limit lockout is what turns
+# a recoverable haproxy fault into an outage.
+StartLimitIntervalSec=0
+
+[Service]
+LimitNOFILE=65536
+# Slow the retry from Debian's 100ms so a genuinely broken config backs off
+# instead of spinning the CPU.
+RestartSec=5s

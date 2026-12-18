@@ -1,0 +1,93 @@
+---
+# External public-endpoint prober (B-118). Runs on the server3 witness — a host
+# that does NOT share fate with the core pair — and probes the fleet's public
+# surface from genuinely outside the mesh, then reports results back to
+# ops_center over WireGuard (POST /api/internal/probe-results). Those results
+# become the *authoritative* vantage for SLI A + haproxy_backend_stale; the
+# in-cluster PublicEndpointProbe defers to them (it only sees the hairpin view).
+#
+# Deliberately lean: a POSIX-sh + curl prober driven by a systemd timer. No
+# vmagent / blackbox_exporter (the witness is a 3.7 GB box whose primary job is
+# Raft quorum — see B-119 / B-098).
+
+external_monitor_user: "extmon"
+external_monitor_group: "extmon"
+external_monitor_dir: "/etc/external-monitor"
+external_monitor_bin: "/usr/local/sbin/external-monitor"
+
+# Per-probe HTTPS timeout (seconds).
+external_monitor_timeout: 10
+
+# How often the timer fires.
+external_monitor_interval: "60s"
+
+# Where to POST results. The public HAProxy edge — the SAME path the in-VM
+# apps use for the internal API (manifest §5.1 #24) and the genuinely-external
+# route (the WG DNAT on :4012 is not admitted from the witness source, verified
+# 2026-06-11). /api/internal is bearer-token protected. The report failing here
+# means the public edge is down — a real outage signal the deadman pairs with
+# the independent Patroni-leader check over WireGuard.
+external_monitor_report_urls:
+  - "https://ops-center.example.com"
+
+# DNS records that are NOT web endpoints — never HTTPS-probe them (they always
+# "fail" and would drive false haproxy_backend_stale). Mirrors the ops_center
+# PublicEndpointProbe skip list. mta-sts.* / _* prefixes are skipped in the
+# template regardless.
+external_monitor_skip_domains:
+  - "example.com"
+
+# --- Out-of-band deadman page (B-118 crux) ---
+# When server3 can reach NEITHER ops_center node AND there is independent
+# evidence of a real outage (all public endpoints down, or no Patroni leader),
+# page the operator DIRECTLY — through a path that does not traverse the failing
+# control plane. Discord is itself independent of ops_center, so a direct
+# webhook POST from server3 survives a total in-cluster outage.
+#
+# The webhook is the operator's existing admin #alerts channel (same
+# vault_discord_webhook_url ops_center uses). Leave it unset to disable the
+# deadman entirely (the prober still runs and the failure is logged to the
+# journal).
+external_monitor_deadman_webhook: "{{ vault_discord_webhook_url | default('') }}"
+
+# Patroni REST endpoints to check for "is there a leader" (over WireGuard).
+# GET /leader returns 200 only on the current leader.
+external_monitor_patroni_rest_urls:
+  - "http://10.80.1.1:8008"
+  - "http://10.80.2.1:8008"
+
+# Require the deadman condition on this many consecutive cycles before paging
+# (guards against a single transient WireGuard blip to the report endpoint).
+external_monitor_deadman_min_cycles: 2
+
+# While the condition persists, re-page no more often than this (seconds).
+external_monitor_deadman_repage_sec: 1800
+
+# Writable state dir for deadman dedup counters (created via systemd
+# StateDirectory + an Ansible task for manual runs).
+external_monitor_state_dir: "/var/lib/external-monitor"
+
+# --- External port scan (B-2723, H11 step 2) --------------------------------
+# SECURITY_AUDIT.md was a point-in-time audit of hosts that no longer exist
+# (server1/2, 2026-04); nothing re-checked public exposure afterwards. This is
+# the recurring replacement: a full TCP SYN scan (-sS, needs root) of every
+# fleet host's public + floating IPs, from this independent vantage, every
+# cycle. Any open port outside the per-host allowlist raises a critical
+# security event via POST /api/internal/security/events (unmapped rule
+# `unexpected_public_port` → page-tier HostCriticalEvent).
+#
+# UDP is deliberately not scanned: UDP "open" answers are unreliable
+# (open|filtered ambiguity) and the only fleet UDP allowance is WireGuard
+# 51820, whose existence is proven differently (a peer handshake either works
+# or the mesh is down — which every other probe on this box already covers).
+external_portscan_enabled: true
+external_portscan_bin: "{{ external_monitor_bin }}-portscan"
+external_portscan_interval: "6h"
+# Full 65k-port range: measured 88 s per target at max-rate 2000, so ~3 min
+# per target here — eight targets ≈ 25 min per cycle, comfortably inside the
+# 6h cadence. Do not raise this much — the witness's uplink (and the hosting provider's
+# abuse filters) are the constraint.
+external_portscan_max_rate: 1000
+# Default TCP allowlist for mesh hosts. Per-host override via
+# external_portscan_allowed_tcp_ports host/group vars (vm2 allows only 22).
+external_portscan_allowed_tcp_ports: "22, 80, 443"

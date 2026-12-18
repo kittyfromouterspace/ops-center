@@ -1,0 +1,13 @@
+# Managed by Ansible — roles/project_node_baseline.
+[Unit]
+Description=Re-assert the project node inbound firewall every {{ project_node_firewall_reassert_interval }}
+
+[Timer]
+# Short cadence on purpose: this heals a silent out-of-band flush within minutes of it
+# happening, instead of whenever someone next re-runs the site play.
+OnBootSec=2min
+OnUnitActiveSec={{ project_node_firewall_reassert_interval }}
+AccuracySec=1min
+
+[Install]
+WantedBy=timers.target

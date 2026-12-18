@@ -1,0 +1,491 @@
+---
+- name: Check for KVM support
+  ansible.builtin.command: grep -c -E 'vmx|svm' /proc/cpuinfo
+  register: fc_kvm_check
+  failed_when: fc_kvm_check.stdout == "0"
+  changed_when: false
+
+- name: Detect CPU virtualization vendor (AMD svm vs Intel vmx)
+  ansible.builtin.command: grep -qE '^flags.*\bsvm\b' /proc/cpuinfo
+  register: fc_is_amd
+  failed_when: false
+  changed_when: false
+
+- name: Select the KVM vendor module
+  ansible.builtin.set_fact:
+    fc_kvm_vendor_module: "{{ 'kvm_amd' if fc_is_amd.rc == 0 else 'kvm_intel' }}"
+
+- name: Load KVM kernel modules
+  community.general.modprobe:
+    name: "{{ item }}"
+    state: present
+  loop:
+    - kvm
+    - "{{ fc_kvm_vendor_module }}"
+
+- name: Persist KVM modules
+  ansible.builtin.copy:
+    content: "kvm\n{{ fc_kvm_vendor_module }}\n"
+    dest: /etc/modules-load.d/kvm.conf
+    mode: "0644"
+
+- name: Install Firecracker dependencies
+  ansible.builtin.apt:
+    name:
+      - curl
+      - jq
+      - iproute2
+      - bridge-utils
+      - e2fsprogs
+      - file
+    state: present
+
+- name: Create Firecracker user
+  ansible.builtin.user:
+    name: firecracker
+    system: true
+    shell: /usr/sbin/nologin
+    groups: kvm
+    append: true
+# B-2753: when the VMM runs as this dedicated user (FUSEBOX_VM_SANDBOX_UID)
+# instead of uid 0, it opens clone rootfs + sidecar zvols — root:disk 0660 —
+# with no CAP_DAC_OVERRIDE. The `disk` group grants exactly that. systemd
+# applies the user's group memberships for User= units automatically, so this
+# is the whole plumbing; taps are created owned by the user by fusebox itself
+# (ip tuntap add ... user firecracker).
+- name: Grant the firecracker user access to zvol block devices
+  ansible.builtin.user:
+    name: firecracker
+    groups: disk
+    append: true
+
+- name: Create Firecracker directories
+  ansible.builtin.file:
+    path: "{{ item }}"
+    state: directory
+    owner: root
+    group: root
+    mode: "0755"
+  loop:
+    - "{{ firecracker_snapshot_dir }}"
+    - "{{ firecracker_rootfs_dir }}"
+    - "{{ firecracker_ssh_dir }}"
+    - /var/log/firecracker
+
+# The dirs below are owned by the `fusebox` user. The fusebox role is its
+# authoritative creator, but in site.yml the firecracker play runs FIRST, so on a
+# FRESH host the user doesn't exist yet and the chown fails (B-264, server6
+# build-host bringup). Ensure it here — idempotent with the fusebox role's
+# identical definition; on already-provisioned hosts this is a no-op.
+- name: Ensure fusebox group exists (owns the Fusebox-managed dirs)
+  ansible.builtin.group:
+    name: fusebox
+    system: true
+
+- name: Ensure fusebox user exists (owns the Fusebox-managed dirs)
+  ansible.builtin.user:
+    name: fusebox
+    group: fusebox
+    groups: kvm
+    system: true
+    home: "{{ fusebox_install_dir | default('/opt/fusebox') }}"
+    shell: /usr/sbin/nologin
+    create_home: false
+
+- name: Create Fusebox-managed directories
+  ansible.builtin.file:
+    path: "{{ item }}"
+    state: directory
+    owner: fusebox
+    group: fusebox
+    mode: "0755"
+  loop:
+    - "{{ firecracker_instance_dir }}"
+    - /var/lib/firecracker/images
+    - /var/lib/firecracker/releases
+
+- name: Create Firecracker socket directory (writable by app user)
+  ansible.builtin.file:
+    path: "{{ firecracker_socket_dir }}"
+    state: directory
+    owner: "{{ app_user }}"
+    group: "{{ app_group }}"
+    mode: "0775"
+
+- name: Persist socket directory across reboots (tmpfs)
+  ansible.builtin.copy:
+    content: "d {{ firecracker_socket_dir }} 0775 {{ app_user }} {{ app_group }} -\n"
+    dest: /etc/tmpfiles.d/firecracker.conf
+    mode: "0644"
+
+- name: Download and install Firecracker
+  block:
+    - name: Download Firecracker
+      ansible.builtin.get_url:
+        url: "{{ firecracker_release_url }}"
+        dest: /tmp/firecracker.tgz
+        mode: "0644"
+        checksum: "sha256:{{ firecracker_release_sha256s[firecracker_version] }}"
+
+    - name: Extract Firecracker
+      ansible.builtin.unarchive:
+        src: /tmp/firecracker.tgz
+        dest: /tmp
+        remote_src: true
+
+    # B-2274: keep the binary being replaced as <name>-v<old version> next to the
+    # live one in /usr/local/bin, so a rollback is one `install` away. Running VMs are not
+    # touched either way: they hold the binary they started with.
+    - name: Read the installed Firecracker version
+      ansible.builtin.command: /usr/local/bin/firecracker --version
+      register: firecracker_installed
+      changed_when: false
+      failed_when: false
+
+    - name: Keep the replaced binaries for rollback
+      ansible.builtin.copy:
+        src: "/usr/local/bin/{{ item }}"
+        dest: "/usr/local/bin/{{ item }}-v{{ firecracker_installed.stdout_lines[0] | regex_search('[0-9]+\\.[0-9]+\\.[0-9]+') }}"
+        mode: "0755"
+        remote_src: true
+        force: false
+      loop:
+        - firecracker
+        - jailer
+      when:
+        - firecracker_installed.rc == 0
+        - firecracker_installed.stdout_lines | length > 0
+        - firecracker_version not in firecracker_installed.stdout_lines[0]
+
+    - name: Install Firecracker binaries
+      ansible.builtin.copy:
+        src: "/tmp/release-v{{ firecracker_version }}-x86_64/{{ item }}-v{{ firecracker_version }}-x86_64"
+        dest: "/usr/local/bin/{{ item }}"
+        mode: "0755"
+        remote_src: true
+      loop:
+        - firecracker
+        - jailer
+
+    - name: Set capabilities for network access
+      ansible.builtin.command: /usr/sbin/setcap cap_net_admin,cap_net_raw+ep /usr/local/bin/{{ item }}
+      loop:
+        - firecracker
+        - jailer
+      changed_when: true
+  always:
+    - name: Cleanup temp files
+      ansible.builtin.file:
+        path: "{{ item }}"
+        state: absent
+      loop:
+        - /tmp/firecracker.tgz
+        - "/tmp/release-v{{ firecracker_version }}-x86_64"
+  # B-2274: `--tags firecracker_binary` installs/upgrades just the binaries,
+  # without re-running the rest of the role (bridge, rootfs, prebake).
+  tags: [firecracker_binary]
+
+- name: Create Firecracker configuration directory
+  ansible.builtin.file:
+    path: /etc/firecracker
+    state: directory
+    mode: "0755"
+
+- name: Create base VM configuration template
+  ansible.builtin.template:
+    src: vm-config.json.j2
+    dest: /etc/firecracker/vm-config-base.json
+    mode: "0644"
+
+- name: Download kernel
+  # B-2371: `--tags firecracker_kernel` installs/rolls just the guest kernel —
+  # the versioned, checksum-pinned pin in defaults (mirrors firecracker_binary).
+  ansible.builtin.include_tasks: download-kernel.yml
+  tags: [firecracker_kernel]
+
+- name: Setup SSH keys
+  ansible.builtin.include_tasks: setup-ssh.yml
+
+# B-077: the legacy firecracker-network.service is retired. fc-bridge is
+# created and owned by systemd-networkd (20-fc-bridge.network); ip_forward +
+# rp_filter are owned by the canonical sysctl drop-in (roles/host-network-params
+# -> /etc/sysctl.d/99-ops-center-network.conf, which sets rp_filter=0 for the
+# asymmetric WireGuard/VXLAN mesh). The service duplicated the bridge AND
+# re-stomped rp_filter back to 1 on every boot — it was pulled in by
+# fusebox/pgbouncer (Wants) + cluster-networks (Requires), so it ran late in
+# boot and silently undid the drop-in's rp_filter=0. Those reverse-deps were
+# repointed at systemd-networkd in the same change.
+- name: Check for the retired firecracker-network.service
+  ansible.builtin.stat:
+    path: /etc/systemd/system/firecracker-network.service
+  register: fcnet_unit
+
+- name: Retire legacy firecracker-network.service (B-077)
+  when: fcnet_unit.stat.exists
+  block:
+    # Neutralize ExecStop BEFORE stopping. A legacy version of this unit had
+    # ExecStop=`ip link delete fc-bridge`, which would detach every running
+    # VM tap on stop. Current prod units already use ExecStop=/bin/true; this
+    # makes the removal safe regardless of which version is on disk.
+    - name: Neutralize firecracker-network.service before removal (fc-bridge must survive)
+      ansible.builtin.copy:
+        dest: /etc/systemd/system/firecracker-network.service
+        mode: "0644"
+        content: |
+          [Unit]
+          Description=Retired firecracker bridge setup (fc-bridge owned by systemd-networkd; B-077)
+          [Service]
+          Type=oneshot
+          RemainAfterExit=yes
+          ExecStart=/bin/true
+          ExecStop=/bin/true
+
+    - name: Reload systemd after neutralizing firecracker-network.service
+      ansible.builtin.systemd:
+        daemon_reload: true
+
+    - name: Stop + disable retired firecracker-network.service (ExecStop now /bin/true)
+      ansible.builtin.systemd:
+        name: firecracker-network
+        state: stopped
+        enabled: false
+      failed_when: false
+
+    - name: Remove retired firecracker-network.service unit file
+      ansible.builtin.file:
+        path: /etc/systemd/system/firecracker-network.service
+        state: absent
+
+    - name: Final daemon-reload after removing firecracker-network.service
+      ansible.builtin.systemd:
+        daemon_reload: true
+
+    # The zombie set rp_filter=1 at its last boot; re-assert the canonical
+    # drop-in so the live value matches declared (rp_filter=0) without a reboot.
+    - name: Re-assert canonical kernel network sysctls (rp_filter=0, ip_forward=1)
+      ansible.builtin.command: sysctl --system
+      changed_when: false
+
+# B-174 follow-up (2026-06-12, server5): the re-assert above only ran in the
+# legacy-unit-retire branch, so a FRESH host whose sysctl drop-in landed after
+# boot never had it applied — server5 sat at ip_forward=0, which silently
+# blackholes ALL forwarded VM traffic (VM→remote-VM dist, VM→wg egress) while
+# host-originated and local-HAProxy paths keep working, so serving + heartbeats
+# look healthy and only cluster joins fail. Re-assert unconditionally.
+- name: Re-assert canonical kernel network sysctls (always — fresh hosts too)
+  ansible.builtin.command: sysctl --system
+  changed_when: false
+
+# fc-bridge: the per-server VM bridge, owned by systemd-networkd (B-077). Folds in
+# the deployment that previously lived ONLY in bringup-new-server-vm.yml's
+# post_tasks (resolving its `TODO: fold into the firecracker role`) — so a FRESH
+# firecracker host gets the bridge from the role itself, and victorialogs (which
+# binds fc_bridge_ip:9428) finds it. Idempotent: on hosts that already have the
+# bridge the templates are byte-identical → no change → no networkd restart, so
+# this is a no-op for server4/5. B-264 (server6 build-host bringup).
+- name: Deploy fc-bridge netdev
+  ansible.builtin.template:
+    src: fc-bridge.netdev.j2
+    dest: /etc/systemd/network/20-fc-bridge.netdev
+    mode: "0644"
+  register: fcb_netdev
+
+- name: Deploy fc-bridge network
+  ansible.builtin.template:
+    src: fc-bridge.network.j2
+    dest: /etc/systemd/network/20-fc-bridge.network
+    mode: "0644"
+  register: fcb_network
+
+- name: Reload systemd-networkd to create fc-bridge
+  ansible.builtin.systemd:
+    name: systemd-networkd
+    state: restarted
+  when: fcb_netdev is changed or fcb_network is changed
+
+- name: Wait for fc-bridge to come up with its IP
+  ansible.builtin.command: ip -o -4 addr show fc-bridge
+  register: fcb_check
+  until: fcb_check.rc == 0 and (fc_bridge_ip in fcb_check.stdout)
+  retries: 6
+  delay: 3
+  changed_when: false
+
+# Remove stale OUTPUT DNAT redirecting local OpsCenter traffic to peer.
+# A previous role version added this on non-primary servers when
+# OpsCenter only ran on one host. OpsCenter now runs on both servers,
+# so the redirect actively masks broken-local-OpsCenter outages from
+# the host (host saw 200 OK via WG fallback while local fc-bridge VMs
+# crashed on econnrefused). The service unit no longer adds the rule
+# on start, but the rule persists in the live kernel netfilter tables
+# until explicitly removed — restarting firecracker-network would
+# destroy fc-bridge and is not an option. Apply this surgical removal
+# at every role run; idempotent via the changed_when guard.
+- name: Remove stale OUTPUT DNAT (legacy single-primary OpsCenter redirect)
+  when: inventory_hostname != groups['compute'][0] and wireguard_ip is defined and ops_center_vm_ip is defined
+  vars:
+    primary_wg_ip: "{{ hostvars[groups['compute'] | select('match', '.*') | list | first].wireguard_ip | default('10.80.1.1') }}"
+  block:
+    - name: Check if stale OUTPUT DNAT is present
+      ansible.builtin.command: >
+        iptables -t nat -C OUTPUT
+        -d {{ ops_center_vm_ip }}
+        -p tcp --dport 4000
+        -j DNAT --to-destination {{ primary_wg_ip }}:4000
+      register: stale_dnat_check
+      changed_when: false
+      failed_when: false
+    - name: Delete stale OUTPUT DNAT if present
+      when: stale_dnat_check.rc == 0
+      ansible.builtin.command: >
+        iptables -t nat -D OUTPUT
+        -d {{ ops_center_vm_ip }}
+        -p tcp --dport 4000
+        -j DNAT --to-destination {{ primary_wg_ip }}:4000
+    - name: Check if matching POSTROUTING MASQUERADE is present
+      ansible.builtin.command: >
+        iptables -t nat -C POSTROUTING
+        -d {{ primary_wg_ip }}
+        -p tcp --dport 4000
+        -j MASQUERADE
+      register: stale_masq_check
+      changed_when: false
+      failed_when: false
+    - name: Delete stale POSTROUTING MASQUERADE if present
+      when: stale_masq_check.rc == 0
+      ansible.builtin.command: >
+        iptables -t nat -D POSTROUTING
+        -d {{ primary_wg_ip }}
+        -p tcp --dport 4000
+        -j MASQUERADE
+
+# B-130: fusebox-ctl is installed by the `fusebox` role from
+# {{ fusebox_source_dir }}/scripts/fusebox-ctl (the same checkout the fusebox
+# binary deploys from — the single source of truth, and where
+# `distribute-prebaked` lives). The duplicate task that used to be here copied
+# from roles/fusebox/files/fusebox-ctl, a path that does not exist — so it was
+# dead (and would fail). `firecracker` and `fusebox` always run together on the
+# server fleet (rebuild-server.yml / site.yml, hosts: all), so removing it
+# leaves no host without the wrapper.
+
+- name: Remove legacy firecracker-ctl script
+  ansible.builtin.file:
+    path: /usr/local/bin/firecracker-ctl
+    state: absent
+
+- name: Install prebake-images script
+  ansible.builtin.template:
+    src: prebake-images.sh.j2
+    dest: /usr/local/bin/prebake-images
+    owner: root
+    group: root
+    mode: "0755"
+    validate: bash -n %s
+  tags: [prebake]
+
+- name: Install prebake-images systemd service
+  ansible.builtin.template:
+    src: prebake-images.service.j2
+    dest: /etc/systemd/system/prebake-images.service
+    mode: "0644"
+  notify: Reload systemd
+  tags: [prebake]
+
+- name: Install prebake-images systemd timer
+  ansible.builtin.template:
+    src: prebake-images.timer.j2
+    dest: /etc/systemd/system/prebake-images.timer
+    mode: "0644"
+  notify: Reload systemd
+
+- name: Enable prebake-images timer
+  ansible.builtin.systemd:
+    name: prebake-images.timer
+    state: started
+    enabled: true
+    daemon_reload: true
+
+# ── B-2753: sandbox guard ───────────────────────────────────────────────────
+# The persistent regression signal for B-2716/B-2753: every 2 minutes, verify
+# every running firecracker VMM against the posture declared in /etc/fusebox/env
+# (sandbox + uid drop) and page on any regression — NoNewPrivileges off,
+# CapEff beyond the sandbox set, a uid the posture doesn't declare, or
+# --no-seccomp. Independent of the fusebox release: it watches /proc, so it
+# works today (root-mode posture) and tightens automatically when the uid
+# flag flips, with no guard deploy needed.
+- name: Create sandbox guard group
+  ansible.builtin.group:
+    name: "{{ firecracker_guard_group }}"
+    system: true
+
+- name: Create sandbox guard user
+  ansible.builtin.user:
+    name: "{{ firecracker_guard_user }}"
+    group: "{{ firecracker_guard_group }}"
+    shell: /usr/sbin/nologin
+    system: true
+    create_home: false
+
+- name: Create sandbox guard config directory
+  ansible.builtin.file:
+    path: "{{ firecracker_guard_dir }}"
+    state: directory
+    owner: "{{ firecracker_guard_user }}"
+    group: "{{ firecracker_guard_group }}"
+    mode: "0750"
+
+- name: Install sandbox guard script
+  ansible.builtin.template:
+    src: fc-sandbox-guard.sh.j2
+    dest: "{{ firecracker_guard_bin }}"
+    owner: root
+    group: root
+    mode: "0755"
+
+- name: Install sandbox guard environment file (holds the internal API token)
+  ansible.builtin.template:
+    src: fc-sandbox-guard.env.j2
+    dest: "{{ firecracker_guard_dir }}/fc-sandbox-guard.env"
+    owner: "{{ firecracker_guard_user }}"
+    group: "{{ firecracker_guard_group }}"
+    mode: "0400"
+
+# The DECLARED posture, separate from the token env: the guard user must read
+# the posture but must NOT hold the internal API bearer... (the token env below
+# is 0400 fcguard — same user — so the split is about the fusebox env being
+# root-only, not about secret separation between these two files).
+- name: Install sandbox guard posture file (declared B-2716/B-2753 posture)
+  ansible.builtin.template:
+    src: fc-sandbox-guard-posture.env.j2
+    dest: "{{ firecracker_guard_dir }}/posture.env"
+    owner: "{{ firecracker_guard_user }}"
+    group: "{{ firecracker_guard_group }}"
+    mode: "0440"
+
+- name: Install sandbox guard systemd service
+  ansible.builtin.template:
+    src: fc-sandbox-guard.service.j2
+    dest: /etc/systemd/system/fc-sandbox-guard.service
+    owner: root
+    group: root
+    mode: "0644"
+  notify: Reload systemd
+
+- name: Install sandbox guard systemd timer
+  ansible.builtin.template:
+    src: fc-sandbox-guard.timer.j2
+    dest: /etc/systemd/system/fc-sandbox-guard.timer
+    owner: root
+    group: root
+    mode: "0644"
+  notify: Reload systemd
+
+- name: Flush handlers so the guard units are loaded before we enable the timer
+  ansible.builtin.meta: flush_handlers
+
+- name: Enable and start the sandbox guard timer
+  ansible.builtin.systemd:
+    name: fc-sandbox-guard.timer
+    enabled: true
+    state: started
+    daemon_reload: true

@@ -1,0 +1,20 @@
+[Unit]
+Description=Patroni PostgreSQL HA
+After=syslog.target network.target
+
+[Service]
+Type=simple
+User=postgres
+Group=postgres
+# /usr/bin, not /usr/local/bin: Patroni is a PGDG apt package now, not a pip
+# install (B-1499). This unit lives in /etc/systemd/system and therefore takes
+# precedence over the deb's own /usr/lib/systemd/system/patroni.service.
+ExecStart=/usr/bin/patroni /etc/patroni/patroni.yml
+ExecReload=/bin/kill -HUP $MAINPID
+KillMode=process
+KillSignal=SIGTERM
+Restart=on-failure
+LimitNOFILE=65536
+
+[Install]
+WantedBy=multi-user.target

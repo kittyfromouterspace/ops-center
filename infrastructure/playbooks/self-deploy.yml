@@ -1,0 +1,113 @@
+---
+- name: Self-deploy OpsCenter
+  hosts: localhost
+  connection: local
+  become: true
+  gather_facts: yes
+
+  pre_tasks:
+    - name: Load secrets
+      ansible.builtin.include_vars:
+        file: "{{ playbook_dir }}/../group_vars/vault.yml"
+      tags: [always]
+
+  vars:
+    app_dir: "/home/ops_center/ops_center"
+    branch: "{{ deploy_branch | default('main') }}"
+    asdf_path: "/home/ops_center/.asdf/shims:/home/ops_center/.asdf/bin"
+
+  tasks:
+    - name: Pull latest code
+      ansible.builtin.git:
+        repo: "git@github.com:{{ github_org }}/ops_center.git"
+        dest: "{{ app_dir }}"
+        version: "{{ branch }}"
+        force: true
+        accept_hostkey: true
+        key_file: "/home/ops_center/.ssh/deploy_key"
+      become_user: ops_center
+
+    - name: Install dependencies
+      become_user: ops_center
+      ansible.builtin.shell: |
+        export PATH="{{ asdf_path }}:$PATH"
+        mix deps.get --only prod
+      args:
+        chdir: "{{ app_dir }}"
+      environment:
+        MIX_ENV: prod
+        HOME: "/home/ops_center"
+
+    - name: Compile project
+      become_user: ops_center
+      ansible.builtin.shell: |
+        export PATH="{{ asdf_path }}:$PATH"
+        mix compile
+      args:
+        chdir: "{{ app_dir }}"
+      environment:
+        MIX_ENV: prod
+        HOME: "/home/ops_center"
+
+    - name: Build assets
+      become_user: ops_center
+      ansible.builtin.shell: |
+        export PATH="{{ asdf_path }}:$PATH"
+        mix assets.deploy
+      args:
+        chdir: "{{ app_dir }}"
+      environment:
+        MIX_ENV: prod
+        HOME: "/home/ops_center"
+
+    - name: Build release
+      become_user: ops_center
+      ansible.builtin.shell: |
+        export PATH="{{ asdf_path }}:$PATH"
+        mix release --overwrite
+      args:
+        chdir: "{{ app_dir }}"
+      environment:
+        MIX_ENV: prod
+        HOME: "/home/ops_center"
+
+    - name: Run database migrations
+      become_user: ops_center
+      ansible.builtin.shell: |
+        _build/prod/rel/ops_center/bin/ops_center eval "OpsCenter.Release.migrate()"
+      args:
+        chdir: "{{ app_dir }}"
+      environment:
+        MIX_ENV: prod
+        HOME: "/home/ops_center"
+        DB_HOST: "localhost"
+        DB_PORT: "6432"
+        DB_USER: "ops_center"
+        DB_PASSWORD: "{{ vault_postgres_users.ops_center }}"
+        DB_NAME: "ops_center"
+        SECRET_KEY_BASE: "{{ vault_secret_key_base }}"
+        CLOAK_KEYS: "{{ vault_cloak_keys }}"
+        TOKEN_SIGNING_SECRET: "{{ vault_token_signing_secret }}"
+        PHX_HOST: "{{ projects.ops_center.domain }}"
+        POSTMARK_SERVER_TOKEN: "{{ vault_postmark_server_token }}"
+
+    - name: Restart ops_center service
+      ansible.builtin.systemd:
+        name: ops_center
+        state: restarted
+        daemon_reload: yes
+
+    - name: Wait for ops_center to be ready
+      ansible.builtin.wait_for:
+        port: 4000
+        delay: 5
+        timeout: 120
+
+    - name: Verify health check
+      ansible.builtin.uri:
+        url: "http://localhost:4000/health"
+        return_content: yes
+      register: health
+      until: health.status == 200
+      retries: 5
+      delay: 5

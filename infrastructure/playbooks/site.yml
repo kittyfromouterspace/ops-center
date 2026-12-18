@@ -1,0 +1,519 @@
+---
+### B-239 host-class targeting: `core` = mesh/base/db-backup plays every core
+### host shares (compute + db_voters); `compute` = Firecracker-host-specific
+### (HAProxy, Firecracker, Fusebox, Meili, cleanup, cluster-nets) +
+### nftables (db_voters gets its own profile in B-206). Today `core` == compute
+### (db_voters empty until B-206), so renders are byte-identical for server4/5;
+### the split pre-places the seam for the server3 fold-in.
+- name: Common - Ubuntu base setup
+  hosts: core
+  become: true
+  # Tagged so the base play can be targeted on its own (`--tags common`), the way
+  # every other play here already can. Without this the only way to reach the zram
+  # / swappiness tasks on one host was a full site.yml run.
+  tags: [common, base]
+  pre_tasks:
+    - name: Load secrets
+      ansible.builtin.include_vars:
+        file: "{{ playbook_dir }}/../group_vars/vault.yml"
+      tags: [always]
+  roles:
+    - common
+
+- name: Host kernel networking parameters (sysctl, bridge module)
+  hosts: core
+  become: true
+  tags: [host-network-params, network]
+  pre_tasks:
+    - name: Load secrets
+      ansible.builtin.include_vars:
+        file: "{{ playbook_dir }}/../group_vars/vault.yml"
+      tags: [always]
+  roles:
+    - host-network-params
+
+# B-2719 (epic B-2709): kernel hardening sysctls (kptr/dmesg restrict, yama,
+# BPF, kexec, sysrq, fs.protected_*). Own drop-in, own handler — no key overlaps
+# host-network-params. project_nodes get the same role in their play below.
+- name: Host kernel hardening (sysctl)
+  hosts: core
+  become: true
+  tags: [host_hardening, hardening]
+  roles:
+    - host_hardening
+
+# B-691: the e1000e TX-ring wedge that took server7 off the network for ~32 min
+# on 2026-07-22. Targets `core:build_hosts` (the union — every bare-metal host
+# we own) rather than `core` alone, because the box that carries the erratum is
+# a build host. The role is driver-gated at runtime, so hosts with a different
+# NIC are inspected and skipped, not changed.
+- name: NIC offload tuning (e1000e hardware-unit-hang mitigation)
+  hosts: core:build_hosts
+  become: true
+  tags: [nic-offload-tuning, network]
+  roles:
+    - nic_offload_tuning
+
+- name: Control-plane resource isolation (systemd slices)
+  hosts: core
+  become: true
+  tags: [control-plane-isolation, isolation]
+  pre_tasks:
+    - name: Load secrets
+      ansible.builtin.include_vars:
+        file: "{{ playbook_dir }}/../group_vars/vault.yml"
+      tags: [always]
+  roles:
+    - control_plane_isolation
+
+- name: SSH Hardening
+  hosts: core
+  become: true
+  # B-1063 pattern: play-level tags so `-t ssh_hardening` actually selects the
+  # (otherwise untagged) role tasks.
+  tags: [ssh_hardening]
+  pre_tasks:
+    - name: Load secrets
+      ansible.builtin.include_vars:
+        file: "{{ playbook_dir }}/../group_vars/vault.yml"
+      tags: [always]
+  roles:
+    - role: ssh_hardening
+      tags: [ssh_hardening]
+    # B-2831 (H9-P1): named host-admin accounts + ops-agent + the fleet SSH
+    # user CA. Must run AFTER ssh_hardening renders its sshd drop-in — the CA
+    # drop-in (50-user-ca.conf) sorts before it, and the reload handler
+    # validates the merged config.
+    - role: host_admins
+      tags: [host_admins]
+
+- name: Setup fail2ban for SSH protection
+  hosts: core
+  become: true
+  pre_tasks:
+    - name: Load secrets
+      ansible.builtin.include_vars:
+        file: "{{ playbook_dir }}/../group_vars/vault.yml"
+      tags: [always]
+  roles:
+    - fail2ban
+
+- name: Setup WireGuard mesh
+  hosts: core
+  become: true
+  pre_tasks:
+    - name: Load secrets
+      ansible.builtin.include_vars:
+        file: "{{ playbook_dir }}/../group_vars/vault.yml"
+      tags: [always]
+  roles:
+    - wireguard
+
+- name: Setup HAProxy load balancer
+  hosts: compute
+  become: true
+  tags: [haproxy]
+  pre_tasks:
+    - name: Load secrets
+      ansible.builtin.include_vars:
+        file: "{{ playbook_dir }}/../group_vars/vault.yml"
+      tags: [always]
+  roles:
+    - haproxy
+    # B-2720: haproxy AppArmor profile, complain mode until denials are reviewed.
+    - role: apparmor
+      tags: [apparmor]
+
+# B-264: default targets the PG hosts (compute + db_voters), NOT bare `all` —
+# `all` would try Patroni on the build host (no PG) and project nodes. Explicit -l /
+# postgres_target_hosts overrides still win for narrow runs.
+- name: Setup PostgreSQL + Patroni
+  hosts: "{{ postgres_target_hosts | default('compute:db_voters') }}"
+  become: true
+  pre_tasks:
+    - name: Load secrets
+      ansible.builtin.include_vars:
+        file: "{{ playbook_dir }}/../group_vars/vault.yml"
+      tags: [always]
+    - name: Include postgres group_vars
+      ansible.builtin.include_vars:
+        file: "{{ playbook_dir }}/../inventories/production/group_vars/postgres.yml"
+  roles:
+    - postgresql
+    - patroni
+    # B-2525: restart a member whose raft thread has wedged. Tagged so it can be
+    # applied alone (`--tags patroni_raft_watchdog`) without converging patroni.
+    - role: patroni_raft_watchdog
+      tags: [patroni_raft_watchdog]
+
+# B-264: PgBouncer runs only on compute (a db_voter runs none — db_voters.yml;
+# a build host has no PG). Was bare `all`.
+- name: Setup PgBouncer
+  hosts: "{{ pgbouncer_target_hosts | default('compute') }}"
+  become: true
+  pre_tasks:
+    - name: Load secrets
+      ansible.builtin.include_vars:
+        file: "{{ playbook_dir }}/../group_vars/vault.yml"
+      tags: [always]
+    # B-1063: `tags: [always]` — without it a tag-filtered run skips this include,
+    # `postgresql_databases` is then undefined, and the role's templates render
+    # against an EMPTY database list. The neighbouring "Load secrets" already had
+    # it; this one did not.
+    - name: Include postgres group_vars
+      ansible.builtin.include_vars:
+        file: "{{ playbook_dir }}/../inventories/production/group_vars/postgres.yml"
+      tags: [always]
+  roles:
+    # B-1063: tagged so `--tags pgbouncer` actually selects the role. It did not
+    # before: the play ran, every role task was filtered out, and the run reported
+    # "changed=0" — which reads as "already converged" when it means "nothing was
+    # evaluated". That is the worst possible failure mode for a check run.
+    - role: pgbouncer
+      tags: [pgbouncer]
+
+# B-278: build-host egress proxy. A build host runs no local PG and no serving
+# HAProxy, so this standalone HAProxy gives its build VM a leader-following
+# :6432 (PG) and a :443 OpsCenter edge (honouring the fusebox /etc/hosts
+# hairpin). Mutually exclusive with the serving `haproxy` role (compute-only).
+- name: Setup build-host egress proxy
+  hosts: build_hosts
+  become: true
+  tags: [build-host-proxy, haproxy]
+  pre_tasks:
+    # tags: [always] is load-bearing (B-821): this play carries tags, so a
+    # `--tags build-host-proxy` run would SKIP this untagged include, leaving
+    # every vault_* var undefined and rendering the configs below with
+    # default('') — broken, deployed, and looking entirely successful.
+    - name: Load secrets
+      ansible.builtin.include_vars:
+        file: "{{ playbook_dir }}/../group_vars/vault.yml"
+      tags: [always]
+  roles:
+    - build_host_proxy
+
+# B-596: standalone read-replica Postgres proxy (:6433). A Patroni /replica-
+# following endpoint for on-host VMs, separate from the serving `haproxy`
+# (compute) and `build_host_proxy` (build) instances. Runs on every
+# firecracker_host a replica-opted-in project (example_app) can be scheduled on,
+# so REPLICA_DATABASE_URL (= pb_ip:6433) resolves wherever the VM lands.
+- name: Setup read-replica Postgres proxy
+  hosts: firecracker_hosts
+  become: true
+  tags: [pg-replica-proxy, haproxy]
+  roles:
+    - pg_replica_proxy
+
+# B-170: the VictoriaMetrics metrics stack (node_exporter + vmagent + central
+# VictoriaMetrics) is retired — host CPU/mem/disk now ride the fusebox
+# bare-metal heartbeat (persisted as per-server Metric rows by the OpsCenter
+# heartbeat controller). VictoriaLogs is unaffected.
+
+- name: Setup Firecracker + Podman
+  hosts: firecracker_hosts   # compute + build_hosts (B-264); == compute until a build host exists
+  become: true
+  # B-1063 pattern: the play carries its own tags so `-t firecracker` actually
+  # selects it (untagged role tasks are all filtered out by a tag run — the
+  # play used to report ok/changed=0, which reads as converged when it means
+  # "nothing was evaluated").
+  tags: [firecracker, podman]
+  pre_tasks:
+    - name: Load secrets
+      ansible.builtin.include_vars:
+        file: "{{ playbook_dir }}/../group_vars/vault.yml"
+      tags: [always]
+  roles:
+    - role: firecracker
+      tags: [firecracker]
+    - role: podman
+      tags: [podman]
+
+# B-2723 (H11) step 3: the internal path canary — per-host, probes the
+# should-be-closed guest-isolation paths through the local unmarked guest.
+- name: Setup the internal path canary
+  hosts: firecracker_hosts
+  become: true
+  tags: [guest_path_canary]
+  pre_tasks:
+    - name: Load secrets
+      ansible.builtin.include_vars:
+        file: "{{ playbook_dir }}/../group_vars/vault.yml"
+      tags: [always]
+  roles:
+    - role: guest_path_canary
+      tags: [guest_path_canary]
+
+# VictoriaLogs binds the fc-bridge IP (victorialogs_listen = fc_bridge_ip:9428),
+# so it MUST run after the firecracker role creates fc-bridge — else a FRESH host's
+# health check hits a not-yet-existent 172.20.N.1 and fails (B-264, found on the
+# server6 build-host bringup). On already-provisioned hosts the bridge persists, so
+# the move is order-immaterial / idempotent (db_voters still get it via `core`).
+- name: Setup VictoriaLogs
+  hosts: core
+  become: true
+  tags: [victorialogs, logging]
+  pre_tasks:
+    - name: Load secrets
+      ansible.builtin.include_vars:
+        file: "{{ playbook_dir }}/../group_vars/vault.yml"
+      tags: [always]
+  roles:
+    - victorialogs
+
+- name: Setup Meilisearch
+  hosts: firecracker_hosts   # compute (serving) + build_hosts (build-dedicated indexer, B-264/B-267)
+  # serial:1 so a config change restarts one host's container at a time — the
+  # serving pair keeps serving search via the HAProxy active/passive backup
+  # (B-094). A build host (meilisearch_role: build) is not in the serving pool;
+  # the meili role skips its peer-fact + HAProxy backend.
+  serial: 1
+  become: true
+  tags:
+    - meilisearch
+  pre_tasks:
+    - name: Load secrets
+      ansible.builtin.include_vars:
+        file: "{{ playbook_dir }}/../group_vars/vault.yml"
+      tags: [always]
+  roles:
+    - meilisearch
+
+- name: Setup MariaDB (SQL host service, B-4732)
+  hosts: compute   # primary + replica pair; the voter host is PostgreSQL-only
+  serial: 1
+  become: true
+  tags:
+    - mariadb
+  pre_tasks:
+    - name: Load secrets
+      ansible.builtin.include_vars:
+        file: "{{ playbook_dir }}/../group_vars/vault.yml"
+      tags: [always]
+  roles:
+    - mariadb
+
+- name: Setup Redis (cache/queue host service, B-4732)
+  hosts: compute   # single logical master + replica (never active/active — queues)
+  serial: 1
+  become: true
+  tags:
+    - redis
+  roles:
+    - redis
+
+- name: Setup Fusebox (BEAM host daemon)
+  hosts: firecracker_hosts   # compute + build_hosts (B-264) — a build host runs Fusebox too
+  become: true
+  # B-1063 pattern: play-level tag so `-t fusebox` actually selects the role.
+  tags: [fusebox]
+  pre_tasks:
+    - name: Load secrets
+      ansible.builtin.include_vars:
+        file: "{{ playbook_dir }}/../group_vars/vault.yml"
+      tags: [always]
+  roles:
+    - role: fusebox
+      tags: [fusebox]
+
+- name: Setup Falco (eBPF host security monitoring)
+  # B-873: `core`, not `firecracker_hosts`. This play was scoped to the
+  # Firecracker hosts because six of the role's tasks render fc_bridge_ip or
+  # write under /etc/fusebox and so cannot run on the db_voter — the role now
+  # guards those behind `falco_firecracker_host`, so the scope no longer has to.
+  #
+  # The old scope was not merely conservative, it was actively wrong: server3
+  # runs Falco (0.43.1, falco-modern-bpf active) and always did, so excluding it
+  # from the play did not exclude it from having Falco — only from having Falco
+  # MANAGED. falcoctl-artifact-follow ran there unmasked for six weeks after
+  # B-836 stopped it "fleet-wide", quietly authorised to swap detection rules on
+  # the host that holds a raft vote and every offsite backup.
+  #
+  # (B-369: falco was historically only on server6; that scope fix let the role
+  # run on all firecracker hosts, and this one finishes the job.)
+  hosts: core
+  become: true
+  tags: [security, falco]
+  pre_tasks:
+    - name: Load secrets
+      ansible.builtin.include_vars:
+        file: "{{ playbook_dir }}/../group_vars/vault.yml"
+      tags: [always]
+  roles:
+    - falco
+
+# B-852: local cross-pool ZFS replication. No-op on hosts that declare no pairs
+# (only server5 has a second physical disk to replicate to).
+- name: Local cross-pool ZFS replication
+  hosts: firecracker_hosts
+  become: true
+  tags: [zfs_replicate, backups]
+  roles:
+    - zfs_replicate
+
+- name: Setup database backup system
+  hosts: "core:!build_hosts"   # B-264: PG-backup hosts only; a build host has no PG to back up
+  become: true
+  pre_tasks:
+    - name: Load secrets
+      ansible.builtin.include_vars:
+        file: "{{ playbook_dir }}/../group_vars/vault.yml"
+      tags: [always]
+  roles:
+    - db_backup
+
+- name: Setup image and release cleanup
+  hosts: firecracker_hosts   # compute + build_hosts (B-264) — both store artifacts/images
+  become: true
+  tags: [maintenance, cleanup]
+  roles:
+    - image_cleanup
+
+- name: Setup nftables firewall (declarative, post-migration)
+  hosts: firecracker_hosts   # compute + build_hosts (B-264) — both have an fc-bridge + VMs
+  become: true
+  tags: [security, firewall, nftables]
+  pre_tasks:
+    - name: Load secrets
+      ansible.builtin.include_vars:
+        file: "{{ playbook_dir }}/../group_vars/vault.yml"
+      tags: [always]
+    # B-171: fc_bridge_subnet comes from each host's inventory vars — no
+    # hardcoded server1/2 map, so a newly-registered host just works.
+    - name: Assert fc-bridge subnet is defined for this host
+      ansible.builtin.assert:
+        that:
+          - fc_bridge_subnet is defined
+        fail_msg: "fc_bridge_subnet host var missing for {{ inventory_hostname }} — set it in the inventory"
+  roles:
+    - nftables
+
+- name: Setup per-project cluster networks (BEAM distribution)
+  hosts: compute
+  become: true
+  vars_files:
+    - ../group_vars/all.yml
+  vars:
+    cluster_prefix: "{{ cluster_network_prefix | default('10.10') }}"
+    vxlan_port: "{{ cluster_vxlan_port | default(4789) }}"
+  tasks:
+    # Management VXLAN (br-mgmt) retired 2026-05-19; Fusebox cluster traffic
+    # now runs exclusively over WireGuard. Per-project VXLANs below stay —
+    # they carry BEAM distribution (epmd, 9200-9210) between replicas.
+
+    - name: Create per-project cluster networks (servers only)
+      include_tasks: tasks/create-project-network.yml
+      loop: "{{ projects | dict2items | selectattr('value.network_id', 'defined') | list }}"
+      loop_control:
+        loop_var: project_item
+      vars:
+        _default_slug: "{{ project_item.key | replace('_', '-') }}"
+        _bridge_name: "{{ project_item.value.cluster_bridge_name | default('br-' ~ _default_slug) }}"
+        _vxlan_suffix: "{{ _bridge_name | regex_replace('^br-', '') }}"
+        network_id: "{{ project_item.value.network_id }}"
+        bridge_name: "{{ _bridge_name }}"
+        vxlan_name: "vx-{{ _vxlan_suffix }}"
+        project_slug: "{{ _vxlan_suffix }}"
+        bridge_ip: "{{ cluster_prefix }}.{{ project_item.value.network_id }}.254"
+        local_wg_ip: "{{ wireguard_ip }}"
+        peer_wg_ips: >-
+          {{ groups['compute']
+             | reject('equalto', inventory_hostname)
+             | map('extract', hostvars, 'wireguard_ip')
+             | list }}
+      when: inventory_hostname in groups['compute']
+
+# B-239: was `hosts: server1` + scp to server2 (both decommissioned). Each
+# compute host now builds its own runtime-base locally (idempotent), so the
+# dead-host cross-copy is gone. NOTE (B-241): reconcile this play's role with
+# the live `prebake-images.timer` base-image mechanism — likely redundant.
+- name: Build base images
+  hosts: firecracker_hosts   # compute + build_hosts (B-264) — a build host boots index/runner VMs from these
+  become: true
+  pre_tasks:
+    - name: Load secrets
+      ansible.builtin.include_vars:
+        file: "{{ playbook_dir }}/../group_vars/vault.yml"
+      tags: [always]
+  tasks:
+    - name: Build runtime-base image
+      ansible.builtin.include_role:
+        name: firecracker_image
+      vars:
+        firecracker_image_name: runtime-base
+        firecracker_image_output_dir: /var/lib/firecracker/images
+        firecracker_image_size_mb: 512
+        firecracker_image_layers:
+          - name: runtime
+            packages:
+              - bash
+              - coreutils
+              - curl
+              - openssl
+              - ca-certificates
+              - ncurses-libs
+              - libstdc++
+              - libgcc
+              - zlib
+              - openssh-server
+              - postgresql-client
+            env:
+              LANG: en_US.UTF-8
+            commands:
+              - "mkdir -p /opt/app/bin /var/log/app /run/sshd"
+              - "ssh-keygen -A"
+
+
+# ── B-1482: project nodes get the PATCH POLICY and nothing else ─────────────
+#
+# vm1/vm2 are off-mesh, run no fusebox, and are sized for one scraper each, so
+# the rest of `common` (zram, sysctl, locales) is not theirs to receive. But
+# they ARE Ubuntu hosts on the public internet driving a headed Chromium at
+# hostile sites, and until this play they had never been touched by Ansible at
+# all: vm2 was found on the stock installer file with `-updates` DISABLED and
+# 36 pending upgrades, while the rest of the fleet had moved on. An unasserted
+# policy is not a policy, it is a coincidence — and the coincidence was worst
+# on the least trusted box we own.
+#
+# `import_role` + `tasks_from` is static, so `--tags package_policy` selects
+# these exactly as it does for the core hosts.
+- name: Patch policy and boot safety for project nodes (off-mesh, no fusebox)
+  hosts: project_nodes
+  become: true
+  tags: [package_policy, boot_safety, project-nodes]
+  vars:
+    # No fusebox here to read /var/lib/fusebox/package-status.json, so the
+    # hourly scan would run for nobody. Coverage for these hosts is owed
+    # separately (they report via the token-guarded pull, not a host fact).
+    common_package_scan: false
+  tasks:
+    - name: Apply only the package policy from the common role
+      ansible.builtin.import_role:
+        name: common
+        tasks_from: package_policy
+
+    # B-1482: a host that gets patched will eventually be rebooted, and vm2 was
+    # the only box in the fleet still carrying BOTH 2026-09-03 traps —
+    # GRUB_TIMEOUT=0 + hidden, and cloud-init-network at
+    # TimeoutStartUSec=infinity — while sixteen kernel versions behind. Patching
+    # project_nodes without this would have made them MORE likely to need the
+    # reboot they had no escape hatch for.
+    - name: Apply boot recoverability from the common role
+      ansible.builtin.import_role:
+        name: common
+        tasks_from: boot_safety
+
+
+    # Key-only SSH, locked root password, inbound default-deny.
+    - name: Apply the project node access baseline
+      ansible.builtin.import_role:
+        name: project_node_baseline
+      tags: [project_node_baseline]
+
+    # B-2719: same kernel hardening sysctls as core. The project nodes are the
+    # boxes driving headed Chromium against hostile sites — the most likely
+    # place for a local foothold, so the most useful place for kptr/ptrace/BPF
+    # restrictions.
+    - name: Apply kernel hardening sysctls
+      ansible.builtin.import_role:
+        name: host_hardening
+      tags: [host_hardening, hardening]

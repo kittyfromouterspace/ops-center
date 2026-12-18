@@ -1,0 +1,16 @@
+# B-840: hourly. The alert threshold is 36h, so an hourly refresh leaves ~36
+# samples of slack — a couple of failed scans cannot age a good answer into a
+# false alarm. Listing archives is a ~7s network round trip, which is why this
+# is not folded into the 2-minute host-facts reporter.
+[Unit]
+Description=Hourly Tarsnap archive scan (B-840)
+
+[Timer]
+OnBootSec=5min
+OnUnitActiveSec=1h
+RandomizedDelaySec=5min
+Persistent=true
+Unit=tarsnap-archive-scan.service
+
+[Install]
+WantedBy=timers.target

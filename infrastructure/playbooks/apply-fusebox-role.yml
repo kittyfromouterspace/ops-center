@@ -1,0 +1,42 @@
+---
+# Apply the `fusebox` role to all servers without rebuilding or
+# restarting the fusebox binary itself. Useful when role-level
+# templates (sudoers policy, env file, systemd unit) change but the
+# release tarball is current.
+#
+# Use `--tags` to scope further. Examples:
+#
+#   # Re-push only the sudoers policy:
+#   ansible-playbook playbooks/apply-fusebox-role.yml --tags sudoers
+#
+#   # Re-render the env file and trigger a restart via the handler:
+#   ansible-playbook playbooks/apply-fusebox-role.yml --tags env
+#
+#   # Re-run all "provision-shaped" tasks (dirs, sudoers, env):
+#   ansible-playbook playbooks/apply-fusebox-role.yml --tags provision
+#
+# Skips the release-extract / start-binary steps that `deploy-fusebox.yml`
+# owns; those need a tarball staged at /tmp/fusebox-release.tar.gz which
+# this playbook does not provide.
+
+- name: Apply fusebox role (no binary deploy)
+  # B-1049: `compute` is server4/5 only, but fusebox runs on the build hosts too
+  # (server6/7 — `firecracker_hosts` = compute + build_hosts). Scoping this to
+  # `compute` meant a role-template change reached half the fusebox fleet, which
+  # is how the sudoers policy could be re-pushed without server6/7 ever seeing it.
+  # The play's own docstring already said "all servers"; now it targets them.
+  hosts: firecracker_hosts
+  become: true
+  gather_facts: false
+  vars_files:
+    - ../group_vars/all.yml
+    - ../roles/fusebox/defaults/main.yml
+  pre_tasks:
+    - name: Load secrets
+      ansible.builtin.include_vars:
+        file: "{{ playbook_dir }}/../group_vars/vault.yml"
+      # `--tags env` etc. must still load the vault, or every templated
+      # secret renders undefined (untagged tasks are skipped under --tags).
+      tags: always
+  roles:
+    - role: fusebox

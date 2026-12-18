@@ -1,0 +1,93 @@
+defmodule OpsCenter.Access.Checks do
+  @moduledoc "B-4846: policy checks over `OpsCenter.Access` for generic actions."
+
+  alias Ash.Policy.SimpleCheck
+
+  defmodule MemoryAccess do
+    @moduledoc "search reads, remember/stage write — see `OpsCenter.Access.memory_read?/2`."
+    use SimpleCheck
+
+    @impl true
+    def describe(_), do: "actor may access the addressed memory scope"
+
+    @impl true
+    def match?(actor, %{subject: %Ash.ActionInput{action: %{name: name}, arguments: args}}, _) do
+      address = to_string(Map.get(args, :project) || "")
+
+      case name do
+        :search -> OpsCenter.Access.memory_read?(actor, address)
+        _ -> OpsCenter.Access.memory_write?(actor, address)
+      end
+    end
+
+    def match?(_, _, _), do: false
+  end
+
+  defmodule FleetOperator do
+    @moduledoc "Platform admin, or a :user when USER_ROLE_SCOPE=fleet."
+    use SimpleCheck
+
+    @impl true
+    def describe(_), do: "actor is a fleet operator"
+
+    @impl true
+    def match?(actor, _, _), do: OpsCenter.Access.fleet_operator?(actor)
+  end
+
+  defmodule ProjectArgAccess do
+    @moduledoc "The action names a `project` the actor may access (an omitted project means every project)."
+    use SimpleCheck
+
+    @impl true
+    def describe(_), do: "actor may access the named project"
+
+    @impl true
+    def match?(actor, %{subject: %Ash.ActionInput{arguments: args}}, _) do
+      OpsCenter.Access.project_access?(actor, Map.get(args, :project))
+    end
+
+    def match?(_, _, _), do: false
+  end
+
+  defmodule ProjectLogAccess do
+    @moduledoc """
+    A non-operator may read only its member project's app logs: a `project`
+    it can access, no `server`/`unit` (host logs), and a `filter` that cannot
+    break out of the parenthesised AND (no parentheses, no pipes).
+    """
+    use SimpleCheck
+
+    @impl true
+    def describe(_), do: "actor may read this project's logs"
+
+    @impl true
+    def match?(actor, %{subject: %Ash.ActionInput{arguments: args}}, _) do
+      blank?(Map.get(args, :server)) and blank?(Map.get(args, :unit)) and
+        safe_filter?(Map.get(args, :filter)) and
+        OpsCenter.Access.project_access?(actor, Map.get(args, :project))
+    end
+
+    def match?(_, _, _), do: false
+
+    defp blank?(v), do: v in [nil, ""]
+
+    defp safe_filter?(nil), do: true
+    defp safe_filter?(f) when is_binary(f), do: not String.contains?(f, ["(", ")", "|"])
+    defp safe_filter?(_), do: false
+  end
+
+  defmodule ChangingAnyAttribute do
+    @moduledoc "True when the changeset changes ANY of `attributes` (Ash's built-in needs all)."
+    use SimpleCheck
+
+    @impl true
+    def describe(opts), do: "changing any of #{inspect(opts[:attributes])}"
+
+    @impl true
+    def match?(_actor, %{changeset: %Ash.Changeset{} = cs}, opts) do
+      Enum.any?(opts[:attributes], &Ash.Changeset.changing_attribute?(cs, &1))
+    end
+
+    def match?(_, _, _), do: false
+  end
+end

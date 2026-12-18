@@ -1,0 +1,16 @@
+---
+# ZFS tunables for the new SSD/ZFS boxes.
+# Currently the ARC cap; the full pool/dataset layout is still owed (B-163).
+#
+# Usage:
+#   ansible-playbook playbooks/deploy-zfs.yml
+#   ansible-playbook playbooks/deploy-zfs.yml --limit server4
+#   ansible-playbook playbooks/deploy-zfs.yml --limit server6   # build host (B-278)
+
+- name: Configure ZFS on the new SSD/ZFS boxes
+  # firecracker_hosts = compute + build_hosts (B-264 seam): the build host (server6)
+  # runs the same ZFS substrate as compute, so it must be in scope here too.
+  hosts: firecracker_hosts
+  become: true
+  roles:
+    - zfs

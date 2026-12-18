@@ -1,0 +1,29 @@
+---
+- name: reload nftables
+  ansible.builtin.command: nft -f /etc/nftables.conf
+
+# Triggered only by the legacy-sysctl-conf cleanup task in this role. The
+# steady-state owner of `apply sysctl` is roles/host-network-params, but
+# this role also writes to /etc/sysctl.conf (legacy cleanup), so it needs
+# its own handler to flush those edits.
+- name: apply sysctl
+  ansible.builtin.command: sysctl --system
+  changed_when: true
+
+- name: reload systemd daemon
+  ansible.builtin.systemd:
+    daemon_reload: true
+
+- name: restart systemd-resolved
+  ansible.builtin.systemd:
+    name: systemd-resolved
+    state: restarted
+
+# `networkctl reload` re-reads /etc/systemd/network/ and the networkd.conf.d
+# drop-ins WITHOUT restarting the daemon or touching existing links — the
+# safe equivalent of a config refresh. Plain `systemctl restart
+# systemd-networkd` is unsafe because it can deconfigure bridges whose
+# children are foreign (Fusebox-managed taps).
+- name: reload networkd
+  ansible.builtin.command: networkctl reload
+  changed_when: true

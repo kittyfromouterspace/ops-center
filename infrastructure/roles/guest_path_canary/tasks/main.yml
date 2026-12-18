@@ -1,0 +1,54 @@
+---
+# Root runs the canary: fusebox-ctl talks to the local fusebox BEAM (dist) and
+# the script reads nft counters. The env file is therefore 0400 root:root.
+
+- name: Create guest path canary config directory
+  ansible.builtin.file:
+    path: "{{ guest_path_canary_dir }}"
+    state: directory
+    owner: root
+    group: root
+    mode: "0700"
+
+- name: Install guest path canary script
+  ansible.builtin.template:
+    src: guest-path-canary.sh.j2
+    dest: "{{ guest_path_canary_bin }}"
+    owner: root
+    group: root
+    mode: "0755"
+
+- name: Install guest path canary environment file (holds the internal API token)
+  ansible.builtin.template:
+    src: guest-path-canary.env.j2
+    dest: "{{ guest_path_canary_dir }}/guest-path-canary.env"
+    owner: root
+    group: root
+    mode: "0400"
+
+- name: Install guest path canary systemd service
+  ansible.builtin.template:
+    src: guest-path-canary.service.j2
+    dest: /etc/systemd/system/guest-path-canary.service
+    owner: root
+    group: root
+    mode: "0644"
+  notify: Reload systemd
+- name: Install guest path canary systemd timer
+  ansible.builtin.template:
+    src: guest-path-canary.timer.j2
+    dest: /etc/systemd/system/guest-path-canary.timer
+    owner: root
+    group: root
+    mode: "0644"
+  notify: Reload systemd
+
+- name: Flush handlers so the canary units are loaded before we enable the timer
+  ansible.builtin.meta: flush_handlers
+
+- name: Enable and start the guest path canary timer
+  ansible.builtin.systemd:
+    name: guest-path-canary.timer
+    enabled: true
+    state: started
+    daemon_reload: true

@@ -1,0 +1,27 @@
+[Unit]
+Description=MariaDB (OpsCenter SQL host service)
+After=network.target
+
+[Container]
+Image={{ mariadb_image }}
+ContainerName={{ mariadb_container_name }}
+EnvironmentFile=/etc/mariadb.env
+Network=host
+Volume={{ mariadb_data_dir }}:/var/lib/mysql:Z
+Volume={{ mariadb_backup_dir }}:/backup:Z
+Exec=--port={{ mariadb_container_port }} --bind-address={{ fc_bridge_ip }} --server-id={{ mariadb_server_id }} --gtid-strict-mode=on --log-bin=mysql-bin --binlog-format=ROW --log-error=/var/lib/mysql/error.log
+
+[Service]
+Restart=always
+RestartSec=5
+{# OOM guard — see roles/meilisearch (one directive per line; inline Jinja
+   ifs get eaten by trim_blocks and silently drop the ceilings). #}
+{% if mariadb_memory_high %}
+MemoryHigh={{ mariadb_memory_high }}
+{% endif %}
+{% if mariadb_memory_max %}
+MemoryMax={{ mariadb_memory_max }}
+{% endif %}
+
+[Install]
+WantedBy=multi-user.target

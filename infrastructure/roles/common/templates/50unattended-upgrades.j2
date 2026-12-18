@@ -1,0 +1,38 @@
+// B-1071 — managed by Ansible (roles/common). Do not edit on the host.
+//
+// Until this file existed, the fleet's patch policy was whatever the installer
+// happened to write, and it had already drifted: server3 (cloud image) shipped
+// needrestart, the four debootstrap hosts did not. An unasserted policy is not
+// a policy, it is a coincidence.
+Unattended-Upgrade::Allowed-Origins {
+{% for origin in common_unattended_origins %}
+        "{{ origin }}";
+{% endfor %}
+};
+
+// B-2727: Debian matches by pattern (see roles/common/defaults).
+Unattended-Upgrade::Origins-Pattern {
+{% for pattern in common_unattended_origins_patterns | default([]) %}
+        "{{ pattern }}";
+{% endfor %}
+};
+
+Unattended-Upgrade::Package-Blacklist {
+{% for pkg in common_unattended_blacklist %}
+        "{{ pkg }}";
+{% endfor %}
+};
+
+// Old kernels accumulate in /boot and /boot is small. The fleet has been
+// auto-removing them correctly (server6 dropped -22, server7 dropped -28 on
+// 2026-09-06); this makes that behaviour declared rather than inherited.
+Unattended-Upgrade::Remove-Unused-Kernel-Packages "true";
+Unattended-Upgrade::Remove-New-Unused-Dependencies "true";
+
+// NEVER. With few serving hosts and single-homed services, an unattended reboot
+// is an unattended outage: a single-homed service can take far longer to come
+// back than the host itself. Reboots are ordered by host-updates-pending.md, by a human.
+Unattended-Upgrade::Automatic-Reboot "false";
+
+// Report, do not act. `HostUpdatesPending` is what tells us a bounce is owed.
+Unattended-Upgrade::Automatic-Reboot-WithUsers "false";

@@ -1,0 +1,34 @@
+[Unit]
+Description=Ops Center Phoenix Application
+After=network.target postgresql.service pgbouncer.service
+
+[Service]
+Type=simple
+User=ops_center
+Group=ops_center
+WorkingDirectory=/home/ops_center/ops_center
+Environment="MIX_ENV=prod"
+Environment="PHX_SERVER=true"
+Environment="PORT=4000"
+Environment="PHX_HOST={{ projects.ops_center.domain }}"
+Environment="DB_HOST=localhost"
+Environment="DB_PORT=6432"
+Environment="DB_USER=ops_center"
+Environment="DB_PASSWORD={{ vault_postgres_users.ops_center }}"
+Environment="DB_NAME=ops_center"
+Environment="SECRET_KEY_BASE={{ vault_secret_key_base }}"
+Environment="TOKEN_SIGNING_SECRET={{ vault_token_signing_secret }}"
+Environment="CLOAK_KEYS={{ vault_cloak_keys }}"
+Environment="HOME=/home/ops_center"
+
+ExecStart=/home/ops_center/ops_center/_build/prod/rel/ops_center/bin/ops_center start
+ExecStop=/home/ops_center/ops_center/_build/prod/rel/ops_center/bin/ops_center stop
+
+Restart=on-failure
+RestartSec=10
+
+StandardOutput=journal
+StandardError=journal
+
+[Install]
+WantedBy=multi-user.target

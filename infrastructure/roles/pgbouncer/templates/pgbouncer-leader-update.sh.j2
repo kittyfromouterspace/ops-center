@@ -1,0 +1,199 @@
+#!/bin/bash
+# pgbouncer-leader-update: Query Patroni API to find the current PostgreSQL
+# leader and update PgBouncer's database routing accordingly.
+#
+# Called by:
+#   1. Patroni on_role_change / on_start callbacks
+#   2. Systemd timer (safety net, every 30s)
+
+set -euo pipefail
+
+# Patroni's REST API binds the WireGuard IP only (see roles/patroni
+# restapi.listen = {{ wireguard_ip }}:8008), NOT loopback. Querying
+# 127.0.0.1:8008 silently failed ("Failed to query Patroni API"), so after a
+# Patroni failover this script never re-pointed PgBouncer — every project's DB
+# connection stayed pinned to the old (now-recovery) leader and ops_center's
+# Oban.Peer crash-looped the whole app. (2026-06-04 control-plane outage.)
+PATRONI_API="http://{{ wireguard_ip }}:8008"
+DATABASES_INI="/etc/pgbouncer/databases.ini"
+LOCAL_HOST="127.0.0.1"
+LOCK_FILE="/var/run/postgresql/pgbouncer-leader-update.lock"
+
+# Retry mode: wait for Patroni API to become available before updating.
+# Used by ExecStartPre in the PgBouncer systemd unit so the first leader
+# lookup succeeds even if Patroni hasn't fully initialized yet.
+if [ "${1:-}" = "--wait" ]; then
+  MAX_RETRIES=10
+  for i in $(seq 1 $MAX_RETRIES); do
+    if curl -sf --max-time 2 "$PATRONI_API/cluster" >/dev/null 2>&1; then
+      break
+    fi
+    echo "$(date): Waiting for Patroni API (attempt $i/$MAX_RETRIES)..."
+    sleep 3
+  done
+fi
+
+# Server WireGuard IPs for cross-server routing
+# Maps server public IPs to WireGuard IPs for cross-server routing
+declare -A SERVER_WG_IPS
+{% for host in groups['compute'] %}
+SERVER_WG_IPS["{{ hostvars[host].ansible_host }}"]="{{ hostvars[host].wireguard_ip }}"
+{% endfor %}
+
+THIS_SERVER="{{ wireguard_ip }}"
+
+# Databases to configure
+DATABASES=({% for db in postgresql_databases %}"{{ db.name }}" {% endfor %})
+
+cleanup() {
+    rm -f "$LOCK_FILE"
+}
+trap cleanup EXIT
+
+# Simple lock to avoid concurrent updates
+if [ -f "$LOCK_FILE" ]; then
+    pid=$(cat "$LOCK_FILE" 2>/dev/null || true)
+    if [ -n "$pid" ] && kill -0 "$pid" 2>/dev/null; then
+        exit 0
+    fi
+fi
+echo $$ > "$LOCK_FILE"
+
+# Keep the SCRAM userlist in sync with pg_authid on THIS host EVERY run, so a
+# password rotation can never leave a host's verifier stale. The 2026-06-19
+# ops_center control-plane outage: a rotation updated PG + the leader's userlist,
+# but server4's userlist kept an OLD verifier, so PgBouncer->PG login failed
+# ("server login has been failing") and the ops_center VM on server4 crash-looped
+# on DB auth. The role regenerates the userlist from pg_authid, but only on a
+# site.yml run; nothing kept it current between runs (routing rode this 30s timer,
+# the userlist did not). pg_authid is replicated, so every DB node regenerates its
+# own userlist locally. Runs BEFORE the routing early-exit so it always executes;
+# best-effort + isolated so it can never abort the (critical) routing update below.
+#
+# B-1148 (2026-08-17): the generation itself moved into
+# /usr/local/bin/pgbouncer-userlist-sync, shared with the pgbouncer role's
+# provisioning task. Two independent copies of this logic is a trap: this timer
+# fires every 30 s, so ANY divergence means the timer silently reverts what a
+# site.yml run just wrote. The shared script also merges the plain-text
+# server-login credentials that SCRAM pass-through cannot supply (e.g. a chat server,
+# coding_agent) — a purely pg_authid-derived userlist leaves those roles unable
+# to log in to Postgres at all.
+sync_userlist() {
+    local out
+    [ -x /usr/local/bin/pgbouncer-userlist-sync ] || return 0
+    out="$(/usr/local/bin/pgbouncer-userlist-sync 2>&1)" || {
+        echo "$(date): userlist sync REFUSED: $out" >&2
+        return 0
+    }
+    if [ "$out" = "CHANGED" ]; then
+        # RELOAD re-reads the userlist without dropping client connections.
+        systemctl reload pgbouncer 2>/dev/null || sudo systemctl reload pgbouncer 2>/dev/null || true
+        echo "$(date): userlist resynced from pg_authid (verifier drift healed)"
+    fi
+    return 0
+}
+sync_userlist || true
+
+# B-2525: find the leader by MAJORITY across every voter's /cluster, never by
+# asking only this host's Patroni. On 2026-11-05 server5's raft thread wedged
+# while it was the leader; server3+server4 elected server4, but server5's own
+# /cluster kept naming server5 leader, so this script pinned server5's PgBouncer
+# to its read-only local PostgreSQL for 7.5 h (every write on every VM there
+# failed). A partitioned member cannot be right about itself.
+#
+# No majority (e.g. this host is the one cut off) => keep the current routing.
+# Re-pointing on a guess is how a partition turns into a flap.
+PATRONI_VOTERS=({% for host in (groups['compute'] + (groups['db_voters'] | default([]))) | unique %}"http://{{ hostvars[host].wireguard_ip }}:8008" {% endfor %})
+
+leader_host=$(/usr/local/bin/patroni-quorum-leader "${PATRONI_VOTERS[@]}") || {
+    echo "$(date): no majority leader verdict from Patroni voters — keeping current PgBouncer routing" >&2
+    exit 1
+}
+
+# Determine the PgBouncer target host
+if [ "$leader_host" = "$THIS_SERVER" ]; then
+    # B-2525: never route writes to a local PostgreSQL that is still in
+    # recovery. The majority says we lead, but right after a promotion PG can
+    # take a few seconds to leave recovery; wait briefly, and if it never does,
+    # keep the current routing (the 30 s timer re-checks).
+    local_is_primary() {
+        local out
+        if [ "$(id -u)" -eq 0 ]; then
+            out=$(runuser -u postgres -- psql -h /var/run/postgresql -Atc "select pg_is_in_recovery()" 2>/dev/null) || return 1
+        else
+            out=$(psql -h /var/run/postgresql -Atc "select pg_is_in_recovery()" 2>/dev/null) || return 1
+        fi
+        [ "$out" = "f" ]
+    }
+    primary=no
+    for _ in 1 2 3 4 5; do
+        if local_is_primary; then primary=yes; break; fi
+        sleep 2
+    done
+    if [ "$primary" != yes ]; then
+        echo "$(date): majority names this host leader but local PostgreSQL is in recovery — refusing to route to $LOCAL_HOST" >&2
+        exit 1
+    fi
+    pg_host="$LOCAL_HOST"
+else
+    # Route via WireGuard to the leader server
+    pg_host="${SERVER_WG_IPS[$leader_host]:-$leader_host}"
+fi
+
+# Generate new databases config
+new_config="[databases]"
+for db in "${DATABASES[@]}"; do
+    new_config="$new_config
+$db = host=$pg_host port=5432 dbname=$db"
+done
+
+# B-1037: extra PgBouncer ALIASES onto an existing physical database.
+#
+# PgBouncer keys its server pools on (database, user), where `database` is the
+# name the CLIENT connected to — not the real `dbname=`. So a second entry
+# pointing at the same physical DB yields a genuinely separate server pool with
+# the same credentials and the same data.
+#
+# This exists because Ecto-side pool isolation is not isolation. ops_center's
+# ControlPlaneRepo has had its own 5-connection Ecto pool since B-011, yet on
+# 2026-08-09 a migration pile-up consumed 36 of the shared `ops_center` pool's
+# 50 slots and the reconciler starved anyway, blinding fleet heartbeats. The
+# pool that ran out was PgBouncer's, so the split has to be here.
+#
+# Give each alias an EXPLICIT pool_size. Without one it inherits
+# default_pool_size (50) and, at 2 compute hosts, quietly claims another 100 of
+# Postgres's max_connections = 500 — which was already at 365 in use when this
+# was added. These pools are for a handful of control-plane connections, so
+# they are sized to the Ecto pool that uses them, not to the default.
+{% for pool in pgbouncer_extra_pools | default([]) %}
+new_config="$new_config
+{{ pool.name }} = host=$pg_host port=5432 dbname={{ pool.dbname }} pool_size={{ pool.pool_size }}"
+{% endfor %}
+
+# Only update and reload if config actually changed
+if [ -f "$DATABASES_INI" ]; then
+    current_config=$(cat "$DATABASES_INI")
+    if [ "$current_config" = "$new_config" ]; then
+        exit 0
+    fi
+fi
+
+echo "$new_config" > "$DATABASES_INI"
+chown postgres:postgres "$DATABASES_INI"
+chmod 0640 "$DATABASES_INI"
+
+# Reload PgBouncer (graceful — does not drop connections)
+# When called from Patroni callback (as postgres user), uses sudo
+reload_pgbouncer() {
+    if [ "$(id -u)" -eq 0 ]; then
+        systemctl reload pgbouncer || systemctl restart pgbouncer
+    else
+        sudo systemctl reload pgbouncer || sudo systemctl restart pgbouncer
+    fi
+}
+
+if systemctl is-active --quiet pgbouncer; then
+    reload_pgbouncer
+fi
+
+echo "$(date): PgBouncer updated to route to $pg_host (leader: $leader_host)"

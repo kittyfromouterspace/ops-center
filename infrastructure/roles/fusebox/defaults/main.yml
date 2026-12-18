@@ -1,0 +1,68 @@
+---
+fusebox_install_dir: "/opt/fusebox"
+fusebox_config_dir: "/etc/fusebox"
+fusebox_env_file: "/etc/fusebox/env"
+fusebox_service_name: "fusebox"
+fusebox_version: "0.1.0"
+fusebox_http_port: 9090
+fusebox_dist_port_min: 9200
+fusebox_dist_port_max: 9210
+fusebox_max_vms: 50
+fusebox_total_memory_mb: 32768
+fusebox_total_cpu: 16
+
+# B-605 static edge (per-host). false = today's file+reload tenant model. Set true
+# in host_vars at the canary cutover (with the same haproxy_static_edge for the
+# haproxy role) so fusebox manages be_<slug> slots over the socket.
+fusebox_static_edge: false
+
+# B-634 tenant-backend author verify (graduated 2026-07-15). 'authoritative' =
+# re-converge a be_<slug> that points at no live VM; 'shadow' = log only (off-switch);
+# 'disabled'. B-633 conn-drain budget ms before the swap reap (0 = off).
+fusebox_tenant_backend_verify_mode: authoritative
+fusebox_tenant_conn_drain_budget_ms: 0
+
+# Path to the fusebox source repository (for scripts, configs, etc.).
+# Defaults to sibling directory relative to the ops_center repo.
+# Override via FUSEBOX_SOURCE_DIR env var or host_vars if repos live elsewhere.
+fusebox_source_dir: "{{ lookup('env', 'FUSEBOX_SOURCE_DIR') | default(playbook_dir ~ '/../../../fusebox', true) }}"
+
+# Per-project VXLAN cluster bridges — map bridge name to host IP.
+# Override in host_vars or group_vars with server-specific IPs.
+# Example:
+#   fusebox_cluster_bridges:
+#     br-ops-center: "10.10.1.1"
+#     br-blog: "10.10.2.1"
+fusebox_cluster_bridges: {}
+
+# B-194: meili ZFS replication SSH-pipe. The private half is in the vault
+# (vault_fusebox_replication_private_key → /etc/fusebox/replication_key); this
+# public half goes in each host's root authorized_keys with a forced `zfs recv`-only
+# command (files/fusebox-replication-recv) restricted to the wg mesh.
+fusebox_replication_public_key: "REPLACE_WITH_REPLICATION_PUBLIC_KEY"
+fusebox_replication_from_cidr: "10.80.0.0/16"
+
+# Typed privileged helper (host agent docs/security.md, "Privileged helper").
+# true: install /usr/local/sbin/fusebox-priv + /etc/fusebox/priv.json and grant
+# only `fusebox-priv *` for the variable-argument operations; the agent runs in
+# helper mode. false: the previous wildcard sudo grants and the agent's
+# direct-sudo fallback (FUSEBOX_PRIV_HELPER=off) — one release only.
+fusebox_priv_helper_enabled: true
+fusebox_priv_data_root: "/var/lib/firecracker"
+fusebox_priv_scratch_roots: ["/tmp"]
+fusebox_priv_firecracker_bin: "/usr/local/bin/firecracker"
+# ZFS datasets the helper may create/clone/snapshot/destroy beneath. Empty =
+# the dataset mounted at fusebox_priv_data_root (detected), if any. Add the
+# search-index dataset parent on hosts that replicate it.
+fusebox_priv_zfs_prefixes: []
+fusebox_priv_zfs_extra_prefixes: []
+# Refuse VM starts whose VMM would run as root (set once VMs run non-root).
+fusebox_priv_vm_require_nonroot: false
+
+# Host outbound-connection check (host agent docs/security.md). 'log' first;
+# build the allowlist from what it reports, then switch to 'alert'.
+fusebox_outbound_check: "log"
+fusebox_outbound_allowlist: []
+# Internal ranges skipped by the check (mesh + guest bridges). Empty = agent
+# default (guest bridge /16 only).
+fusebox_outbound_internal_cidrs: []

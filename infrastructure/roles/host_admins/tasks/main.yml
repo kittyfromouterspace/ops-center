@@ -1,0 +1,193 @@
+---
+# B-2831 (H9-P1): named host-admin accounts, the ops-agent service account,
+# and the fleet SSH USER CA — see defaults/main.yml for the model.
+
+# The roster is fetched ONCE per play (run_once on the first core host) into a
+# controller fact; every host renders accounts from the same snapshot so a
+# mid-play membership change cannot produce half-provisioned state.
+- name: Fetch the host-admin roster from ops_center
+  ansible.builtin.set_fact:
+    host_admins_roster: >-
+      {{ lookup('ansible.builtin.url',
+                host_admins_api_url,
+                headers={'Authorization': 'Bearer ' ~ vault_internal_api_token})
+         | from_json }}
+  # run_once WITHOUT delegate_facts: the fact lands on every host in the play,
+  # so all hosts render accounts from one consistent roster snapshot (and the
+  # HTTP fetch happens exactly once, from the controller).
+  run_once: true
+  delegate_to: localhost
+
+- name: Assert the roster is well-formed (fetch succeeded)
+  ansible.builtin.assert:
+    that:
+      - host_admins_roster is defined
+      - host_admins_roster.admins is defined
+    fail_msg: >-
+      /api/internal/host-admins did not return a parseable roster — the fetch
+      itself failed. Refusing to touch accounts on a blind read.
+
+# An EMPTY roster is legitimate in P1: nobody has flagged themselves yet. The
+# ops-agent service account and the fleet CA still deploy (they do not depend
+# on the roster); the per-human accounts appear once admins set the flag in
+# the ops_center UI. A fetch failure above fails the play loudly instead —
+# "checked nothing" must never read as "converged".
+- name: Warn when the roster is empty (no admins flagged yet)
+  ansible.builtin.debug:
+    msg: >-
+      The host-admin roster is EMPTY — no ops_center admin has set
+      ssh_host_admin + github_username yet. ops-agent + TrustedUserCAKeys will
+      provision; per-human accounts will appear once admins are flagged and
+      the play is re-run.
+  when: host_admins_roster.admins | length == 0
+
+- name: Collect the roster admin names
+  ansible.builtin.set_fact:
+    host_admins_names: "{{ host_admins_roster.admins | map(attribute='github_username') | list }}"
+
+# ── per-human accounts ──────────────────────────────────────────────────────
+- name: Create host admin accounts
+  ansible.builtin.user:
+    name: "{{ item }}"
+    group: "{{ host_admins_group }}"
+    groups: "{{ host_admins_group }}"
+    append: true
+    shell: "{{ host_admins_shell }}"
+    password_lock: true
+    create_home: true
+  loop: "{{ host_admins_names }}"
+  # github.com/<user>.keys fetched on the controller — core hosts can reach
+  # GitHub, but fetching once per admin on the controller keeps the rule the
+  # same as the vm2 pattern (and works for any host that cannot).
+  loop_control:
+    label: "{{ item }}"
+
+- name: Install each admin's GitHub public keys
+  ansible.posix.authorized_key:
+    user: "{{ item }}"
+    # split_lines+wantlist (the github_ssh_keys pattern, B-240): the raw body
+    # stringifies a LIST — the comma-joined line is invalid authorized_keys.
+    key: "{{ lookup('ansible.builtin.url', 'https://github.com/' ~ item ~ '.keys', split_lines=True, wantlist=True) | join('\n') }}"
+    manage_dir: true
+    # B-2828 follow-up: the file IS the GitHub key set — exclusive removes
+    # stale/unparseable lines (the comma-joined garbage survived one re-run).
+    exclusive: true
+  loop: "{{ host_admins_names }}"
+  loop_control:
+    label: "{{ item }}"
+
+# ── off-boarding: roster members govern the group ───────────────────────────
+- name: List current ops-admin members
+  ansible.builtin.shell: "getent group {{ host_admins_group }} | cut -d: -f4"
+  register: host_admins_current_members
+  changed_when: false
+
+- name: Lock and strip keys from admins that dropped off the roster
+  ansible.builtin.user:
+    name: "{{ item }}"
+    password_lock: true
+    groups: []
+    append: false
+  # reject(''): on a first run the group does not exist yet, getent yields an
+  # empty string, and useradd '' would fail the play.
+  loop: "{{ host_admins_current_members.stdout.split(',') | difference(host_admins_names) | reject('equalto', '') | list }}"
+  loop_control:
+    label: "{{ item }} (off-boarded)"
+
+- name: Remove authorized_keys of off-boarded admins
+  ansible.builtin.file:
+    path: "/home/{{ item }}/.ssh/authorized_keys"
+    state: absent
+  loop: "{{ host_admins_current_members.stdout.split(',') | difference(host_admins_names) | reject('equalto', '') | list }}"
+  loop_control:
+    label: "{{ item }}"
+
+# ── sudo ────────────────────────────────────────────────────────────────────
+- name: Install the NOPASSWD sudoers drop-in (visudo-validated)
+  ansible.builtin.copy:
+    dest: "{{ host_admins_sudoers_file }}"
+    content: |
+      # Managed by Ansible — roles/host_admins (B-2831, H9-P1).
+      # Host admins + the ops-agent service account. Root login is being
+      # retired (H9-P4); these are the sanctioned paths. Accounts are
+      # password-locked, key-only.
+      %{{ host_admins_group }} ALL=(ALL) NOPASSWD:ALL
+      {{ host_admins_agent_user }} ALL=(ALL) NOPASSWD:ALL
+    mode: "0440"
+    validate: /usr/sbin/visudo -cf %s
+
+# ── the ops-agent service account (P2/P3 wire its cert channel) ─────────────
+# The ops-admin group is created explicitly: with an EMPTY roster no human
+# account exists yet to implicitly create it, and ops-agent carries it.
+- name: Create the ops-admin group
+  ansible.builtin.group:
+    name: "{{ host_admins_group }}"
+    system: true
+
+- name: Create the ops-agent group
+  ansible.builtin.group:
+    name: "{{ host_admins_agent_user }}"
+    system: true
+
+- name: Create the ops-agent service account
+  ansible.builtin.user:
+    name: "{{ host_admins_agent_user }}"
+    group: "{{ host_admins_agent_user }}"
+    groups: "{{ host_admins_group }}"
+    append: true
+    shell: "{{ host_admins_shell }}"
+    password_lock: true
+    create_home: true
+    comment: "ops_center agent + coder sessions (short-lived certs, B-2721/H9)"
+
+# NOTE: ops-agent holds NO authorized_keys — its only path in is the
+# short-lived certificate P2 signs (TrustedUserCAKeys below). A key added here
+# by hand defeats the whole channel; the guard for that is review, not nft.
+
+# ── the fleet SSH USER CA ───────────────────────────────────────────────────
+- name: Install the fleet SSH user CA public key
+  ansible.builtin.copy:
+    dest: "{{ host_admins_user_ca_file }}"
+    content: "{{ host_admins_user_ca_public_keys | join('\n') }}\n"
+    owner: root
+    group: root
+    mode: "0644"
+
+# Drop-in (sorts BEFORE 99-hardening.conf; sshd keeps the first obtained value
+# for single-value directives, and no other file declares these).
+- name: Point sshd at the fleet user CA
+  ansible.builtin.copy:
+    dest: /etc/ssh/sshd_config.d/50-user-ca.conf
+    content: |
+      # Managed by Ansible — roles/host_admins (B-2831, H9-P1).
+      # Certs signed by the fleet user CA authenticate as their principal
+      # (principal == account name: ops-agent, or a host admin).
+      TrustedUserCAKeys {{ host_admins_user_ca_file }}
+    owner: root
+    group: root
+    mode: "0644"
+  register: user_ca_dropin
+
+# Task-level validate+reload rather than a handler: the reload must follow a
+# changed drop-in within the same run, and sshd -t failing here must fail the
+# play LOUDLY (with the in-flight SSH session intact — key-only posture is
+# unchanged by this drop-in, so the reload cannot lock anyone out).
+- name: Validate and reload sshd (only when the CA drop-in changed)
+  when: user_ca_dropin is changed
+  block:
+    - name: Syntax-check the sshd configuration
+      ansible.builtin.command: sshd -t
+      changed_when: false
+
+    - name: Reload sshd
+      ansible.builtin.systemd:
+        name: ssh.service
+        state: reloaded
+
+  rescue:
+    - name: Refuse to leave a broken sshd config in place
+      ansible.builtin.fail:
+        msg: >-
+          sshd config invalid after the host_admins drop-in — remove
+          /etc/ssh/sshd_config.d/50-user-ca.conf on the host and investigate.
+          The in-flight SSH session is still alive; do NOT close it.

@@ -1,0 +1,17 @@
+# Quality allowlist
+#
+# Format: <category><TAB><path>
+#
+# Ratcheted debt by file (B-4733 best-gate adoption). New violating files
+# fail the gate; shrinking this file is always welcome, growing it needs
+# a reason in the comment above the entry.
+
+# Operator CLI surface invoked via `bin/ops_center rpc/eval` — IO.puts IS
+# the interface there (release/upgrade token setup flows).
+no_debug_output	lib/ops_center/release.ex
+# Remediation hint text mentions IO.inspect inside an rpc command string.
+no_debug_output	lib/ops_center/monitoring/rules/app_probe_stale.ex
+# Node names come from already-connected BEAM node state (bounded set).
+no_unsafe_atoms	lib/ops_center/cluster_status.ex
+# Cookie string from trusted install config (env/secret), node-local.
+no_unsafe_atoms	lib/ops_center/infrastructure/firecracker_manager.ex

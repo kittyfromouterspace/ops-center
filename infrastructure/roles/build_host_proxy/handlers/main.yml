@@ -1,0 +1,31 @@
+---
+# B-969: prefer RELOAD for a config change. HAProxy's seamless reload starts new
+# workers (picking up new binds, e.g. the Meili :7700 frontend) and lets the old
+# ones drain, so the build VMs' in-flight Postgres sessions through this proxy
+# survive. Playbook N8 names restart-instead-of-reload as the forbidden move on
+# the serving edge; the same reasoning holds here, where `timeout server 1h`
+# means a restart can kill a long-running parse/index query mid-flight.
+#
+# `Restart build-host haproxy` is retained for the cases that genuinely need a
+# fresh process (a systemd unit/drop-in change, not a config-file change). It is
+# still notified by the B-593 :6432→:6543 rebind ordering, which must actually
+# release the socket — a reload would not.
+- name: Reload build-host haproxy
+  ansible.builtin.systemd:
+    name: haproxy
+    state: reloaded
+
+- name: Restart build-host haproxy
+  ansible.builtin.systemd:
+    name: haproxy
+    state: restarted
+
+# B-593
+- name: Reload systemd (build-host)
+  ansible.builtin.systemd:
+    daemon_reload: yes
+
+- name: Restart build-host pgbouncer
+  ansible.builtin.systemd:
+    name: pgbouncer
+    state: restarted

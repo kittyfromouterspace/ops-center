@@ -1,0 +1,26 @@
+# {{ ansible_managed }}
+# B-698: a transient start failure must never become PERMANENT death.
+#
+# Debian ships haproxy.service with Restart=always but RestartSec=100ms and
+# StartLimitBurst=5 over a 10s window, so five fast failures burn the whole
+# budget in ~half a second, systemd trips the start limit, and the unit stays
+# dead until a human runs `systemctl reset-failed`.
+#
+# On a BUILD host that is especially costly and especially quiet: this proxy is
+# the only path from the host's VMs to the control plane (the `ops_center_tls`
+# frontend on {{ fc_bridge_ip | default('the fc-bridge IP') }}:443, reached via
+# an /etc/hosts pin inside each VM). server6's haproxy exited 226/NAMESPACE on
+# 2026-07-16 and stayed dead for a WEEK; every VM on the host lost secrets
+# bootstrap (OpsCenter.Runtime.Secrets.bootstrap! -> :econnrefused -> heart
+# crash-loop) while nothing alerted, because a build host serves no public
+# domain and so no HAProxyDown probe covers it.
+#
+# The compute `haproxy` role carries the identical override; keep the two in
+# step.
+[Unit]
+StartLimitIntervalSec=0
+
+[Service]
+# Slow the retry from Debian's 100ms so a genuinely broken config backs off
+# instead of spinning the CPU.
+RestartSec=5s

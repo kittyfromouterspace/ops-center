@@ -1,0 +1,6 @@
+---
+# Apply only this role's file, not `sysctl --system` — re-applying every drop-in
+# is host-network-params' handler's job and would widen this role's blast radius.
+- name: apply hardening sysctls
+  ansible.builtin.command: sysctl -p /etc/sysctl.d/60-ops-center-hardening.conf
+  changed_when: true

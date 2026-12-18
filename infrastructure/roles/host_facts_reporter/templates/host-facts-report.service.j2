@@ -1,0 +1,8 @@
+# B-822: push host facts from a non-fusebox host. Managed by Ansible.
+[Unit]
+Description=Report host facts to ops_center (B-822)
+After=network-online.target
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/bin/host-facts-report

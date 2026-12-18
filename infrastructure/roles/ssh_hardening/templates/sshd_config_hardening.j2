@@ -1,0 +1,22 @@
+{# Deduplicated: ssh_port and ssh_transition_port are often equal mid-migration,
+   and on the service topology (Debian) a second bind of one port fails. #}
+{% set ports = [ssh_port | default(22) | int] %}
+{# Service topology only: keep the port Ansible is connected on. On the socket
+   topology ssh_socket_override.j2 already lists it, and that file is the one
+   source of listen ports there (B-119); this file stays as it was. #}
+{% if not (ssh_hardening_socket_activation | bool) and ansible_port is defined and (ansible_port | int) not in ports %}{{ ports.append(ansible_port | int) or "" }}{% endif %}
+{% if ssh_transition_port is defined and (ssh_transition_port | int) not in ports %}{{ ports.append(ssh_transition_port | int) or "" }}{% endif %}
+{% for p in ports %}
+Port {{ p }}
+{% endfor %}
+{% for key, value in ssh_hardening_settings.items() %}
+{{ key }} {{ value }}
+{% endfor %}
+{% if ssh_root_policy_match | default(false) | bool %}
+# B-2830 (H9-P4): root is closed on the WAN — the ONLY root key still accepted
+# is the meili ZFS replication forced-command key, from WireGuard addresses
+# only. The Match block must be the LAST section of this file: everything
+# after it is conditionally scoped until the next Match/All.
+Match Address 10.80.0.0/16
+    PermitRootLogin forced-commands-only
+{% endif %}

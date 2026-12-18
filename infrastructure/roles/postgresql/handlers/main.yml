@@ -1,0 +1,7 @@
+---
+- name: Restart systemd-logind
+  # Safe: user sessions are cgroup-tracked and survive a logind restart
+  # (SSH sessions are not dropped).
+  ansible.builtin.systemd:
+    name: systemd-logind
+    state: restarted

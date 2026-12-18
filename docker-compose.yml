@@ -1,0 +1,81 @@
+services:
+  ops-center:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    image: ops-center:latest
+    container_name: ops-center
+    restart: unless-stopped
+    ports:
+      - "4050:4050"
+    environment:
+      - PHX_SERVER=true
+      - PHX_HOST=${PHX_HOST:-localhost}
+      - SECRET_KEY_BASE=${SECRET_KEY_BASE:?SECRET_KEY_BASE is required}
+      - DATABASE_URL=${DATABASE_URL:?DATABASE_URL is required}
+      - TOKEN_SIGNING_SECRET=${TOKEN_SIGNING_SECRET:?TOKEN_SIGNING_SECRET is required}
+      - CLOAK_KEY=${CLOAK_KEY:?CLOAK_KEY is required}
+      - INFRASTRUCTURE_PATH=/app/infrastructure
+      - ANSIBLE_HOST_KEY_CHECKING=${ANSIBLE_HOST_KEY_CHECKING:-false}
+      - BACKUP_DATABASES=${BACKUP_DATABASES:-ops_center}
+      - PG_HOST=postgres
+      - PG_USER=${POSTGRES_USER:-ops}
+      - PG_PASSWORD=${POSTGRES_PASSWORD}
+    volumes:
+      - ./infrastructure:/app/infrastructure:ro
+      - ops_ssh_keys:/home/ops/.ssh:rw
+      - ops_ansible_cache:/home/ops/.ansible:rw
+      - tarsnap_cache:/tmp/tarsnap-cache:rw
+      - backup_tmp:/tmp/backups:rw
+    secrets:
+      - ssh_private_key
+      - known_hosts
+      - tarsnap_key
+    networks:
+      - ops_network
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:4050/health"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 40s
+    depends_on:
+      postgres:
+        condition: service_healthy
+
+  postgres:
+    image: postgres:16-alpine
+    container_name: ops-postgres
+    restart: unless-stopped
+    environment:
+      - POSTGRES_USER=${POSTGRES_USER:-ops}
+      - POSTGRES_PASSWORD=${POSTGRES_PASSWORD:?POSTGRES_PASSWORD is required}
+      - POSTGRES_DB=${POSTGRES_DB:-ops_center}
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+    networks:
+      - ops_network
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-ops} -d ${POSTGRES_DB:-ops_center}"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+networks:
+  ops_network:
+    driver: bridge
+
+volumes:
+  postgres_data:
+  ops_ssh_keys:
+  ops_ansible_cache:
+  tarsnap_cache:
+  backup_tmp:
+
+secrets:
+  ssh_private_key:
+    file: ${SSH_KEY_PATH:-~/.ssh/id_rsa}
+  known_hosts:
+    file: ${KNOWN_HOSTS_PATH:-~/.ssh/known_hosts}
+  tarsnap_key:
+    file: ${TARSNAP_KEY_PATH:-./secrets/tarsnap.key}

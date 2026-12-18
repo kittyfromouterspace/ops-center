@@ -1,0 +1,12 @@
+# B-1740: bounded, persistent host journal. Managed by Ansible (victorialogs role).
+# VictoriaLogs is the fleet's log store; the local journal is the on-host
+# fallback, so keep it bounded rather than letting it grow to many GB.
+[Journal]
+# auto, NOT persistent: `persistent` makes journald CREATE /var/log/journal at
+# early boot — on the root fs, under the not-yet-mounted rpool/var/log — which
+# is exactly the hidden-journal bug fix-journal-underlay removes. With `auto`
+# it boots volatile into /run and is flushed after var-log.mount.
+Storage=auto
+ForwardToSyslog=yes
+SystemMaxUse={{ journald_system_max_use | default('2G') }}
+MaxRetentionSec={{ journald_max_retention | default('30day') }}

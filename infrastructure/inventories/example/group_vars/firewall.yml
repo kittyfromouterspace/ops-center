@@ -1,0 +1,45 @@
+---
+# EXAMPLE group_vars (firewall). Copy into your private mgmt fork and adapt.
+
+nftables_public_web_tcp_ports: "80, 443"
+nftables_wan_tcp_ports: "{{ ssh_port | default(22) }}, {{ nftables_public_web_tcp_ports }}"
+nftables_wan_udp_ports: "{{ wireguard_port | default(51820) }}"
+
+nftables_guest_service_tcp_ports: "4000"
+
+nftables_guest_hairpin_tcp_ports: "{{ nftables_public_web_tcp_ports }}"
+
+nftables_guest_dns_port: 53
+nftables_guest_syslog_udp_port: 514
+
+nftables_host_daemon_port: 9090
+nftables_victorialogs_http_port: 9428
+nftables_victorialogs_store_port: 9429
+nftables_victorialogs_syslog_tcp_port: 5140
+nftables_pgbouncer_port: 6432
+nftables_pg_replica_proxy_port: 6433
+nftables_patroni_raft_port: "{{ patroni_raft_port | default(5010) }}"
+nftables_patroni_restapi_port: 8008
+nftables_postgres_port: 5432
+nftables_meili_proxy_port: 7700
+nftables_meili_direct_port: 7701
+nftables_mariadb_proxy_port: 3306       # MariaDB proxy frontend (guest access)
+nftables_mariadb_direct_port: 3307      # MariaDB container direct (peer health)
+nftables_redis_proxy_port: 6379         # Redis proxy frontend (guest access)
+nftables_redis_direct_port: 6380        # Redis container direct (peer health)
+
+# The WireGuard mesh range (every host's mesh address lies in it).
+nftables_mesh_cidr: "10.80.0.0/16"
+
+nftables_host_dist_ports: "4369, 9200-9210"
+
+nftables_guest_egress:
+  # Per-tap-prefix egress policy for guest VMs: `open` = unrestricted;
+  # `allowlist` + enforce: true = only the listed destinations.
+  - tap_prefix: "t-buil-"
+    mode: "open"
+    reason: "build VMs download toolchains and dependencies"
+  - tap_prefix: "t-exam-"
+    mode: "allowlist"
+    enforce: false
+    allowed: []

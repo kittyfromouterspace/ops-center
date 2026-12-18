@@ -1,0 +1,36 @@
+---
+# Offline render of the nftables ruleset for the firewall invariant checker
+# (`mix opscenter.firewall_check --render`). Runs on the local machine against
+# the EXAMPLE inventory: no fleet host is contacted and nothing is applied.
+# Facts come from the local machine; the checker maps its default-route
+# interface to the WAN zone.
+#
+# Usage:
+#   ansible-playbook -i inventories/example/hosts.yml \
+#     playbooks/render-nftables-offline.yml \
+#     -e nft_render_host=server1 -e nft_render_dest=/tmp/out.conf
+
+- name: Render the nftables ruleset offline for the invariant checker
+  hosts: "{{ nft_render_host | default('none') }}"
+  connection: local
+  become: false
+  gather_facts: true
+  gather_subset: [network]
+  tasks:
+    - name: Load the nftables role defaults
+      ansible.builtin.include_vars:
+        file: "{{ playbook_dir }}/../roles/nftables/defaults/main.yml"
+
+    - name: Render the ruleset template
+      ansible.builtin.template:
+        src: "{{ playbook_dir }}/../roles/nftables/templates/nftables.conf.j2"
+        dest: "{{ nft_render_dest }}"
+        mode: "0644"
+      delegate_to: localhost
+
+    - name: Record the WAN interface the render used
+      ansible.builtin.copy:
+        content: "{{ ansible_facts.default_ipv4.interface }}\n"
+        dest: "{{ nft_render_dest }}.wan"
+        mode: "0644"
+      delegate_to: localhost

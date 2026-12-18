@@ -1,0 +1,274 @@
+---
+- name: Install Tarsnap build dependencies
+  ansible.builtin.apt:
+    name:
+      - gcc
+      - make
+      - libssl-dev
+      - zlib1g-dev
+      - libext2fs-dev
+    state: present
+  when: db_backup_tarsnap_enabled | bool
+
+- name: Check if Tarsnap is already installed
+  ansible.builtin.command: tarsnap --version
+  register: tarsnap_check
+  changed_when: false
+  failed_when: false
+  when: db_backup_tarsnap_enabled | bool
+
+- name: Download Tarsnap source
+  ansible.builtin.get_url:
+    url: "https://www.tarsnap.com/download/tarsnap-autoconf-{{ db_backup_tarsnap_version }}.tgz"
+    dest: "/tmp/tarsnap-autoconf-{{ db_backup_tarsnap_version }}.tgz"
+    mode: "0644"
+  when:
+    - db_backup_tarsnap_enabled | bool
+    - tarsnap_check.rc != 0 or db_backup_tarsnap_version not in (tarsnap_check.stdout | default(''))
+
+- name: Extract Tarsnap source
+  ansible.builtin.unarchive:
+    src: "/tmp/tarsnap-autoconf-{{ db_backup_tarsnap_version }}.tgz"
+    dest: /tmp
+    remote_src: true
+  when:
+    - db_backup_tarsnap_enabled | bool
+    - tarsnap_check.rc != 0 or db_backup_tarsnap_version not in (tarsnap_check.stdout | default(''))
+
+- name: Compile and install Tarsnap
+  ansible.builtin.shell: |
+    cd /tmp/tarsnap-autoconf-{{ db_backup_tarsnap_version }}
+    ./configure --quiet
+    make -j$(nproc) --quiet
+    make install --quiet
+  args:
+    creates: /usr/local/bin/tarsnap
+  when:
+    - db_backup_tarsnap_enabled | bool
+    - tarsnap_check.rc != 0 or db_backup_tarsnap_version not in (tarsnap_check.stdout | default(''))
+
+- name: Clean up Tarsnap build artifacts
+  ansible.builtin.file:
+    path: "{{ item }}"
+    state: absent
+  loop:
+    - "/tmp/tarsnap-autoconf-{{ db_backup_tarsnap_version }}.tgz"
+    - "/tmp/tarsnap-autoconf-{{ db_backup_tarsnap_version }}"
+  when: db_backup_tarsnap_enabled | bool
+
+# Dedicated staging volume (see defaults: db_backup_volume_device). Format
+# runs ONLY when the device carries no filesystem — community.general.filesystem
+# is idempotent and `force` must never be set to true here (it would reformat
+# the live staging volume).
+- name: Format the backup volume if unformatted
+  community.general.filesystem:
+    fstype: "{{ db_backup_volume_fstype }}"
+    dev: "{{ db_backup_volume_device }}"
+  when: db_backup_volume_device | length > 0
+
+- name: Remove the hosting provider's automount entry for the backup volume
+  ansible.builtin.mount:
+    path: "{{ db_backup_volume_provider_mount }}"
+    state: absent
+  when:
+    - db_backup_volume_device | length > 0
+    - db_backup_volume_provider_mount | length > 0
+
+# nofail: a detached/missing volume must not block boot — the host still takes
+# backups to the root fs in that case, and host_storage_pressure will say why.
+- name: Mount the backup volume at the staging dir
+  ansible.builtin.mount:
+    path: "{{ db_backup_dir }}"
+    src: "{{ db_backup_volume_device }}"
+    fstype: "{{ db_backup_volume_fstype }}"
+    opts: nofail,discard,noatime
+    state: mounted
+  when: db_backup_volume_device | length > 0
+
+- name: Create backup directories
+  ansible.builtin.file:
+    path: "{{ item }}"
+    state: directory
+    owner: root
+    group: root
+    mode: "0700"
+  loop:
+    - "{{ db_backup_dir }}"
+    - "{{ db_backup_log_dir }}"
+    - /etc/db-backup
+
+- name: Create Tarsnap cache directory
+  ansible.builtin.file:
+    path: "{{ db_backup_tarsnap_cachedir }}"
+    state: directory
+    owner: root
+    group: root
+    mode: "0700"
+  when: db_backup_tarsnap_enabled | bool
+
+# Parent of {{ db_backup_tarsnap_keyfile }}. ansible.builtin.copy does
+# NOT auto-create parents, and the role had silently relied on
+# /etc/tarsnap existing from somewhere else (it did on server2 but not
+# server1, blocking key deploy on 2026-05-17 first run).
+- name: Create Tarsnap config directory
+  ansible.builtin.file:
+    path: "{{ db_backup_tarsnap_keyfile | dirname }}"
+    state: directory
+    owner: root
+    group: root
+    mode: "0700"
+  when: db_backup_tarsnap_enabled | bool
+
+# Tarsnap is the only offsite copy of our data — silently skipping the
+# key deploy when the vault var is missing is exactly the failure mode
+# that left the fleet without offsite backups from 2026-03-22 (role
+# introduction in c2e218c) through 2026-05-17 unnoticed. Fail loudly
+# here instead so the operator sees the gap on the next role run.
+# If Tarsnap is genuinely not wanted, flip `db_backup_tarsnap_enabled`
+# to false in inventory.
+- name: Assert vault_tarsnap_key is present when Tarsnap is enabled
+  ansible.builtin.assert:
+    that:
+      - vault_tarsnap_key is defined
+      - vault_tarsnap_key | length > 0
+    fail_msg: >
+      Tarsnap is enabled (db_backup_tarsnap_enabled=true) but
+      vault_tarsnap_key is missing from group_vars/vault.yml. Local dumps
+      will still run, but there is no offsite copy — register a Tarsnap
+      account, generate a machine key with `tarsnap-keygen`, store it in
+      the vault under vault_tarsnap_key, and keep an offline copy per the
+      database-backups runbook. Set db_backup_tarsnap_enabled=false in
+      inventory if you intentionally want only local backups.
+  when: db_backup_tarsnap_enabled | bool
+
+- name: Deploy Tarsnap key
+  ansible.builtin.copy:
+    content: "{{ vault_tarsnap_key }}"
+    dest: "{{ db_backup_tarsnap_keyfile }}"
+    owner: root
+    group: root
+    mode: "0600"
+  when: db_backup_tarsnap_enabled | bool
+
+# B-821: an empty token silently disables reporting, which is the same class of
+# quiet failure this whole feature exists to close — the backup would keep
+# running and the control plane would keep believing nothing had happened.
+# Caught for real on 2026-07-30: running this role with `--start-at-task` skips
+# the play's `pre_tasks`, so `Load secrets` never ran, `vault_internal_api_token`
+# was undefined, and `default('')` wrote an empty token without a murmur.
+- name: Assert the internal API token is present when backup reporting is enabled
+  ansible.builtin.assert:
+    that:
+      - db_backup_internal_api_token | length > 0
+    fail_msg: >
+      db_backup_report_url is set but db_backup_internal_api_token is empty, so
+      this host would back up successfully and never tell ops_center — exactly
+      the silent failure B-821 closes. Usually this means group_vars/vault.yml
+      was not loaded: `--start-at-task` and `--tags` both skip the playbook's
+      pre_tasks, where `Load secrets` lives. Re-run the playbook whole, or set
+      db_backup_report_url="" to disable reporting deliberately.
+  when: db_backup_report_url | length > 0
+
+- name: Write db-backup env file
+  ansible.builtin.template:
+    src: db-backup.env.j2
+    dest: /etc/db-backup/db-backup.env
+    owner: root
+    group: root
+    mode: "0600"
+
+- name: Install db-backup script
+  ansible.builtin.copy:
+    src: db-backup
+    dest: /usr/local/bin/db-backup
+    owner: root
+    group: root
+    mode: "0755"
+
+- name: Install db-backup systemd service
+  ansible.builtin.copy:
+    src: db-backup.service
+    dest: /etc/systemd/system/db-backup.service
+    owner: root
+    group: root
+    mode: "0644"
+  notify: Reload systemd
+
+- name: Install db-backup systemd timer
+  ansible.builtin.copy:
+    src: db-backup.timer
+    dest: /etc/systemd/system/db-backup.timer
+    owner: root
+    group: root
+    mode: "0644"
+  notify:
+    - Reload systemd
+    - Restart db-backup timer
+
+- name: Enable and start db-backup timer
+  ansible.builtin.systemd:
+    name: db-backup.timer
+    state: started
+    enabled: true
+    daemon_reload: true
+
+# B-840: verify the OFFSITE end. B-821 reports whether each dump succeeded; this
+# reports whether a recent archive actually exists at Tarsnap. A dump that
+# succeeds locally and then fails to upload leaves B-821 green and nothing
+# recoverable offsite.
+- name: Create db-backup state directory (archive scan cache)
+  ansible.builtin.file:
+    path: "{{ db_backup_archive_cache | dirname }}"
+    state: directory
+    owner: root
+    group: root
+    mode: "0700"
+  when: db_backup_tarsnap_enabled | bool
+
+- name: Install tarsnap-archive-scan script
+  ansible.builtin.copy:
+    src: tarsnap-archive-scan
+    dest: /usr/local/bin/tarsnap-archive-scan
+    owner: root
+    group: root
+    mode: "0755"
+  when: db_backup_tarsnap_enabled | bool
+
+- name: Install tarsnap-archive-scan systemd service
+  ansible.builtin.copy:
+    src: tarsnap-archive-scan.service
+    dest: /etc/systemd/system/tarsnap-archive-scan.service
+    owner: root
+    group: root
+    mode: "0644"
+  when: db_backup_tarsnap_enabled | bool
+  notify: Reload systemd
+
+- name: Install tarsnap-archive-scan systemd timer
+  ansible.builtin.copy:
+    src: tarsnap-archive-scan.timer
+    dest: /etc/systemd/system/tarsnap-archive-scan.timer
+    owner: root
+    group: root
+    mode: "0644"
+  when: db_backup_tarsnap_enabled | bool
+  notify:
+    - Reload systemd
+    - Restart tarsnap-archive-scan timer
+
+- name: Enable and start tarsnap-archive-scan timer
+  ansible.builtin.systemd:
+    name: tarsnap-archive-scan.timer
+    state: started
+    enabled: true
+    daemon_reload: true
+  when: db_backup_tarsnap_enabled | bool
+
+# Populate the cache immediately rather than waiting up to an hour for the first
+# timer tick — otherwise the host reports "never scanned" for an hour after every
+# role run, which reads exactly like the failure this is here to detect.
+- name: Prime the archive scan once
+  ansible.builtin.command: /usr/local/bin/tarsnap-archive-scan
+  args:
+    creates: "{{ db_backup_archive_cache }}"
+  when: db_backup_tarsnap_enabled | bool

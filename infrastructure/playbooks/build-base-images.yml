@@ -1,0 +1,115 @@
+---
+# Builds the base images needed for Firecracker VM deployments:
+# - runtime-base: Alpine image for running Elixir releases (no build tools)
+# - build-container: Full build environment with Elixir, Node, Git (built by build_container role)
+#
+# Usage: ansible-playbook playbooks/build-base-images.yml [-e force_rebuild=true]
+#
+# The runtime-base image includes a custom /sbin/init that:
+# - Configures networking (eth0 + optional eth1 cluster interface)
+# - Signals VM readiness via FIFO
+# - Sources /etc/app.env for deploy environment variables
+# - Does NOT auto-start the app (deploy pipeline handles that)
+
+- name: Build Firecracker base images
+  # server4 is the build server (fusebox_role: build_server); server1 was
+  # decommissioned 2026-06-17 (B-168). Base images are built here and then
+  # distributed to every fusebox peer over the cluster channel (task below).
+  hosts: server4
+  become: true
+  pre_tasks:
+    - name: Load infrastructure variables
+      ansible.builtin.include_vars:
+        file: "{{ playbook_dir }}/../group_vars/all.yml"
+  tasks:
+    - name: Build runtime-base image
+      ansible.builtin.include_role:
+        name: firecracker_image
+      vars:
+        firecracker_image_name: runtime-base
+        firecracker_image_output_dir: /var/lib/firecracker/images
+        firecracker_image_size_mb: 512
+        firecracker_image_force_build: "{{ force_rebuild | default(false) }}"
+        firecracker_image_layers:
+          - name: runtime
+            packages:
+              - bash
+              - coreutils
+              - curl
+              - openssl
+              - ca-certificates
+              - ncurses-libs
+              - libstdc++
+              - libgcc
+              - zlib
+              - openssh-server
+              - postgresql-client
+              # B-367: clean setuid+exec helper (gosu-equivalent) so Fusebox can
+              # drop the app from root to a non-root service user at launch. The
+              # vm.ex launch shim prefers su-exec and falls back to busybox `su`
+              # if it's somehow absent, so this bakes in the clean path fleet-wide.
+              - su-exec
+              # Info-ZIP unzip. BusyBox's built-in unzip can't read large ZIP64
+              # archives ("short read"); Info-ZIP handles ZIP64 and EOCD quirks
+              # that also defeat Erlang :zip. The `commands` below guarantee the
+              # real binary wins over BusyBox's /usr/bin/unzip applet symlink.
+              - unzip
+            env:
+              LANG: en_US.UTF-8
+            commands:
+              - "mkdir -p /opt/app/bin /var/log/app /run/sshd"
+              # B-2526: pick up every security fix on the branch, not just the
+              # packages listed above. The `alpine:3.21` tag lags the branch, and
+              # apk add only refreshes what it installs.
+              - "apk upgrade --no-cache"
+              - "ssh-keygen -A"
+              # B-2526: key-only sshd. Alpine's openssh-server is built WITHOUT
+              # PAM, and with PasswordAuthentication on (the OpenSSH default)
+              # the 2026-11-05 musl crypt() bug lets an over-long password match
+              # any `*` account once one other account has a real hash. Nothing
+              # in the fleet logs in to a VM by password: fusebox uses its
+              # exec_key. The 00- prefix wins because sshd keeps the FIRST
+              # value it reads for each keyword.
+              - |
+                mkdir -p /etc/ssh/sshd_config.d
+                cat > /etc/ssh/sshd_config.d/00-key-only.conf <<'EOF'
+                # Managed by build-base-images.yml (B-2526). Key-only SSH.
+                PasswordAuthentication no
+                KbdInteractiveAuthentication no
+                PermitRootLogin prohibit-password
+                EOF
+              # Fail the base build, rather than ship a regression, if the
+              # drop-in is not in effect (e.g. a future sshd_config drops its
+              # Include line) or openssh is older than the fixed package.
+              - |
+                sshd -T | grep -qx 'passwordauthentication no' || { echo 'FATAL: sshd still allows password auth' >&2; sshd -T | grep -iE '^(passwordauthentication|kbdinteractiveauthentication|permitrootlogin) ' >&2; exit 1; }
+                sshd -T | grep -qx 'kbdinteractiveauthentication no' || { echo 'FATAL: sshd still allows keyboard-interactive auth' >&2; exit 1; }
+                ssh_ver=$(apk info -v 2>/dev/null | sed -n 's/^openssh-server-\([0-9].*\)$/\1/p' | head -1)
+                [ -n "$ssh_ver" ] || { echo 'FATAL: openssh-server not installed' >&2; exit 1; }
+                [ "$(apk version -t "$ssh_ver" 9.9_p2-r1)" != '<' ] || { echo "FATAL: openssh-server $ssh_ver predates the 9.9_p2-r1 password-bypass fix" >&2; exit 1; }
+                echo "OK: openssh-server $ssh_ver, key-only"
+              # B-411: force the Info-ZIP binary into /usr/bin/unzip even if a
+              # BusyBox applet symlink shadows it (busybox --install can clobber
+              # the apk-owned file). --force-overwrite makes apk replace the
+              # symlink; then assert it's really Info-ZIP so a regression fails
+              # the base build instead of silently shipping BusyBox unzip.
+              - "apk add --no-cache --force-overwrite unzip"
+              - "unzip -v 2>&1 | grep -qiE 'UnZip [0-9]' || (echo 'FATAL: /usr/bin/unzip is not Info-ZIP' >&2; exit 1)"
+              # B-367: bake the non-root service user (uid/gid 10001) so every
+              # image already carries it. The launch shim creates it on demand
+              # too (idempotent), but baking it here keeps the image declarative
+              # and avoids a first-boot adduser on opted-in projects.
+              - "addgroup -g 10001 app 2>/dev/null || true"
+              - "adduser -D -H -u 10001 -G app -h /home/app -s /bin/sh app 2>/dev/null || true"
+              - "mkdir -p /home/app && chown 10001:10001 /home/app"
+
+    # B-174: distribute over the fusebox cluster channel, not scp — scp broke
+    # on the non-default SSH port + reads sparse images as full (same lesson
+    # as the prebaked-image distribution, B-130). Reaches every connected
+    # peer (server2 + the new boxes), no per-host list to maintain.
+    - name: Distribute runtime-base to all fusebox peers
+      ansible.builtin.command: >-
+        /usr/local/bin/fusebox-ctl distribute-prebaked
+        /var/lib/firecracker/images/runtime-base.ext4
+      when: groups['compute'] | length > 1
+      changed_when: true

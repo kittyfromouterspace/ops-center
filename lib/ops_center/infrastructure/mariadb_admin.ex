@@ -1,0 +1,517 @@
+defmodule OpsCenter.Infrastructure.MariaDBAdmin do
+  @moduledoc """
+  MariaDB admin client for the host-managed MariaDB service (B-4732).
+
+  Hosts and credentials come from `config :ops_center, :mariadb_hosts`
+  (env `MARIADB_HOSTS_JSON` in runtime.exs):
+
+      %{"compute1" => %{"host" => "172.20.1.1", "port" => 3306,
+                        "user" => "root", "password" => "…"}}
+  """
+
+  @identifier_regex ~r/^[A-Za-z0-9_]+$/
+  @password_regex ~r/^[A-Za-z0-9_\-\+\/=]+$/
+
+  @doc "Configured MariaDB hosts: `%{server_name => conn_config}`."
+  @spec hosts() :: map()
+  def hosts, do: Application.get_env(:ops_center, :mariadb_hosts, %{})
+
+  @doc "Connection config for one server, or an error when unconfigured."
+  @spec host_config(String.t()) :: {:ok, map()} | {:error, :no_mariadb_host}
+  def host_config(server) do
+    case Map.fetch(hosts(), server) do
+      {:ok, cfg} -> {:ok, cfg}
+      :error -> {:error, :no_mariadb_host}
+    end
+  end
+
+  @doc "Configured server names (sorted, deterministic)."
+  @spec host_names() :: [String.t()]
+  def host_names, do: hosts() |> Map.keys() |> Enum.sort()
+
+  @spec ping(String.t()) :: :ok | {:error, term()}
+  def ping(server) do
+    with {:ok, cfg} <- host_config(server),
+         {:ok, _} <- query(cfg, "SELECT 1") do
+      :ok
+    end
+  end
+
+  @doc """
+  Non-system databases with sizes + connection counts, as
+  `[%{"name" => _, "size_mb" => _, "connection_count" => _}]`
+  (the shape DatabaseMonitor's MariaDB sweep upserts).
+  """
+  @spec list_databases(String.t()) ::
+          {:ok, [map()]} | {:error, term()}
+  def list_databases(server) do
+    with {:ok, cfg} <- host_config(server),
+         {:ok, rows} <-
+           query(
+             cfg,
+             """
+             SELECT s.SCHEMA_NAME AS name,
+                    COALESCE(SUM(t.DATA_LENGTH + t.INDEX_LENGTH), 0) / 1024 / 1024 AS size_mb
+             FROM information_schema.SCHEMATA s
+             LEFT JOIN information_schema.TABLES t ON t.TABLE_SCHEMA = s.SCHEMA_NAME
+             WHERE s.SCHEMA_NAME NOT IN ('mysql', 'sys', 'information_schema', 'performance_schema')
+             GROUP BY s.SCHEMA_NAME
+             ORDER BY s.SCHEMA_NAME
+             """
+           ) do
+      Enum.reduce(rows, {:ok, []}, fn row, {:ok, acc} ->
+        case connection_count(cfg, row["name"]) do
+          {:ok, count} ->
+            {:ok,
+             acc ++
+               [
+                 %{
+                   "name" => row["name"],
+                   "size_mb" => row["size_mb"],
+                   "connection_count" => count
+                 }
+               ]}
+
+          {:error, _} = error ->
+            error
+        end
+      end)
+    end
+  end
+
+  defp connection_count(cfg, db) do
+    case query(cfg, "SELECT COUNT(*) AS c FROM information_schema.PROCESSLIST WHERE DB = ?", [db]) do
+      {:ok, [%{"c" => count} | _]} -> {:ok, count}
+      {:ok, []} -> {:ok, 0}
+      {:error, _} = error -> error
+    end
+  end
+
+  @doc """
+  Idempotently create a database + app user (+ optional read-only user).
+  Identifiers are validated, passwords must be in the safe generated
+  alphabet (they are interpolated as literals — parameterised DDL is
+  not portable across MariaDB versions for CREATE USER … IDENTIFIED BY).
+  """
+  @spec create_database(String.t(), String.t(), String.t(), String.t(), String.t() | nil) ::
+          :ok | {:error, term()}
+  def create_database(server, database, user, password, ro_password \\ nil) do
+    with {:ok, cfg} <- host_config(server),
+         :ok <- validate_identifier(database),
+         :ok <- validate_identifier(user),
+         :ok <- validate_password(password),
+         :ok <-
+           run(
+             cfg,
+             "CREATE DATABASE IF NOT EXISTS `#{database}` CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci"
+           ),
+         :ok <- run(cfg, "CREATE USER IF NOT EXISTS '#{user}'@'%' IDENTIFIED BY '#{password}'"),
+         :ok <- run(cfg, "GRANT ALL PRIVILEGES ON `#{database}`.* TO '#{user}'@'%'") do
+      create_ro_user(cfg, database, user, ro_password)
+    end
+  end
+
+  defp create_ro_user(_cfg, _db, _user, nil), do: :ok
+
+  defp create_ro_user(cfg, database, user, ro_password) do
+    ro_user = user <> "_ro"
+
+    with :ok <- validate_identifier(ro_user),
+         :ok <- validate_password(ro_password),
+         :ok <-
+           run(cfg, "CREATE USER IF NOT EXISTS '#{ro_user}'@'%' IDENTIFIED BY '#{ro_password}'") do
+      run(cfg, "GRANT SELECT ON `#{database}`.* TO '#{ro_user}'@'%'")
+    end
+  end
+
+  @doc "Drop a database and its app + ro users (idempotent)."
+  @spec drop_database(String.t(), String.t(), String.t()) :: :ok | {:error, term()}
+  def drop_database(server, database, user) do
+    with {:ok, cfg} <- host_config(server),
+         :ok <- validate_identifier(database),
+         :ok <- validate_identifier(user),
+         :ok <- run(cfg, "DROP DATABASE IF EXISTS `#{database}`"),
+         :ok <- run(cfg, "DROP USER IF EXISTS '#{user}'@'%'") do
+      run(cfg, "DROP USER IF EXISTS '#{user}_ro'@'%'")
+    end
+  end
+
+  @doc "Rotate a user's password (ALTER USER … IDENTIFIED BY)."
+  @spec rotate_password(String.t(), String.t(), String.t()) :: :ok | {:error, term()}
+  def rotate_password(server, user, password) do
+    with {:ok, cfg} <- host_config(server),
+         :ok <- validate_identifier(user),
+         :ok <- validate_password(password) do
+      run(cfg, "ALTER USER '#{user}'@'%' IDENTIFIED BY '#{password}'")
+    end
+  end
+
+  # --- replication (B-4732 follow-up) ----------------------------------------
+  #
+  # Bootstrap/promotion procedure proven live against podman MariaDB 11.8
+  # (see docs/profiles.md "Dataplane replication + failover proofs"): seed
+  # the replica from a dump taken under FLUSH TABLES WITH READ LOCK,
+  # load it with sql_log_bin=0 after RESET MASTER (else ERROR 1947 GTID
+  # conflict), set gtid_slave_pos to the captured @@gtid_current_pos, then
+  # CHANGE MASTER … MASTER_USE_GTID=slave_pos. Promotion is STOP SLAVE +
+  # RESET SLAVE ALL after fencing the old primary; rejoining the old
+  # primary needs errant-GTID reconciliation (operator runbook step).
+
+  @gtid_pos_regex ~r/^\d+-\d+-\d+$/
+  @repl_host_regex ~r/^[A-Za-z0-9.\-]+$/
+
+  @doc "Idempotently ensure the replication user exists on a primary."
+  @spec ensure_replication_user(String.t(), String.t(), String.t()) ::
+          :ok | {:error, term()}
+  def ensure_replication_user(server, user, password) do
+    with {:ok, cfg} <- host_config(server),
+         :ok <- validate_identifier(user),
+         :ok <- validate_password(password),
+         :ok <- run(cfg, "CREATE USER IF NOT EXISTS '#{user}'@'%' IDENTIFIED BY '#{password}'") do
+      run(cfg, "GRANT REPLICATION SLAVE ON *.* TO '#{user}'@'%'")
+    end
+  end
+
+  @doc "Current GTID position (`nil` before the first GTID transaction)."
+  @spec current_gtid_pos(String.t()) :: {:ok, String.t() | nil} | {:error, term()}
+  def current_gtid_pos(server) do
+    with {:ok, cfg} <- host_config(server),
+         {:ok, rows} <- query(cfg, "SELECT @@gtid_current_pos AS pos") do
+      {:ok, rows |> List.first() |> get_pos("pos")}
+    end
+  end
+
+  @doc """
+  Replication status of a replica: `{:ok, nil}` when no replication is
+  configured, else IO/SQL thread state + GTID/error detail.
+  """
+  @spec replication_status(String.t()) :: {:ok, map() | nil} | {:error, term()}
+  def replication_status(server) do
+    with {:ok, cfg} <- host_config(server),
+         {:ok, rows} <- query(cfg, "SHOW SLAVE STATUS") do
+      case rows do
+        [] ->
+          {:ok, nil}
+
+        [row | _] ->
+          {:ok,
+           %{
+             io_running: row["Slave_IO_Running"],
+             sql_running: row["Slave_SQL_Running"],
+             using_gtid: row["Using_Gtid"],
+             gtid_io_pos: row["Gtid_IO_Pos"],
+             last_io_error: row["Last_IO_Error"],
+             last_sql_error: row["Last_SQL_Error"]
+           }}
+      end
+    end
+  end
+
+  @doc """
+  Point a seeded replica at the primary and start streaming.
+
+  Sets `gtid_slave_pos` to `gtid_pos` (refusing to clobber a different
+  preset position), CHANGE MASTER … MASTER_USE_GTID=slave_pos, START
+  SLAVE, then polls SHOW SLAVE STATUS until both threads run (≤10s).
+  The replica must already hold the dump taken at `gtid_pos` (see
+  `seed_replica/3`); this function does not seed data.
+  """
+  @spec configure_replica(String.t(), String.t(), String.t(), String.t(), String.t()) ::
+          :ok | {:error, term()}
+  def configure_replica(replica, primary, repl_user, repl_password, gtid_pos) do
+    with {:ok, rcfg} <- host_config(replica),
+         {:ok, pcfg} <- host_config(primary),
+         :ok <- validate_identifier(repl_user),
+         :ok <- validate_password(repl_password),
+         :ok <- validate_gtid_pos(gtid_pos),
+         :ok <- validate_repl_host(pcfg["host"]),
+         _ = ignore_stop_slave(rcfg),
+         :ok <- set_slave_pos(rcfg, gtid_pos),
+         :ok <-
+           run(
+             rcfg,
+             "CHANGE MASTER TO MASTER_HOST='#{pcfg["host"]}', " <>
+               "MASTER_PORT=#{pcfg["port"] || 3306}, " <>
+               "MASTER_USER='#{repl_user}', MASTER_PASSWORD='#{repl_password}', " <>
+               "MASTER_USE_GTID=slave_pos"
+           ),
+         :ok <- run(rcfg, "START SLAVE") do
+      await_replication_running(replica)
+    end
+  end
+
+  @doc """
+  Promote a replica to primary: STOP SLAVE + RESET SLAVE ALL. Fence the
+  old primary first (stop it / network-isolate it) — accepting writes on
+  both sides forks GTID history and the old primary then needs errant-
+  GTID reconciliation before it can rejoin as a replica.
+  """
+  @spec promote_replica(String.t()) :: :ok | {:error, term()}
+  def promote_replica(server) do
+    with {:ok, cfg} <- host_config(server),
+         :ok <- run(cfg, "STOP SLAVE") do
+      run(cfg, "RESET SLAVE ALL")
+    end
+  end
+
+  @doc """
+  Seed an unconfigured replica from the primary: consistent dump under
+  FLUSH TABLES WITH READ LOCK (position captured on the locking
+  connection), RESET MASTER + `sql_log_bin=0` load on the replica.
+  Returns the captured GTID position for `configure_replica/5`.
+
+  Requires `mariadb-dump`/`mysqldump` and `mariadb`/`mysql` client
+  binaries on the control-plane host (the ops_center guest must ship
+  the MariaDB client package); `{:error, :dump_tool_missing}` when
+  absent. Intended for first-boot bring-up before projects onboard —
+  the dump is held in memory, and the read lock blocks primary writes
+  for the dump's duration. The dump is `--all-databases` (including
+  `mysql` users, so pre-seed databases keep their grants), which
+  assumes the fleet-shared root password from the vault on both hosts.
+  """
+  @spec seed_replica(String.t(), String.t(), keyword()) ::
+          {:ok, String.t()} | {:error, term()}
+  def seed_replica(replica, primary, opts \\ []) do
+    dump_bin = Keyword.get(opts, :dump_bin) || find_tool(["mariadb-dump", "mysqldump"])
+    client_bin = Keyword.get(opts, :client_bin) || find_tool(["mariadb", "mysql"])
+
+    with {:ok, pcfg} <- host_config(primary),
+         {:ok, rcfg} <- host_config(replica),
+         {:ok, dump_bin} <- require_tool(dump_bin),
+         {:ok, client_bin} <- require_tool(client_bin),
+         {:ok, nil} <- replica |> replication_status() |> wrap_status(),
+         {:ok, pos, dump_sql} <- dump_all(pcfg, dump_bin),
+         :ok <- run(rcfg, "RESET MASTER"),
+         :ok <- load_dump(rcfg, client_bin, dump_sql) do
+      {:ok, pos}
+    end
+  end
+
+  # A configured replica must never be re-seeded destructively.
+  defp wrap_status({:ok, nil}), do: {:ok, nil}
+  defp wrap_status({:ok, _status}), do: {:error, :replica_already_configured}
+  defp wrap_status({:error, _} = error), do: error
+
+  defp dump_all(pcfg, dump_bin) do
+    with_read_lock(pcfg, fn conn ->
+      with {:ok, %{rows: [[pos]]}} <- MyXQL.query(conn, "SELECT @@gtid_current_pos"),
+           :ok <- validate_gtid_pos(pos),
+           {:ok, dump} <- run_dump(pcfg, dump_bin) do
+        {:ok, pos, dump}
+      end
+    end)
+  end
+
+  defp run_dump(pcfg, dump_bin) do
+    args =
+      [
+        "--host=#{pcfg["host"] || "127.0.0.1"}",
+        "--port=#{pcfg["port"] || 3306}",
+        "--user=#{pcfg["user"] || "root"}",
+        "--all-databases",
+        "--routines",
+        "--events"
+      ]
+
+    case System.cmd(dump_bin, args, env: [{"MYSQL_PWD", pcfg["password"] || ""}]) do
+      {output, 0} -> {:ok, output}
+      {output, status} -> {:error, {:dump_failed, status, String.slice(output, 0, 300)}}
+    end
+  rescue
+    error -> {:error, {:dump_failed, Exception.message(error)}}
+  end
+
+  defp load_dump(rcfg, client_bin, dump_sql) do
+    # System.cmd/3 has no stdin input option: stage the dump in a temp
+    # file and let the client SOURCE it (same headless session that
+    # sets sql_log_bin=0 first).
+    path =
+      Path.join(
+        System.tmp_dir!(),
+        "opscenter_seed_#{:erlang.unique_integer([:positive])}.sql"
+      )
+
+    try do
+      File.write!(path, "SET sql_log_bin=0;\n" <> dump_sql)
+
+      args = [
+        "--host=#{rcfg["host"] || "127.0.0.1"}",
+        "--port=#{rcfg["port"] || 3306}",
+        "--user=#{rcfg["user"] || "root"}",
+        "-e",
+        "SOURCE #{path}"
+      ]
+
+      case System.cmd(client_bin, args, env: [{"MYSQL_PWD", rcfg["password"] || ""}]) do
+        {_output, 0} -> :ok
+        {output, status} -> {:error, {:load_failed, status, String.slice(output, 0, 300)}}
+      end
+    rescue
+      error -> {:error, {:load_failed, Exception.message(error)}}
+    after
+      File.rm(path)
+    end
+  end
+
+  # Hold FLUSH TABLES WITH READ LOCK on ONE connection while fun runs
+  # (the per-query connections elsewhere cannot hold it across calls).
+  defp with_read_lock(cfg, fun) do
+    case MyXQL.start_link(conn_opts(cfg)) do
+      {:ok, conn} ->
+        try do
+          case MyXQL.query(conn, "FLUSH TABLES WITH READ LOCK") do
+            {:ok, _} -> fun.(conn)
+            {:error, %MyXQL.Error{} = error} -> {:error, {:mariadb, Exception.message(error)}}
+          end
+        after
+          try do
+            MyXQL.query(conn, "UNLOCK TABLES")
+          catch
+            _, _ -> :ok
+          end
+
+          try do
+            GenServer.stop(conn)
+          catch
+            :exit, _ -> :ok
+          end
+        end
+
+      {:error, reason} ->
+        {:error, {:mariadb_connect, inspect(reason)}}
+    end
+  end
+
+  defp set_slave_pos(cfg, gtid_pos) do
+    with {:ok, current} <- gtid_slave_pos(cfg) do
+      cond do
+        current == gtid_pos -> :ok
+        current in [nil, ""] -> run(cfg, "SET GLOBAL gtid_slave_pos='#{gtid_pos}'")
+        true -> {:error, :gtid_slave_pos_mismatch}
+      end
+    end
+  end
+
+  defp gtid_slave_pos(cfg) do
+    case query(cfg, "SELECT @@gtid_slave_pos AS pos") do
+      {:ok, rows} -> {:ok, rows |> List.first() |> get_pos("pos")}
+      {:error, _} = error -> error
+    end
+  end
+
+  defp get_pos(nil, _key), do: nil
+  defp get_pos(row, key), do: normalize_pos(row[key])
+
+  defp normalize_pos(nil), do: nil
+  defp normalize_pos(""), do: nil
+  defp normalize_pos(pos), do: pos
+
+  defp ignore_stop_slave(cfg) do
+    _ = run(cfg, "STOP SLAVE")
+    :ok
+  end
+
+  defp await_replication_running(server, attempts_left \\ 10)
+  defp await_replication_running(_server, 0), do: {:error, :replication_not_running}
+
+  defp await_replication_running(server, attempts_left) do
+    case replication_status(server) do
+      {:ok, %{io_running: "Yes", sql_running: "Yes"}} ->
+        :ok
+
+      {:ok, %{last_io_error: msg}} when is_binary(msg) and msg != "" ->
+        {:error, {:replication_io, String.slice(msg, 0, 300)}}
+
+      {:ok, %{last_sql_error: msg}} when is_binary(msg) and msg != "" ->
+        {:error, {:replication_sql, String.slice(msg, 0, 300)}}
+
+      _ ->
+        Process.sleep(1_000)
+        await_replication_running(server, attempts_left - 1)
+    end
+  end
+
+  defp validate_gtid_pos(pos) when is_binary(pos) do
+    if Regex.match?(@gtid_pos_regex, pos), do: :ok, else: {:error, :invalid_gtid_pos}
+  end
+
+  defp validate_gtid_pos(_), do: {:error, :invalid_gtid_pos}
+
+  defp validate_repl_host(host) when is_binary(host) do
+    if Regex.match?(@repl_host_regex, host), do: :ok, else: {:error, :invalid_host}
+  end
+
+  defp validate_repl_host(_), do: {:error, :invalid_host}
+
+  defp find_tool(names), do: Enum.find_value(names, &System.find_executable/1)
+
+  defp require_tool(nil), do: {:error, :dump_tool_missing}
+
+  defp require_tool(path) do
+    case System.find_executable(path) do
+      nil -> {:error, :dump_tool_missing}
+      found -> {:ok, found}
+    end
+  end
+
+  # --- plumbing -------------------------------------------------------------
+
+  defp validate_identifier(name) when is_binary(name) do
+    if Regex.match?(@identifier_regex, name), do: :ok, else: {:error, :invalid_identifier}
+  end
+
+  defp validate_identifier(_), do: {:error, :invalid_identifier}
+
+  defp validate_password(pw) when is_binary(pw) and pw != "" do
+    if Regex.match?(@password_regex, pw), do: :ok, else: {:error, :unsafe_password}
+  end
+
+  defp validate_password(_), do: {:error, :unsafe_password}
+
+  defp run(cfg, sql, params \\ []) do
+    case query(cfg, sql, params) do
+      {:ok, _} -> :ok
+      {:error, _} = error -> error
+    end
+  end
+
+  defp conn_opts(cfg) do
+    [
+      hostname: cfg["host"] || "127.0.0.1",
+      port: cfg["port"] || 3306,
+      username: cfg["user"] || "root",
+      password: cfg["password"] || "",
+      database: nil,
+      connect_timeout: 5_000,
+      timeout: 15_000
+    ]
+  end
+
+  defp query(cfg, sql, params \\ []) do
+    case MyXQL.start_link(conn_opts(cfg)) do
+      {:ok, conn} ->
+        try do
+          case MyXQL.query(conn, sql, params) do
+            {:ok, %{rows: rows, columns: columns}} ->
+              # DDL statements return columns: nil — normalize to [].
+              cols = columns || []
+              {:ok, Enum.map(rows || [], fn row -> Map.new(Enum.zip(cols, row)) end)}
+
+            {:error, %MyXQL.Error{} = error} ->
+              {:error, {:mariadb, error |> Exception.message() |> String.slice(0, 300)}}
+          end
+        after
+          try do
+            GenServer.stop(conn)
+          catch
+            :exit, _ -> :ok
+          end
+        end
+
+      {:error, reason} ->
+        {:error, {:mariadb_connect, reason |> inspect() |> String.slice(0, 300)}}
+    end
+  rescue
+    error -> {:error, {:mariadb, error |> Exception.message() |> String.slice(0, 300)}}
+  end
+end

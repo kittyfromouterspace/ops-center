@@ -1,0 +1,24 @@
+---
+# Set up the retired static build VM fallback on server1.
+#
+# build_agent is normally reconciler-managed. Use this playbook only as the
+# documented cold-start/static fallback while B-018 is deferred.
+#
+# Usage:
+#   ansible-playbook playbooks/setup-build-vms.yml -e enable_static_build_agent_fallback=true
+#
+# First run takes ~8 minutes (Erlang compilation in Alpine VM).
+# Subsequent runs are fast (asdf skips installed versions).
+
+- name: Set up Alpine build VM
+  hosts: server1
+  become: true
+  vars:
+    enable_static_build_agent_fallback: false
+  pre_tasks:
+    - name: Load secrets
+      ansible.builtin.include_vars:
+        file: "{{ playbook_dir }}/../group_vars/vault.yml"
+      tags: [always]
+  roles:
+    - build_container

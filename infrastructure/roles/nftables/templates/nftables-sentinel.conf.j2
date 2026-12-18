@@ -1,0 +1,64 @@
+#!/usr/sbin/nft -f
+
+# Managed by Ansible — see infrastructure/roles/nftables/
+# SENTINEL profile (B-119): server3 is a Patroni witness / no-failover PG
+# replica, NOT a full server. It has no fc-bridge, no VMs, no HAProxy — so this
+# is a minimal host firewall, not the server ruleset. Selected via
+# `nftables_conf_template: nftables-sentinel.conf.j2` (playbooks/sentinel.yml).
+
+flush ruleset
+
+table inet filter {
+    chain input {
+        type filter hook input priority 0; policy drop;
+
+        # Loopback
+        iif "lo" accept
+
+        # Established/related — keeps in-flight sessions (incl. the deploying
+        # SSH connection) alive across a reload, so applying this can't lock us
+        # out even mid-transition.
+        ct state established,related accept
+
+        # ICMP
+        ip protocol icmp accept
+        ip6 nexthdr icmpv6 accept
+
+        # SSH: target port 22 + the transition port (22) while migrating, so
+        # the old port stays reachable until 22 is verified. Drop the
+        # transition port in a later pass (omit ssh_transition_port).
+        iif {{ ansible_facts.default_ipv4.interface }} tcp dport { {{ ssh_port | default(22) }}{% if ssh_transition_port is defined %}, {{ ssh_transition_port }}{% endif %} } accept
+
+        # WireGuard
+        iif {{ ansible_facts.default_ipv4.interface }} udp dport {{ wireguard_port | default(51820) }} accept
+
+        # Patroni peer set: every PG member + raft witness. Computed from
+        # groups['compute'] in the production inventory (the new boxes), with a
+        # fallback to the core pair when that group is absent (the witness's own
+        # inventory). B-098 / B-119 / B-162.
+        {% set _srv = (groups['compute'] | default([]) | map('extract', hostvars) | map(attribute='wireguard_ip') | list) %}
+        {% set _pg_peers = ((_srv if _srv else ['10.80.1.1', '10.80.2.1']) + (patroni_witnesses | default([]) | map(attribute='wireguard_ip') | list)) | join(', ') %}
+        # Patroni raft (DCS quorum)
+        ip saddr { {{ _pg_peers }} } tcp dport {{ patroni_raft_port | default(5010) }} accept
+
+        # Patroni REST API (switchover/failover + health handshake between nodes)
+        ip saddr { {{ _pg_peers }} } tcp dport 8008 accept
+
+        # PostgreSQL replication / basebackup between members
+        ip saddr { {{ _pg_peers }} } tcp dport 5432 accept
+
+        # B-170: node_exporter/vmagent scrape rule removed — the VictoriaMetrics
+        # metrics pipeline is retired (the witness has no host-metric feed; it is
+        # covered by the out-of-band external deadman, B-118).
+    }
+
+    chain forward {
+        # Sentinel routes nothing (no VMs / bridges).
+        type filter hook forward priority 0; policy drop;
+    }
+
+    chain output {
+        type filter hook output priority 0; policy accept;
+    }
+}
+

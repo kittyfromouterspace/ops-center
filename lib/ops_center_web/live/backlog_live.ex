@@ -1,0 +1,333 @@
+defmodule OpsCenterWeb.BacklogLive do
+  @moduledoc """
+  Backlog queue UI (B-290) — the manual read/update window over the planning
+  store. Lists items in leverage order with status/project/text filters; admins
+  get an inline "file ticket" form. Edit + lifecycle live on the detail view
+  (`BacklogItemLive`). Non-admins (user role) see read-only — the resource Ash
+  policy is the real gate, the UI just hides the controls.
+  """
+  use OpsCenterWeb, :live_view
+
+  import OpsCenterWeb.Live.AuthHelpers, only: [require_infrastructure_access: 1, admin?: 1]
+
+  alias OpsCenter.Ash.SafeRead
+  alias OpsCenter.Planning.BacklogItem
+  alias OpsCenter.Planning.SeedWorker
+
+  require Ash.Query
+
+  @impl true
+  def mount(_params, _session, socket) do
+    case require_infrastructure_access(socket) do
+      {:error, socket} ->
+        {:ok, socket}
+
+      :ok ->
+        {:ok,
+         socket
+         |> assign(page_title: "Backlog")
+         |> assign(filter: "active", query: "", project: "", mission_group: "", show_new: false)
+         |> assign(form_error: nil)
+         |> load_items()}
+    end
+  end
+
+  # B-3140: the mission progress dashboard links here with `?project=<slug>`
+  # so "full queue" means this project's queue, not the fleet-wide one.
+  @impl true
+  def handle_params(%{"project" => project}, _uri, socket) when is_binary(project) do
+    {:noreply, socket |> assign(:project, project) |> load_items()}
+  end
+
+  @impl true
+  def handle_params(_params, _uri, socket), do: {:noreply, socket}
+
+  @impl true
+  def handle_event("filter", %{"filter" => filter}, socket) do
+    {:noreply, socket |> assign(:filter, filter) |> load_items()}
+  end
+
+  def handle_event("search", %{"query" => q, "project" => project} = params, socket) do
+    mission_group = Map.get(params, "mission_group", socket.assigns.mission_group)
+
+    {:noreply, socket |> assign(query: q, project: project, mission_group: mission_group) |> load_items()}
+  end
+
+  def handle_event("toggle_new", _params, socket) do
+    {:noreply, assign(socket, show_new: !socket.assigns.show_new, form_error: nil)}
+  end
+
+  # Admin-triggered backfill from the compile-baked corpus (B-295 deploy).
+  # Enqueues SeedWorker, which runs Seed.seed_all/0 on the Oban leader — the
+  # prod-runnable path that needs no `mix` and no repo files.
+  def handle_event("backfill", _params, socket) do
+    if admin?(socket.assigns.current_user) do
+      case Oban.insert(SeedWorker.new(%{})) do
+        {:ok, _} ->
+          {:noreply,
+           put_flash(
+             socket,
+             :info,
+             "Backfill enqueued — seeding docs from the release."
+           )}
+
+        {:error, reason} ->
+          {:noreply, put_flash(socket, :error, "Backfill failed to enqueue: #{inspect(reason)}")}
+      end
+    else
+      {:noreply, put_flash(socket, :error, "Admins only")}
+    end
+  end
+
+  def handle_event("create", %{"item" => params}, socket) do
+    if admin?(socket.assigns.current_user) do
+      attrs = %{
+        number: params["number"],
+        title: params["title"],
+        impact: parse_int(params["impact"]),
+        complexity: parse_int(params["complexity"]),
+        family: blank_to_nil(params["family"]),
+        project_slugs: parse_slugs(params["project_slugs"])
+      }
+
+      case BacklogItem.create(attrs, actor: socket.assigns.current_user) do
+        {:ok, item} ->
+          {:noreply, push_navigate(socket, to: ~p"/backlog/#{item.number}")}
+
+        {:error, error} ->
+          {:noreply, assign(socket, form_error: humanize_error(error))}
+      end
+    else
+      {:noreply, put_flash(socket, :error, "Admins only")}
+    end
+  end
+
+  @impl true
+  def render(assigns) do
+    ~H"""
+    <.page_header title="Backlog" subtitle="Planning store // Leverage-sorted queue" />
+
+    <div class="flex flex-wrap items-center gap-2 mb-4">
+      <button
+        :for={
+          {label, val} <- [
+            {"Active", "active"},
+            {"Open", "open"},
+            {"Shipped", "shipped"},
+            {"All", "all"}
+          ]
+        }
+        class={["btn btn-sm", @filter == val && "btn-active", @filter != val && "btn-outline"]}
+        phx-click="filter"
+        phx-value-filter={val}
+      >
+        {label}
+      </button>
+
+      <form id="backlog-filter-form" phx-change="search" class="flex gap-2 ml-auto">
+        <input
+          type="text"
+          name="query"
+          value={@query}
+          placeholder="search title/body/number…"
+          phx-debounce="300"
+          class="input input-sm input-bordered w-56"
+        />
+        <input
+          type="text"
+          name="project"
+          value={@project}
+          placeholder="project slug"
+          phx-debounce="300"
+          class="input input-sm input-bordered w-36"
+        />
+        <input
+          type="text"
+          name="mission_group"
+          value={@mission_group}
+          placeholder="mission group"
+          phx-debounce="300"
+          class="input input-sm input-bordered w-36"
+        />
+      </form>
+
+      <button :if={admin?(@current_user)} class="btn btn-sm btn-primary" phx-click="toggle_new">
+        {if @show_new, do: "Cancel", else: "+ New"}
+      </button>
+      <button
+        :if={admin?(@current_user)}
+        class="btn btn-sm btn-ghost"
+        phx-click="backfill"
+        data-confirm="Re-seed docs from the release's baked corpus?"
+        title="Backfill from the compile-baked corpus (idempotent)"
+      >
+        Backfill
+      </button>
+    </div>
+
+    <div :if={@show_new and admin?(@current_user)} class="cyber-card p-4 mb-4">
+      <form phx-submit="create" class="grid grid-cols-2 md:grid-cols-6 gap-2 items-end">
+        <input name="item[number]" placeholder="B-NNN" class="input input-sm input-bordered" required />
+        <input
+          name="item[title]"
+          placeholder="title"
+          class="input input-sm input-bordered col-span-2 md:col-span-3"
+          required
+        />
+        <input
+          name="item[impact]"
+          type="number"
+          min="1"
+          max="5"
+          placeholder="I"
+          class="input input-sm input-bordered"
+        />
+        <input
+          name="item[complexity]"
+          type="number"
+          min="1"
+          max="5"
+          placeholder="C"
+          class="input input-sm input-bordered"
+        />
+        <input name="item[family]" placeholder="family (epic)" class="input input-sm input-bordered" />
+        <input
+          name="item[project_slugs]"
+          placeholder="projects (comma-sep slugs)"
+          class="input input-sm input-bordered col-span-2 md:col-span-2"
+        />
+        <button class="btn btn-sm btn-primary" type="submit">File</button>
+      </form>
+      <p :if={@form_error} class="text-error text-xs mt-2">{@form_error}</p>
+    </div>
+
+    <div :if={@items != []} class="overflow-x-auto">
+      <table class="table table-sm">
+        <thead>
+          <tr class="text-xs uppercase tracking-wider text-base-content/50">
+            <th>#</th>
+            <th>I</th>
+            <th>C</th>
+            <th>Status</th>
+            <th>Family</th>
+            <th>Projects</th>
+            <th>Title</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr :for={item <- @items} class="hover">
+            <td>
+              <.link navigate={~p"/backlog/#{item.number}"} class="font-mono text-xs text-primary">
+                {item.number}
+              </.link>
+            </td>
+            <td class="font-mono text-xs">{item.impact || "—"}</td>
+            <td class="font-mono text-xs">{item.complexity || "—"}</td>
+            <td><span class={status_class(item.status)}>{item.status}</span></td>
+            <td class="text-xs text-base-content/60">{item.family || "—"}</td>
+            <td class="text-xs">{project_slugs(item)}</td>
+            <td class="text-xs">{item.title}</td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+    <.empty_state :if={@items == []} message="No matching backlog items" icon_name="hero-inbox" />
+    """
+  end
+
+  defp load_items(socket) do
+    actor = socket.assigns.current_user
+    q = String.trim(socket.assigns.query)
+    project = String.trim(socket.assigns.project)
+    mission_group = String.trim(socket.assigns.mission_group)
+
+    query =
+      BacklogItem
+      |> status_filter(socket.assigns.filter)
+      |> text_filter(q)
+      |> project_filter(project)
+      |> mission_group_filter(mission_group)
+      |> Ash.Query.sort(impact: :desc, complexity: :asc, number: :asc)
+      |> Ash.Query.limit(300)
+      |> Ash.Query.load(:projects)
+
+    assign(socket, :items, safe(SafeRead.read(query, actor: actor)))
+  end
+
+  defp status_filter(query, "active"), do: Ash.Query.filter(query, status != :shipped)
+  defp status_filter(query, "all"), do: query
+
+  defp status_filter(query, status) do
+    Ash.Query.filter(query, status == ^String.to_existing_atom(status))
+  end
+
+  defp text_filter(query, ""), do: query
+
+  defp text_filter(query, q) do
+    Ash.Query.filter(
+      query,
+      fragment("? ILIKE '%' || ? || '%'", title, ^q) or
+        fragment("? ILIKE '%' || ? || '%'", body, ^q) or
+        fragment("? ILIKE '%' || ? || '%'", number, ^q)
+    )
+  end
+
+  defp project_filter(query, ""), do: query
+  defp project_filter(query, slug), do: Ash.Query.filter(query, exists(projects, slug == ^slug))
+
+  # B-311: transitive product-family facet — tickets whose related Project is in
+  # the given mission group. Distinct from the epic `family` attribute.
+  defp mission_group_filter(query, ""), do: query
+
+  defp mission_group_filter(query, group) do
+    Ash.Query.filter(query, exists(projects, mission_group == ^group))
+  end
+
+  defp safe({:ok, rows}), do: rows
+  defp safe(_), do: []
+
+  defp project_slugs(%{projects: projects}) when is_list(projects) do
+    Enum.map_join(projects, ", ", & &1.slug)
+  end
+
+  defp project_slugs(_), do: "—"
+
+  defp status_class(status) do
+    [
+      "badge badge-xs font-mono",
+      status == :open && "badge-info",
+      status == :shipped && "badge-success",
+      status == :superseded && "badge-ghost",
+      status in [:partial, :implemented_local] && "badge-warning",
+      status == :deferred && "badge-ghost"
+    ]
+  end
+
+  defp parse_int(nil), do: nil
+  defp parse_int(""), do: nil
+
+  defp parse_int(s) do
+    case Integer.parse(s) do
+      {n, _} -> n
+      _ -> nil
+    end
+  end
+
+  defp blank_to_nil(nil), do: nil
+  defp blank_to_nil(s), do: if(String.trim(s) == "", do: nil, else: String.trim(s))
+
+  defp parse_slugs(nil), do: []
+
+  defp parse_slugs(s) do
+    s
+    |> String.split([",", " "], trim: true)
+    |> Enum.map(&String.trim/1)
+    |> Enum.reject(&(&1 == ""))
+  end
+
+  defp humanize_error(%Ash.Error.Invalid{errors: errors}) do
+    Enum.map_join(errors, "; ", &Map.get(&1, :message, inspect(&1)))
+  end
+
+  defp humanize_error(error), do: inspect(error)
+end

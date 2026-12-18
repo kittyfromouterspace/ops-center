@@ -1,0 +1,34 @@
+[Unit]
+Description=Meilisearch Search Engine
+After=network.target
+
+[Container]
+Image={{ meilisearch_image }}
+ContainerName={{ meilisearch_container_name }}
+EnvironmentFile=/etc/meilisearch.env
+Network=host
+{# B-195: a `replica` serves a ZFS clone at the live dir; `primary` (default) its own data dir #}
+Volume={{ meilisearch_container_data_dir }}:/meili_data:Z
+{# B-094: snapshot dir mounted to the host so fusebox can read/distribute them #}
+Volume={{ meilisearch_snapshot_dir }}:/meili_snapshots:Z
+
+[Service]
+Restart=always
+RestartSec=5
+{# OOM guard (2026-06-23): see meilisearch role defaults / build_hosts.yml. #}
+{# Each directive MUST sit on its own source line with the {% raw %}{% if %}{% endraw %} tags on #}
+{# their own lines. Ansible templates with trim_blocks=True, so an inline #}
+{# `{% raw %}{% endif %}{% endraw %}` swallows the trailing newline and the two directives render #}
+{# concatenated as `MemoryHigh=42GMemoryMax=48G` — systemd then logs #}
+{# "Invalid memory limit ... ignoring" and DROPS BOTH, leaving the cgroup at #}
+{# memory.high=max/memory.max=max. That silently disarmed the OOM guard on #}
+{# every Meili host from 2026-06-23 until it was caught on server7. #}
+{% if meilisearch_memory_high %}
+MemoryHigh={{ meilisearch_memory_high }}
+{% endif %}
+{% if meilisearch_memory_max %}
+MemoryMax={{ meilisearch_memory_max }}
+{% endif %}
+
+[Install]
+WantedBy=multi-user.target

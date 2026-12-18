@@ -1,0 +1,33 @@
+[Unit]
+# B-3079: the insert-only frontend on {{ victorialogs_listen }} — the address
+# every guest, fusebox and the apps ship to. Select is disabled here; it
+# forwards every insert to the authenticated store (victorialogs.service).
+Description=VictoriaLogs insert frontend (select disabled)
+After=network-online.target victorialogs.service
+Wants=network-online.target
+# Never park in `failed`: fusebox cannot restart this unit (not on its
+# allowlist), so it must keep retrying on its own.
+StartLimitIntervalSec=0
+
+[Service]
+Type=simple
+User={{ victorialogs_user }}
+Group={{ victorialogs_group }}
+StateDirectory={{ victorialogs_insert_state_dir }}
+WorkingDirectory=/var/lib/{{ victorialogs_insert_state_dir }}
+ExecStart={{ victorialogs_binary_path }} \
+  -httpListenAddr={{ victorialogs_listen }} \
+  -storageDataPath=/var/lib/{{ victorialogs_insert_state_dir }} \
+  -storageNode={{ victorialogs_store_listen }} \
+  -storageNode.username={{ victorialogs_auth_user }} \
+  -storageNode.passwordFile={{ victorialogs_auth_dir }}/store.password \
+  -select.disable \
+  -internalselect.disable \
+  -internalinsert.disable
+Restart=always
+RestartSec=5
+LimitNOFILE=65536
+ProtectSystem=strict
+
+[Install]
+WantedBy=multi-user.target

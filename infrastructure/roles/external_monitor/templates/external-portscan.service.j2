@@ -1,0 +1,22 @@
+# Managed by Ansible — role external_monitor (B-2723, H11 step 2).
+[Unit]
+Description=External public port scan — full TCP SYN scan of every fleet host's public + floating IPs (B-2723)
+After=network-online.target wg-quick@wg0.service
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+# -sS needs CAP_NET_RAW; the script only scans and POSTs. The env file carries
+# the internal API bearer, so keep the usual hardening on.
+User=root
+Group=root
+ExecStart={{ external_portscan_bin }} {{ external_monitor_dir }}/external-portscan.env
+# Full-range SYN scans of drop-all hosts are slow by design (bounded by
+# --max-rate); a cycle may legitimately run for tens of minutes.
+TimeoutStartSec=infinity
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+# The writable state dir: the single-instance lock lives here.
+StateDirectory=external-monitor

@@ -1,0 +1,17 @@
+---
+# B-596 read-replica proxy tunables. Backends are the Patroni members
+# (groups['compute'] + groups['db_voters']); the Patroni /read-only health check
+# (B-1910) passes on the leader AND on streaming replicas within the lag bound,
+# so a `noloadbalance` node (server3, the Tarsnap backup host) is still excluded
+# and a lagging replica drops out. build_hosts are deliberately NOT backends
+# (no Postgres). REPLICA_DATABASE_URL (EnvBuilder) points at bind_ip:port.
+pg_replica_proxy_bind_ip: "{{ fc_bridge_ip }}"
+pg_replica_proxy_port: 6433
+
+# B-1910 site-aware read routing. Each host's proxy prefers an IN-SITE Patroni
+# member as a primary server and lists cross-site members as HAProxy `backup`
+# (used only when no in-site member is healthy), so a read never crosses the
+# DE↔FI WAN unless the local site has no eligible node. `site` is a host var
+# (inventories/production/hosts.yml). A replica streaming more than this many
+# bytes behind the leader fails /read-only?lag=... and drops out of the pool.
+pg_replica_proxy_max_lag: "16MB"

@@ -1,0 +1,23 @@
+# B-726/B-850: run the pinned-VM watchdog for {{ item.vm_name }} every
+# {{ pinned_vm_watchdog_interval }}.
+#
+# The VM this was written for was destroyed and then absent for 44 HOURS with
+# systemd reporting its launcher `active` the whole time. The interval is chosen
+# so the outage window is bounded by minutes rather than days; the check is two
+# cheap local reads, so the cost of running it often is negligible.
+#
+# Managed by Ansible (role: pinned_vm_watchdog).
+[Unit]
+Description=Periodic check that pinned VM {{ item.vm_name }} still exists (B-726/B-850)
+
+[Timer]
+OnBootSec=3min
+OnUnitActiveSec={{ pinned_vm_watchdog_interval }}
+# Stagger the hosts so they never restart their launchers in the same instant on
+# a correlated fault — a two-node service should always keep one node.
+RandomizedDelaySec=30
+AccuracySec=15s
+Unit=pinned-vm-watchdog-{{ item.vm_name }}.service
+
+[Install]
+WantedBy=timers.target

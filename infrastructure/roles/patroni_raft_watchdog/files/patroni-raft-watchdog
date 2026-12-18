@@ -1,0 +1,258 @@
+#!/usr/bin/python3 -I
+"""patroni-raft-watchdog: restart this host's Patroni when its raft thread has
+wedged. Host-local backstop for Convergers.PatroniMember (B-2525).
+
+Managed by Ansible (roles/patroni_raft_watchdog). Run every minute by
+patroni-raft-watchdog.timer.
+
+## What it catches
+
+Patroni's built-in raft (pysyncobj) can wedge while the patroni process stays
+up. Seen on server5 on 2026-11-05 (as leader: its PgBouncer kept routing to its
+own read-only PG for 7.5 h) and on 2026-11-07 (as replica: the cluster ran 3 h
+on two voters). Both times `systemctl is-active patroni` said active and Patroni
+logged "following a leader", and `systemctl restart patroni` fixed it.
+
+## When it acts
+
+Always required: a MAJORITY of the voters' /cluster views no longer list this
+member (`patroni-quorum-leader --listed`, the rule shared with ops_center).
+Plus ONE of these:
+
+  1. FROZEN: this node's raft journal (/var/lib/patroni/raft/*.journal*) has not
+     been written for JOURNAL_STALE_S. A healthy member appends every ~10 s.
+     That's the 2026-11-05 / 11-07 signature.
+  2. RAFT UNRESPONSIVE: `syncobj_admin -status` on this node's raft port gets
+     no answer, so the raft thread itself is dead even if a file was touched,
+     and the member has been absent for RAFT_DEAD_ABSENT_S.
+  3. ABSENT TOO LONG: continuously absent for ABSENT_ACT_S even with a fresh
+     journal. On 2026-11-08 server5 dropped out three times in an hour with its
+     journal still being written; Convergers.PatroniMember restarted it each
+     time. ABSENT_ACT_S is well past the converger's cadence, so it gets the
+     first shot. This path is for when it can't act (server3 has no fusebox;
+     ops_center down).
+
+Absence alone with a fresh journal and a responsive raft is left to the
+converger for ABSENT_ACT_S. With no
+majority verdict at all (this host cut off from the others) it does nothing,
+because a restart cannot fix a network partition. It also does nothing when
+patroni is not active (ControlPlaneUnitFailed owns that), and at most one
+restart per RESTART_BACKOFF_S.
+
+Why host-local and not only the converger: the converger needs ops_center up,
+reaches hosts through fusebox (server3 runs none), and can be blind from the
+leader's host (hairpin). This needs nothing but the voters' REST APIs.
+
+Usage:
+  patroni-raft-watchdog                      # one check; act if warranted
+  patroni-raft-watchdog --dry-run --journal-age S --listed-status {0,1,2}
+                        --since-restart S --active {yes,no}
+                        [--absent-for S] [--raft-replied {yes,no}]
+                                             # print the decision only (tests)
+  patroni-raft-watchdog --journal-age-of DIR # the journal age it would use
+"""
+
+import glob
+import os
+import subprocess
+import sys
+import time
+
+PATRONI_YML = "/etc/patroni/patroni.yml"
+QUORUM_HELPER = "/usr/local/bin/patroni-quorum-leader"
+STATE_DIR = "/var/lib/patroni-raft-watchdog"
+STAMP = os.path.join(STATE_DIR, "last-restart")
+
+ABSENT_SINCE = os.path.join(STATE_DIR, "absent-since")
+
+JOURNAL_STALE_S = 600
+# A single slow syncobj_admin reply under load must not bounce patroni: the
+# raft-unresponsive path also needs this much continuous absence.
+RAFT_DEAD_ABSENT_S = 180
+ABSENT_ACT_S = 1200
+RESTART_BACKOFF_S = 1800
+REST_PORT = 8008
+
+
+def decide(journal_age_s, listed_status, since_restart_s, active, absent_for_s=None, raft_replied=True):
+    """Return (action, reason). action is 'restart' or 'none'. Pure; tested."""
+    if not active:
+        return "none", "patroni is not active (ControlPlaneUnitFailed owns that)"
+    if listed_status == 2:
+        return "none", "no majority verdict from the voters (partition?) - a restart would not help"
+    if listed_status == 0:
+        if journal_age_s is not None and journal_age_s >= JOURNAL_STALE_S:
+            return "none", f"listed by the majority, but raft journal is {int(journal_age_s)}s old (watching)"
+        return "none", "healthy: listed by the majority, raft journal fresh"
+    # listed_status == 1: the majority does NOT list this member.
+    absent = f"absent {int(absent_for_s)}s" if absent_for_s is not None else "absent"
+    if journal_age_s is not None and journal_age_s >= JOURNAL_STALE_S:
+        why = f"raft journal {int(journal_age_s)}s old"
+    elif not raft_replied and absent_for_s is not None and absent_for_s >= RAFT_DEAD_ABSENT_S:
+        why = f"raft (syncobj_admin) not answering, absent >= {RAFT_DEAD_ABSENT_S}s"
+    elif absent_for_s is not None and absent_for_s >= ABSENT_ACT_S:
+        why = f"no rejoin for {int(absent_for_s)}s (>= {ABSENT_ACT_S}s)"
+    else:
+        journal = "no raft journal found" if journal_age_s is None else f"raft journal {int(journal_age_s)}s old"
+        raft = "raft answering" if raft_replied else f"raft NOT answering (acts at {RAFT_DEAD_ABSENT_S}s)"
+        return "none", (
+            f"{absent} from the majority view, {journal}, {raft} - waiting "
+            f"(the converger acts first; this acts at {ABSENT_ACT_S}s)"
+        )
+    if since_restart_s is not None and since_restart_s < RESTART_BACKOFF_S:
+        return "none", (
+            f"WEDGED ({absent}, {why}) but restarted {int(since_restart_s)}s ago "
+            f"(backoff {RESTART_BACKOFF_S}s) - needs a human"
+        )
+    return "restart", f"WEDGED: {absent} from the majority view, {why}"
+
+
+def load_config():
+    import yaml  # python3-yaml ships with patroni
+
+    with open(PATRONI_YML) as f:
+        cfg = yaml.safe_load(f)
+    raft = cfg.get("raft", {})
+    addrs = [raft.get("self_addr", "")] + list(raft.get("partner_addrs") or [])
+    hosts = sorted({a.rsplit(":", 1)[0] for a in addrs if a})
+    voters = [f"http://{h}:{REST_PORT}" for h in hosts]
+    return cfg["name"], raft.get("data_dir", "/var/lib/patroni/raft"), voters, raft.get("self_addr", "")
+
+
+def journal_age(data_dir, now):
+    """Age of the newest raft journal file, or None. pysyncobj writes
+    `*.journal.meta.tmp` and renames it, so a file can vanish between the glob
+    and the stat (crashed the 2026-11-08 05:06 check on server5). Skip .tmp,
+    and treat any file that disappears as absent, never as an error."""
+    mtimes = []
+    for f in glob.glob(os.path.join(data_dir, "*.journal*")):
+        if f.endswith(".tmp"):
+            continue
+        try:
+            mtimes.append(os.path.getmtime(f))
+        except OSError:
+            continue
+    return now - max(mtimes) if mtimes else None
+
+
+def absent_for(listed_status, now):
+    """Seconds this member has been continuously absent, tracked across runs in
+    ABSENT_SINCE. Listed (0) clears it; no verdict (2) leaves it untouched."""
+    if listed_status == 0:
+        try:
+            os.remove(ABSENT_SINCE)
+        except OSError:
+            pass
+        return None
+    if listed_status != 1:
+        return None
+    try:
+        return now - os.path.getmtime(ABSENT_SINCE)
+    except OSError:
+        os.makedirs(STATE_DIR, exist_ok=True)
+        with open(ABSENT_SINCE, "w") as f:
+            f.write(f"{int(now)}\n")
+        return 0.0
+
+
+def raft_status(self_addr):
+    """(replied, summary) from `syncobj_admin -status` on this node's raft port.
+    The summary is the evidence that was missing on 2026-11-08: who leads
+    raft, which partners are connected (2 = connected), and commit lag."""
+    try:
+        out = subprocess.run(
+            ["syncobj_admin", "-conn", self_addr, "-status"], capture_output=True, text=True, timeout=5
+        ).stdout
+    except FileNotFoundError:
+        return True, "syncobj_admin not installed"
+    except subprocess.TimeoutExpired:
+        return False, "syncobj_admin: no reply in 5s"
+    st = dict(line.split(": ", 1) for line in out.splitlines() if ": " in line)
+    if "leader" not in st:
+        return False, "syncobj_admin: no status"
+    partners = ",".join(
+        f"{k.rsplit('_', 1)[-1].split(':')[0]}={v}" for k, v in sorted(st.items()) if k.startswith("partner_node_status")
+    )
+    try:
+        lag = int(st.get("leader_commit_idx", 0)) - int(st.get("commit_idx", 0))
+    except ValueError:
+        lag = "?"
+    return True, f"raft leader={st.get('leader')} term={st.get('raft_term')} partners[{partners}] commit_lag={lag}"
+
+
+def since_restart(now):
+    try:
+        return now - os.path.getmtime(STAMP)
+    except OSError:
+        return None
+
+
+def raft_tells():
+    """Extra evidence for the log line: :5010 accept backlog and CLOSE-WAITs."""
+    try:
+        listen = subprocess.run(["ss", "-ltnH", "sport = :5010"], capture_output=True, text=True, timeout=5).stdout
+        cw = subprocess.run(
+            ["ss", "-tnH", "state", "close-wait", "( sport = :5010 or dport = :5010 )"],
+            capture_output=True, text=True, timeout=5,
+        ).stdout
+        recvq = listen.split()[1] if listen.split() else "?"
+        return f"5010 recv-q={recvq} close-wait={len([l for l in cw.splitlines() if l.strip()])}"
+    except Exception:
+        return "5010 tells unavailable"
+
+
+def main(argv):
+    if argv[:1] == ["--dry-run"]:
+        args = dict(zip(argv[1::2], argv[2::2]))
+        ja = args.get("--journal-age")
+        sr = args.get("--since-restart")
+        af = args.get("--absent-for")
+        action, reason = decide(
+            None if ja in (None, "none") else float(ja),
+            int(args["--listed-status"]),
+            None if sr in (None, "none") else float(sr),
+            args.get("--active", "yes") == "yes",
+            None if af in (None, "none") else float(af),
+            args.get("--raft-replied", "yes") == "yes",
+        )
+        print(f"{action}: {reason}")
+        return 0
+
+    if argv[:1] == ["--journal-age-of"] and len(argv) == 2:
+        age = journal_age(argv[1], time.time())
+        print("none" if age is None else int(age))
+        return 0
+
+    now = time.time()
+    active = subprocess.run(["systemctl", "is-active", "--quiet", "patroni"]).returncode == 0
+    name, data_dir, voters, self_addr = load_config()
+    # Capture the helper's explanation: it is only worth logging when something
+    # is off. Letting it through printed one line per host per minute while
+    # healthy.
+    helper = subprocess.run([QUORUM_HELPER, "--listed", name] + voters, capture_output=True, text=True)
+    listed_status = helper.returncode if helper.returncode in (0, 1, 2) else 2
+    majority = (helper.stderr or "").strip().splitlines()[-1:] or ["no helper output"]
+    ja = journal_age(data_dir, now)
+    af = absent_for(listed_status, now)
+    # Only ask raft when something is already off: it is an extra TCP round
+    # trip per minute on a healthy member otherwise.
+    replied, raft = (True, "") if listed_status == 0 else raft_status(self_addr)
+    action, reason = decide(ja, listed_status, since_restart(now), active, af, replied)
+
+    if action == "none":
+        # Quiet when healthy; say something whenever anything is off.
+        if not reason.startswith("healthy"):
+            print(f"{name}: {reason} [{raft_tells()}; {raft}; {majority[0]}]", flush=True)
+        return 0
+
+    print(f"{name}: {reason} [{raft_tells()}; {raft}; {majority[0]}] - restarting patroni", flush=True)
+    os.makedirs(STATE_DIR, exist_ok=True)
+    with open(STAMP, "w") as f:
+        f.write(f"{int(now)} {reason}\n")
+    rc = subprocess.run(["systemctl", "restart", "patroni"]).returncode
+    print(f"{name}: systemctl restart patroni exited {rc}", flush=True)
+    return 0 if rc == 0 else 1
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

@@ -1,0 +1,149 @@
+---
+# Custom Falco rules for the bare-metal Firecracker hypervisor hosts
+# (server4/5/6 — the `firecracker_hosts` group; one rendered file, identical on
+# every host, so the ruleset can't drift between them).
+#
+# STRATEGY (2026-06-29): detect attack SHAPES, not "binaries we forgot to
+# allowlist". The previous `unexpected_process_on_host` rule alerted on every
+# exec whose binary was not in `host_allowed_binaries` — a deny-by-omission
+# model that can never converge on a host where humans run ansible, apt spawns
+# gpg-agent, PgBouncer's auth_query runs psql via sudo→perl, and the Fusebox
+# BEAM shells out constantly. It flooded (126 consecutive events on server4/5)
+# and drowned real signal. We now fire only on the execution shapes that
+# actually indicate a host compromise:
+#   * exec from a world-writable / tmp directory (dropped miner, webshell payload)
+#   * exec of a fileless (memfd) or deleted-on-disk binary
+#   * a web/network-facing daemon spawning an interactive shell (reverse shell)
+# Benign admin + automation execs no longer match at all.
+#
+# NOTE: `host_allowed_binaries` is still defined in the role defaults and shipped
+# to Fusebox as process_whitelist.json for the PeriodicScanner (H1) process scan —
+# this Falco rule simply no longer consumes it.
+
+- required_engine_version: 27
+
+# Classic malware drop directories. No legitimate host daemon execs from here.
+- list: host_suspicious_exec_dirs
+  items: [/tmp, /var/tmp, /dev/shm, /run/shm, /dev/mqueue]
+
+# Web/network-facing daemons that must NEVER spawn an interactive shell.
+# DELIBERATELY EXCLUDES postgres / patroni / pgbouncer: PostgreSQL's
+# archive_command/restore_command and Patroni callbacks legitimately run via
+# `sh -c`, which would false-positive a "daemon spawned a shell" rule.
+- list: host_no_shell_daemons
+  items: [haproxy, meilisearch, firecracker, jailer]
+
+# Trusted Fusebox host-daemon activity, exempted from the suspicious-exec rule:
+#   1. Anything whose parent exe is under /opt/fusebox (erl_child_setup/beam).
+#      Fusebox legitimately execs systemctl/ip/zfs/df/sh for VM + host mgmt.
+#   2. Fusebox's image binscan: it mounts a VM rootfs under
+#      /tmp/fusebox-mount-<id>/ and execs that image's busybox to probe the
+#      release (`command -v mix/ssh/git/...`). This trips the /tmp branch and is
+#      NOT caught by (1) because Fusebox runs it via sudo, so the immediate
+#      parent is /usr/bin/sudo.ws — hence the exepath-prefix match.
+# Accepted trade-off (unchanged): a process spawned *by* a compromised Fusebox
+# BEAM is out of scope for this coarse host rule. A payload dropped to a plain
+# /tmp path by anything NOT in the trusted Fusebox chain still fires.
+- macro: host_trusted_exec
+  condition: >
+    proc.pexepath startswith "/opt/fusebox"
+    or proc.exepath startswith "/tmp/fusebox-mount-"
+
+- rule: unexpected_process_on_host
+  desc: >
+    A process on the bare-metal host exec'd from a world-writable/tmp directory,
+    from memory (memfd / fileless), from a deleted on-disk binary, or a
+    web-facing daemon spawned a shell. These are the execution shapes of a host
+    compromise (dropped cryptominer, webshell, reverse shell) — not the benign
+    admin/automation execs the old binary-allowlist rule flooded on. (Rule keeps
+    its historical name so it routes to the existing notify-tier handler in
+    OpsCenter's Security.EventHandler.)
+  condition: >
+    spawned_process
+    and not container
+    and not host_trusted_exec
+    and (
+      proc.exepath pmatch (host_suspicious_exec_dirs)
+      or proc.exepath contains "memfd:"
+      or proc.exepath contains "(deleted)"
+      or (proc.pname in (host_no_shell_daemons) and proc.name in (shell_binaries))
+    )
+  output: >
+    Unexpected process started (user=%user.name command=%proc.cmdline
+    exepath=%proc.exepath pexepath=%proc.pexepath parent=%proc.pname)
+  priority: WARNING
+  tags: [host, process, mitre_execution, T1059]
+
+# --- Tune the STOCK falco_rules.yaml for Firecracker-host internals ----------
+# `Read sensitive file untrusted` (stock, priority WARNING) fires on benign host
+# internals and — because OpsCenter's EventHandler defaults an unmapped WARNING
+# Falco rule to the page-tier HostCriticalEvent — actually PAGES on them:
+#   * erl_child_setup (Fusebox BEAM) reads /etc/sudoers whenever it shells to sudo, and
+#   * podman reads the builder container's /etc/shadow during a base-image bake.
+# The stock exception macro defaults to (never_true); append the host-internal
+# readers. Match on proc.EXEPATH, not proc.name: the B-369 attempt matched
+# `proc.name = systemd-executor` and never fired, because proc.name resolves to
+# the executor's `--deserialize <n>` arg ("9").
+#
+# B-1441: the systemd-executor clause that used to live here is GONE — upstream
+# falco-rules 5.2.0 adopted it as `systemd_sensitive_file_readers`, reached the
+# same proc.exepath conclusion for the same reason (falcosecurity/falco#3480),
+# and scoped it TIGHTER by anchoring to `proc.pname=systemd`, which ours did not.
+# Verified against a real captured event before removing:
+#   proc_exepath=/usr/lib/systemd/systemd-executor  parent=systemd  process=9
+# so upstream's macro covers our case exactly. It also covers systemd-userwork,
+# which we never had. This is the argument for staying current in miniature:
+# upstream absorbs your workarounds, and a retained local exception stays
+# permanently broader than it needs to be while nobody re-reviews it.
+- macro: user_known_read_sensitive_files_activities
+  # `append: true` concatenates onto the stock macro's condition (default
+  # `(never_true)`), so the appended text MUST start with a boolean operator.
+  #
+  # B-2615 (2026-11-07): the visudo clause. Every sudoers deploy is
+  # validated with `visudo -cf` (Ansible's copy `validate:`), and operators
+  # verify with `visudo -c`. Both read /etc/sudoers plus every file in
+  # /etc/sudoers.d/, which paged once per file per host: 7 events on each of
+  # server4-7 for one legitimate grant. Scoped to the visudo BINARY reading
+  # sudoers files only. visudo parses and syntax-checks, it can't dump a file,
+  # and whatever runs it here is already root. `cat /etc/sudoers` and any
+  # other reader of sudoers or shadow still alert. Debian/Ubuntu ship the real
+  # binary as visudo.ws behind an alternatives link, hence both exepaths.
+  #
+  # The podman clause covers base-image assembly: the `firecracker_image` role
+  # builds runtime-base by running a builder container, and podman re-execs
+  # itself (proc.name `exe`, exepath /usr/bin/podman) into the container's
+  # overlay root to set it up. Baking the B-367 non-root `app` user makes
+  # `adduser` touch /etc/shadow there, so every base-image rebuild raised
+  # "Read sensitive file untrusted" on the HOST — Falco cannot attribute the
+  # re-exec to a container and labels it `container_id=host`. Seen 2026-09-08
+  # 14:00:31 on server4, 4s before runtime-base.ext4 was written, alongside the
+  # "Drop and execute new binary in container" that the same script's `apk add`
+  # trips. Same class as the `Create Hardlink Over Sensitive Files` exemption
+  # below, which covers the fusebox-mount VM-image path but not this one.
+  #
+  # Deliberately scoped to PODMAN'S OWN process with a container-overlay root,
+  # not to the container's contents: a program running INSIDE the container
+  # reports its own proc.name (e.g. `adduser`), so it still alerts. The file
+  # read here resolves inside the container's mount namespace, not the host's.
+  condition: >
+    or (proc.exepath startswith /opt/fusebox)
+    or (proc.exepath = /usr/bin/podman
+        and proc.cmdline contains "/var/lib/containers/storage/overlay/")
+    or (proc.exepath in (/usr/sbin/visudo, /usr/sbin/visudo.ws)
+        and fd.name startswith /etc/sudoers)
+  append: true
+
+# Chrony's package post-install runs busybox `adduser` inside a fusebox-mount
+# VM-image build; `adduser` hardlinks /etc/shadow -> /etc/shadow- (its standard
+# shadow backup). That is a benign host-internal image assembly, not a
+# credential attack — but it tripped `Create Hardlink Over Sensitive Files`
+# (notify) on every VM image build. Exempt the EXACT shadow-backup link made by
+# a fusebox-mount busybox `adduser`. The rule-condition `append` is concatenated
+# onto the stock condition, so it MUST start with a boolean operator.
+- rule: Create Hardlink Over Sensitive Files
+  condition: >
+    and not (proc.name = adduser
+             and proc.exepath contains "/fusebox-mount-"
+             and evt.arg.oldpath = /etc/shadow
+             and evt.arg.newpath = /etc/shadow-)
+  append: true

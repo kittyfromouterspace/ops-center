@@ -1,0 +1,68 @@
+---
+# B-822: host-facts reporting for hosts that do not run fusebox.
+
+- name: Assert the internal API token is present
+  ansible.builtin.assert:
+    that:
+      - host_facts_reporter_token | length > 0
+    fail_msg: >
+      host_facts_reporter_token is empty, so this host would report nothing and
+      stay invisible to the control plane — the exact condition B-822 fixes.
+      Usually this means group_vars/vault.yml was not loaded: `--start-at-task`
+      and `--tags` both skip the playbook's pre_tasks.
+
+- name: Install the host-facts reporter script
+  ansible.builtin.template:
+    src: host-facts-report.sh.j2
+    dest: /usr/local/bin/host-facts-report
+    owner: root
+    group: root
+    mode: "0700"
+    # B-1479: refuse to install a script bash cannot parse.
+    #
+    # Added after doing exactly that on 2026-09-10: an unterminated command
+    # substitution around a heredoc shipped to server3 and took its reporting
+    # down until the next apply — and the failure was invisible from here,
+    # because `template` reports `changed` for any file it wrote, valid or not.
+    #
+    # This host's only feed to ops_center is this script. `bash -n` parses
+    # without executing, which is the same fence roles/common already puts on
+    # 50unattended-upgrades (`apt-config ... dump`) for the same reason: a
+    # broken config that breaks the mechanism that would fix it.
+    validate: "bash -n %s"
+
+- name: Install the host-facts reporter units
+  ansible.builtin.template:
+    src: "{{ item }}.j2"
+    dest: "/etc/systemd/system/{{ item }}"
+    owner: root
+    group: root
+    mode: "0644"
+  loop:
+    - host-facts-report.service
+    - host-facts-report.timer
+  register: host_facts_reporter_units
+
+- name: Enable + start the host-facts reporter timer
+  ansible.builtin.systemd:
+    name: host-facts-report.timer
+    state: started
+    enabled: true
+    daemon_reload: "{{ host_facts_reporter_units.changed }}"
+  # In check mode the unit file was never actually written, so systemd cannot
+  # find the timer and this fails — on a host that does not have it yet, which
+  # is exactly when a dry run matters most. Every FIRST-TIME `--check` of this
+  # role therefore reported a false failure, which trains people to skip the dry
+  # run on the one host class where nothing else has ever been applied.
+  #
+  # roles/common documents the identical trap on its package-scan timer; this is
+  # the same guard for the same reason (B-1479).
+  when: not ansible_check_mode
+
+- name: Report once now so the server registers immediately
+  ansible.builtin.command: /usr/local/bin/host-facts-report
+  changed_when: true
+  # Same reason as the timer above: in check mode the script was never written,
+  # so this would execute whatever is already on the host — or nothing at all on
+  # a first-time run.
+  when: not ansible_check_mode

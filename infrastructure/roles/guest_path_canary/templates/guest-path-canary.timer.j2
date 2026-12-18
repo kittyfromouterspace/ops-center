@@ -1,0 +1,11 @@
+# Managed by Ansible — role guest_path_canary (B-2723).
+[Unit]
+Description=Run the internal path canary every {{ guest_path_canary_interval }} (B-2723)
+
+[Timer]
+OnBootSec=6min
+OnUnitActiveSec={{ guest_path_canary_interval }}
+AccuracySec=30s
+
+[Install]
+WantedBy=timers.target

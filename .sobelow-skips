@@ -1,0 +1,51 @@
+CI.System: Command Injection via `System` function,lib/ops_center/infrastructure/tarsnap.ex:209,39AD48
+Config.CSP: Missing Content-Security-Policy,lib/ops_center_web/router.ex:25,6777982
+Config.CSWH: Cross-Site Websocket Hijacking,lib/ops_center_web/endpoint.ex:18,5750393
+Config.CSWH: Cross-Site Websocket Hijacking,lib/ops_center_web/endpoint.ex:41,33D7E8C
+Config.HTTPS: HTTPS Not Enabled,config/prod.exs:0,2B5C077
+DOS.BinToAtom: Unsafe atom interpolation,lib/ops_center/infrastructure/firecracker_manager.ex:33,1724EA4
+DOS.BinToAtom: Unsafe atom interpolation,lib/ops_center/infrastructure/firecracker_manager.ex:38,C47357
+DOS.BinToAtom: Unsafe atom interpolation,lib/ops_center/monitoring/sli_window.ex:354,65A9AB6
+DOS.BinToAtom: Unsafe atom interpolation,lib/ops_center_web/controllers/api/build_queue_controller.ex:199,37F60A9
+DOS.BinToAtom: Unsafe atom interpolation,lib/ops_center_web/controllers/api/build_queue_controller.ex:201,78FA642
+DOS.StringToAtom: Unsafe `String.to_atom`,lib/ops_center/cluster_status.ex:106,5264AA8
+DOS.StringToAtom: Unsafe `String.to_atom`,lib/ops_center/infrastructure/firecracker_manager.ex:488,30BFAAE
+DOS.StringToAtom: Unsafe `String.to_atom`,lib/ops_center/infrastructure/firecracker_manager.ex:490,54007D4
+DOS.StringToAtom: Unsafe `String.to_atom`,lib/ops_center/monitoring.ex:366,15D7980
+DOS.StringToAtom: Unsafe `String.to_atom`,lib/ops_center_web/controllers/api/v1/open_api.ex:903,3B067C2
+DOS.StringToAtom: Unsafe `String.to_atom`,lib/ops_center_web/controllers/api/v1/open_api.ex:984,3C03AF7
+SQL.Query: SQL injection,lib/ops_center/agent/memory.ex:503,358F86D
+SQL.Query: SQL injection,lib/ops_center/agent/memory.ex:524,665D4F3
+SQL.Query: SQL injection,lib/ops_center/control_plane/build_claim.ex:108,6E4DA92
+SQL.Query: SQL injection,lib/ops_center/control_plane/build_claim.ex:111,1FDE801
+SQL.Query: SQL injection,lib/ops_center/control_plane/build_claim.ex:182,39749C0
+SQL.Query: SQL injection,lib/ops_center/control_plane/build_claim.ex:200,661DD08
+SQL.Query: SQL injection,lib/ops_center/control_plane/build_claim.ex:203,59C8AC2
+SQL.Query: SQL injection,lib/ops_center/infrastructure/postgres_monitor.ex:19,11086D9
+SQL.Query: SQL injection,lib/ops_center/infrastructure/postgres_monitor.ex:47,37BD66F
+SQL.Query: SQL injection,lib/ops_center/infrastructure/postgres_monitor.ex:69,3C79413
+SQL.Query: SQL injection,lib/ops_center/infrastructure/postgres_monitor.ex:89,3146AA8
+SQL.Query: SQL injection,lib/ops_center/infrastructure/postgres_monitor.ex:106,363B97A
+SQL.Query: SQL injection,lib/ops_center/infrastructure/postgres_monitor.ex:109,25BE70A
+SQL.Query: SQL injection,lib/ops_center/infrastructure/postgres_monitor.ex:145,23EE8B0
+SQL.Query: SQL injection,lib/ops_center/infrastructure/postgres_monitor.ex:157,5B55FE1
+SQL.Query: SQL injection,lib/ops_center/infrastructure/postgres_monitor.ex:159,284D250
+SQL.Query: SQL injection,lib/ops_center/infrastructure/postgres_monitor.ex:171,7C59877
+SQL.Query: SQL injection,lib/ops_center/monitoring/rules/artifact_gc_stalled.ex:129,6DB99B0
+SQL.Query: SQL injection,lib/ops_center/monitoring/rules/idle_transaction_wedge.ex:146,5479A77
+SQL.Query: SQL injection,lib/ops_center/monitoring/rules/migration_lock_stuck.ex:124,1C3A3D7
+Traversal.FileModule: Directory Traversal in `File.chmod`,lib/ops_center/dns_bootstrap.ex:230,19741FC
+Traversal.FileModule: Directory Traversal in `File.mkdir_p!`,lib/ops_center/planning/markdown_export.ex:78,4B1628
+Traversal.FileModule: Directory Traversal in `File.read`,lib/ops_center/agent/memory/document_sync.ex:174,25A38F5
+Traversal.FileModule: Directory Traversal in `File.read`,lib/ops_center/agent/memory/learning_loop.ex:297,46BFFC3
+Traversal.FileModule: Directory Traversal in `File.read`,lib/ops_center/dns_bootstrap.ex:80,4D48A3A
+Traversal.FileModule: Directory Traversal in `File.rm`,lib/ops_center/jobs/host_package_scan.ex:562,13182B9
+Traversal.FileModule: Directory Traversal in `File.write!`,lib/ops_center/planning/markdown_export.ex:79,74C7E7E
+Traversal.FileModule: Directory Traversal in `File.write`,lib/ops_center/dns_bootstrap.ex:229,7CE9F8A
+Traversal.FileModule: Directory Traversal in `File.write`,lib/ops_center/jobs/host_package_scan.ex:552,1ACE47C
+XSS.Raw: XSS,lib/ops_center_web/live/security_live.ex:445,44F5775
+CI.System: Command Injection via `System` function,lib/ops_center/infrastructure/mariadb_admin.ex:316,3948677
+CI.System: Command Injection via `System` function,lib/ops_center/infrastructure/mariadb_admin.ex:345,42B6906
+Traversal.FileModule: Directory Traversal in `File.rm`,lib/ops_center/infrastructure/mariadb_admin.ex:352,722CB0C
+Traversal.FileModule: Directory Traversal in `File.write!`,lib/ops_center/infrastructure/mariadb_admin.ex:335,5C4EC2C
+DOS.StringToAtom: Unsafe `String.to_atom`,lib/ops_center/infrastructure/firecracker_manager.ex:483,15498FE

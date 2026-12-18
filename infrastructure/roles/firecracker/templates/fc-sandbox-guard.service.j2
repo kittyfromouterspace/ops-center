@@ -1,0 +1,16 @@
+# Managed by Ansible — role firecracker (B-2753).
+[Unit]
+Description=Firecracker sandbox guard — verify every running VMM against the declared posture (B-2753)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+User={{ firecracker_guard_user }}
+Group={{ firecracker_guard_user }}
+ExecStart={{ firecracker_guard_bin }} {{ firecracker_guard_dir }}/fc-sandbox-guard.env
+# Reads /proc and fusebox's env file; writes nothing but the report POST.
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true

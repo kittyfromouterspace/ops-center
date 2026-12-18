@@ -1,0 +1,35 @@
+---
+# EXAMPLE group_vars (build_hosts). Copy into your private mgmt fork and adapt.
+
+host_capabilities: [firecracker, fusebox, meili_build, runner]
+
+ansible_user: ops-admin
+ansible_python_interpreter: /usr/bin/python3
+ssh_port: 22
+wireguard_port: 51820
+admin_ssh_keys: []
+firewall_extra_service_ports: []
+firewall_dnat_rules: []
+victorialogs_syslog_listen: "{{ wireguard_ip }}:5140"
+server_id: "{{ inventory_hostname_short }}"
+subnet: "10.80.{{ server_id.split('.')[3] }}.0/24"
+elixir_version: "1.20.5"
+erlang_version: "29.1.2"
+node_version: "22"
+
+fusebox_cookie: "{{ vault_fusebox_mgmt_cookie }}"
+fusebox_mgmt_ip: "{{ wireguard_ip }}"
+fusebox_cluster: "mgmt"
+fusebox_role: "compute"
+fusebox_http_bind_ip: "{{ fc_bridge_ip | default('') }}"
+fusebox_build_vm_ip: ""
+fusebox_ops_center_heartbeat_url: "https://ops.example.org/api/internal/heartbeat"
+fusebox_ops_center_heartbeat_public_url: ""
+fusebox_pool_sizes: ""
+fusebox_victorialogs_url: "http://{{ fc_bridge_ip }}:9428"
+
+meilisearch_role: build
+meilisearch_max_indexing_memory: "16GiB"
+meilisearch_max_indexing_threads: 8
+meilisearch_memory_high: "42G"
+meilisearch_memory_max: "48G"

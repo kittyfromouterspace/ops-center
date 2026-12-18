@@ -1,0 +1,34 @@
+---
+# Ansible-lint configuration for ops_center infrastructure
+# Run: ansible-lint infrastructure/
+
+profile: min
+
+exclude_paths:
+  - infrastructure/inventories/
+  - infrastructure/group_vars/
+
+skip_list:
+  # Style/formatting noise — fix these opportunistically, not in precommit
+  - yaml[truthy]
+  - yaml[line-length]
+  - yaml[new-line-at-end-of-file]
+  - yaml[empty-lines]
+  - yaml[trailing-spaces]
+  - name[casing]
+  - name[prefix]
+  - var-naming[no-role-prefix]
+  - var-naming[casing]
+  - jinja[spacing]
+
+warn_list:
+  # Allow these to pass precommit but still surface in output
+  - fqcn[action-core]
+  - fqcn[action]
+  - command-instead-of-shell
+  - command-instead-of-module
+  - no-changed-when
+  - risky-shell-pipe
+  - ignore-errors
+  - partial-become[task]
+  - template[no-extension]

@@ -1,0 +1,17 @@
+---
+# B-194: install the fusebox meili ZFS-replication SSH-pipe credentials.
+# Deploys (on every server): the fusebox-readable private key, the forced-command
+# `zfs recv`-only wrapper, root's authorized_keys entry, and the refreshed fusebox
+# sudoers (zfs send/recv + meilisearch systemctl). Additive + idempotent — does
+# NOT touch the running meili containers or any data.
+#
+#   ansible-playbook playbooks/setup-meili-replication.yml \
+#     --tags meili_replication,sudoers
+
+- name: Set up meili ZFS-replication transport credentials
+  hosts: "{{ target | default('servers') }}"
+  become: true
+  vars_files:
+    - "{{ playbook_dir }}/../group_vars/vault.yml"
+  roles:
+    - role: fusebox

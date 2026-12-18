@@ -1,0 +1,28 @@
+---
+# Default image settings
+firecracker_image_name: "base"
+firecracker_image_base: "alpine:3.21"
+firecracker_image_size_mb: 1024
+firecracker_image_output_dir: "/var/lib/firecracker/rootfs"
+firecracker_image_force_build: false
+
+# B-1422: floor for the built image's ACTUALLY-ALLOCATED bytes, used by the
+# pre-promotion verify. A real runtime-base is ~19 MiB; a sparse-empty file that
+# still passes a naive size check is ~1 KiB. 4 MiB sits clearly between them.
+firecracker_image_min_alloc_bytes: 4194304
+firecracker_image_layers: []
+
+# Layer file source settings
+# Override these when building on a remote server (e.g., production)
+firecracker_project_root: "{{ playbook_dir }}/../.."
+firecracker_image_remote_src: false
+
+# Init script settings (used by init.j2 template). The per-host fc-bridge
+# IP comes from inventories/production/hosts.yml; this default is only a
+# test-bench fallback and never applies in prod.
+firecracker_bridge_ip: "{{ fc_bridge_ip | default('172.20.1.1') }}/24"
+firecracker_backend_install_path: "/opt/app"
+# B-2848 (H9): retired — images no longer bake a fleet authorized_keys
+# (per-VM keys are injected at start by fusebox). Kept for the variable's
+# history; do not reference it for image builds.
+# firecracker_ssh_key: "/var/lib/firecracker/ssh/exec_key"

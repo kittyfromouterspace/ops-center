@@ -1,0 +1,15 @@
+---
+# Targeted: re-apply the victorialogs role (config, service unit, restart).
+# Use after editing roles/victorialogs/ — avoids the full site.yml.
+#
+# Per playbook §06 (extending-infrastructure), targeted playbooks exist
+# for roles that need frequent standalone iteration.
+
+# `core`, same as site.yml — NOT `all`: `all` includes vm2 (the scraper box, no
+# fc-bridge), where the role created a victorialogs user and unpacked the
+# binary before failing on `fc_bridge_ip` (2026-09-30, cleaned up by hand).
+- name: Refresh VictoriaLogs service config
+  hosts: core
+  become: true
+  roles:
+    - victorialogs

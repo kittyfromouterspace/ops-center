@@ -1,0 +1,433 @@
+#!/usr/bin/env python3
+"""meili-warm: carry the Meilisearch page cache across a clone-adopt (B-1958).
+
+Every meili activation clones a fresh snapshot, so the new files are new inodes
+with an empty page cache and the first searches fault the index in from disk one
+page at a time. This helper records which pages of the OUTGOING clone are
+resident (`map`, run by fusebox just before it stops Meili) and reads the same
+ranges of the INCOMING clone (`warm`, started by fusebox as a transient unit right
+after the new clone is mounted), so the host returns to the search pool warm.
+
+Fixed paths, no arguments beyond the verb: fusebox runs this through sudo and
+the sudoers grant is an exact argv. Index directories are stable across
+snapshots (the served set is a clone of the builder's data.ms), so a map taken on
+one clone applies to the next. Pages LMDB rewrote since then live at new offsets
+the map cannot know; on the B-1939 trial the map still covered 62-81% of them.
+
+  meili-warm map    # mincore the live data dir -> /var/lib/meili-warm/residency.json
+                    # + refresh the query pool from the (still warm) outgoing Meili
+  meili-warm warm   # pread the mapped ranges, then replay production-shaped
+                    # searches until latency settles -> /var/lib/meili-warm/status.json
+
+Why both: the pread pass alone was measured live (2026-10-12, server4) at p99
+6.3 s right after adopt against 0.56 s warm. LMDB relocates rewritten pages and a
+short-lived outgoing clone only ever touched a few GB, so the map misses most of
+the hot set. Real searches fault in exactly the pages searches need; on every
+measurement the second pass was fully warm. The replay runs while the host is
+still OUT of the pool (the controller waits for status `done`), so no customer
+search pays for it.
+
+Exit status is 0 on success. Failures are written to status.json; fusebox treats
+any failure as "not warmed" and never blocks an activation on this helper.
+"""
+
+import ctypes
+import json
+import os
+import random
+import re
+import sys
+import time
+import urllib.error
+import urllib.request
+from concurrent.futures import ThreadPoolExecutor
+
+# Overridable for local testing only: sudo resets the environment, so the
+# fusebox grant always runs against these defaults.
+DATA_DIR = os.environ.get("MEILI_WARM_DATA_DIR", "/var/lib/meilisearch/data")
+STATE_DIR = os.environ.get("MEILI_WARM_STATE_DIR", "/var/lib/meili-warm")
+ENV_FILE = os.environ.get("MEILI_WARM_ENV_FILE", "/etc/meilisearch.env")
+MAP_PATH = os.path.join(STATE_DIR, "residency.json")
+STATUS_PATH = os.path.join(STATE_DIR, "status.json")
+QUERIES_PATH = os.path.join(STATE_DIR, "queries.json")
+
+PAGE = os.sysconf("SC_PAGE_SIZE")
+# Coalesce adjacent runs into reads of at most this many bytes.
+CHUNK = 1 << 20
+# Leave the host's other tenants (PostgreSQL shares the pool) most of the IO.
+WORKERS = 8
+
+# --- query replay -------------------------------------------------------------
+# The indexes to warm: exactly what example_app's searches fan out over. example_app's
+# builder publishes that set into Meili itself (`meta_serving_set/live`,
+# ExampleApp.Search.ServingSetPublisher), so it ships with the very snapshot being
+# warmed. If it is absent (an older snapshot), fall back to the superset of every
+# index under these prefixes: its tenant shards and the Gold projections it
+# substitutes per jurisdiction (61 against 32 live on 2026-10-12).
+SEARCH_PREFIXES = ("trademarks_", "marks_gold_")
+SERVING_SET_PATH = "/indexes/meta_serving_set/documents/live"
+FACETS = ["jurisdiction", "status", "mark_type"]
+# Queries per pass, drawn fresh from the pool each pass so a pass measures the
+# index in general, not a cache of the previous pass's own pages.
+PASS_SIZE = int(os.environ.get("MEILI_WARM_PASS_SIZE", "120"))
+REPLAY_CONC = 4
+MIN_PASSES, MAX_PASSES = 2, 8
+# Stop when a pass is already this fast at p95 ...
+WARM_P95_MS = 750
+# ... or improved on the previous pass by less than 20%.
+SETTLE_RATIO = 0.8
+REPLAY_MAX_S = float(os.environ.get("MEILI_WARM_REPLAY_MAX_S", "600"))
+HEALTH_WAIT_S = float(os.environ.get("MEILI_WARM_HEALTH_WAIT_S", "600"))
+POOL_MAX = 800
+POOL_REFRESH_S = 30
+
+_LOW_BIT = bytes(i & 1 for i in range(256))
+
+_libc = ctypes.CDLL("libc.so.6", use_errno=True)
+_libc.mincore.argtypes = [ctypes.c_void_p, ctypes.c_size_t, ctypes.c_char_p]
+
+
+def write_json(path, obj):
+    os.makedirs(STATE_DIR, mode=0o755, exist_ok=True)
+    tmp = path + ".tmp"
+    with open(tmp, "w") as f:
+        json.dump(obj, f, separators=(",", ":"))
+    os.chmod(tmp, 0o644)
+    os.replace(tmp, path)
+
+
+def data_files():
+    for root, _dirs, files in os.walk(DATA_DIR):
+        for name in files:
+            if name == "data.mdb":
+                yield os.path.join(root, name)
+
+
+def resident_runs(path):
+    """[[first_page, n_pages], ...] of the file's resident pages (mmap + mincore)."""
+    size = os.path.getsize(path)
+    if size == 0:
+        return []
+    npages = (size + PAGE - 1) // PAGE
+    libc = _libc
+    libc.mmap.restype = ctypes.c_void_p
+    libc.mmap.argtypes = [ctypes.c_void_p, ctypes.c_size_t, ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_long]
+    libc.munmap.argtypes = [ctypes.c_void_p, ctypes.c_size_t]
+    PROT_READ, MAP_SHARED = 1, 1
+    fd = os.open(path, os.O_RDONLY)
+    try:
+        addr = libc.mmap(None, size, PROT_READ, MAP_SHARED, fd, 0)
+        if addr in (None, ctypes.c_void_p(-1).value):
+            raise OSError(ctypes.get_errno(), "mmap failed: " + path)
+        try:
+            vec = ctypes.create_string_buffer(npages)
+            if libc.mincore(addr, size, vec) != 0:
+                raise OSError(ctypes.get_errno(), "mincore failed: " + path)
+            raw = vec.raw
+        finally:
+            libc.munmap(addr, size)
+    finally:
+        os.close(fd)
+
+    # Only the low bit of each mincore byte means "resident". Normalise to 0/1
+    # and let the regex engine find the runs: a Python loop over the ~70M pages
+    # of a full index takes minutes, this takes seconds.
+    bits = raw.translate(_LOW_BIT)
+    return [[m.start(), m.end() - m.start()] for m in re.finditer(rb"\x01+", bits)]
+
+
+def cmd_map():
+    t0 = time.time()
+    files, total = {}, 0
+    for path in data_files():
+        runs = resident_runs(path)
+        if runs:
+            files[os.path.relpath(path, DATA_DIR)] = runs
+            total += sum(n for _s, n in runs) * PAGE
+    write_json(
+        MAP_PATH,
+        {"captured_at": int(time.time()), "page_size": PAGE, "resident_bytes": total, "files": files},
+    )
+    pool = refresh_pool()
+    print(
+        json.dumps(
+            {"files": len(files), "resident_bytes": total, "queries": pool, "secs": round(time.time() - t0, 1)}
+        )
+    )
+
+
+# --- query replay -------------------------------------------------------------
+
+
+def meili_endpoint():
+    """(base_url, master_key) from the unit's env file. Never logged."""
+    env = {}
+    with open(ENV_FILE) as f:
+        for line in f:
+            line = line.strip()
+            if line and not line.startswith("#") and "=" in line:
+                k, v = line.split("=", 1)
+                env[k.strip()] = v.strip().strip('"').strip("'")
+    return "http://" + env.get("MEILI_HTTP_ADDR", "127.0.0.1:7700"), env["MEILI_MASTER_KEY"]
+
+
+def call(base, key, path, body=None, timeout=60):
+    data = json.dumps(body).encode() if body is not None else None
+    req = urllib.request.Request(
+        base + path,
+        data=data,
+        method="POST" if data is not None else "GET",
+        headers={"Authorization": "Bearer " + key, "Content-Type": "application/json"},
+    )
+    with urllib.request.urlopen(req, timeout=timeout) as r:
+        return json.load(r)
+
+
+def search_uids(base, key):
+    """(uids, source): example_app's published live set when present, else the superset."""
+    res = call(base, key, "/indexes?limit=1000").get("results", [])
+    existing = {i["uid"] for i in res}
+    superset = sorted(u for u in existing if u.startswith(SEARCH_PREFIXES))
+    try:
+        published = call(base, key, SERVING_SET_PATH, timeout=10).get("uids") or []
+    except (OSError, ValueError, urllib.error.URLError):
+        published = []
+    live = sorted(u for u in published if u in existing)
+    return (live, "published") if live else (superset, "superset")
+
+
+def federated_body(uids, q, facets=True, fields=None):
+    """example_app's federated search shape (captured from production, B-1939)."""
+    queries = []
+    for u in uids:
+        sq = {
+            "indexUid": u,
+            "q": q,
+            "attributesToHighlight": ["mark_text", "owner_name"],
+            "highlightPreTag": "",
+            "highlightPostTag": "",
+        }
+        if fields:
+            sq["attributesToRetrieve"] = fields
+        queries.append(sq)
+    fed = {"offset": 0, "limit": 50}
+    if facets:
+        fed["facetsByIndex"] = {u: FACETS for u in uids}
+        fed["mergeFacets"] = {}
+    return {"federation": fed, "queries": queries}
+
+
+def variants(text):
+    """Query shapes users type: the full name, its first word, 3/5-char prefixes."""
+    t = (text or "").strip()
+    if len(t) < 2:
+        return []
+    w = t.split()[0]
+    out = {t[:60], w}
+    if len(w) > 3:
+        out.add(w[:3])
+    if len(w) > 5:
+        out.add(w[:5])
+    return [v for v in out if sum(c.isalnum() for c in v) >= 2]
+
+
+def load_pool():
+    try:
+        with open(QUERIES_PATH) as f:
+            pool = json.load(f)
+        return [q for q in pool if isinstance(q, str)]
+    except (OSError, ValueError):
+        return []
+
+
+def harvest(base, key, uids, timeout_s):
+    """Real mark names: ONE non-federated multi-search, a placeholder query per
+    index at a random offset (inside Meili's default 1000-hit window). Cheap on a
+    warm Meili and spread across every index, unlike prefix searches, whose top
+    hits are punctuation-heavy oddities ("+G", "B.")."""
+    queries = [
+        {"indexUid": u, "q": "", "offset": random.randrange(0, 950), "limit": 15, "attributesToRetrieve": ["mark_text"]}
+        for u in uids
+    ]
+    try:
+        r = call(base, key, "/multi-search", {"queries": queries}, timeout_s)
+    except (OSError, ValueError, urllib.error.URLError):
+        return []
+    found = []
+    for res in r.get("results", []):
+        for hit in res.get("hits", []):
+            found.extend(variants(hit.get("mark_text")))
+    random.shuffle(found)
+    return found
+
+
+def refresh_pool():
+    """Best-effort: top up the query pool from the running (outgoing, warm) Meili."""
+    try:
+        base, key = meili_endpoint()
+        uids, _source = search_uids(base, key)
+        fresh = harvest(base, key, uids, POOL_REFRESH_S) if uids else []
+        pool = list(dict.fromkeys(fresh + load_pool()))[:POOL_MAX]
+        if pool:
+            write_json(QUERIES_PATH, pool)
+        return len(pool)
+    except Exception as e:  # noqa: BLE001 — the map must never fail on this
+        return "skipped: " + repr(e)
+
+
+def pct(sorted_ms, p):
+    return sorted_ms[min(len(sorted_ms) - 1, int(p * len(sorted_ms)))]
+
+
+def settled(passes):
+    """Has latency stopped improving? `passes` = [{"p95": ms, ...}, ...]."""
+    if not passes:
+        return False
+    if passes[-1]["p95"] <= WARM_P95_MS:
+        return True
+    if len(passes) < MIN_PASSES:
+        return False
+    return passes[-1]["p95"] >= SETTLE_RATIO * passes[-2]["p95"]
+
+
+def wait_healthy(base, key, deadline):
+    while time.time() < deadline:
+        try:
+            if call(base, key, "/health", timeout=5).get("status") == "available":
+                return True
+        except (OSError, ValueError, urllib.error.URLError):
+            pass
+        time.sleep(2)
+    return False
+
+
+def run_pass(base, key, uids, queries, facets):
+    def one(q):
+        t = time.perf_counter()
+        try:
+            call(base, key, "/multi-search", federated_body(uids, q, facets), 60)
+            ok = True
+        except (OSError, ValueError, urllib.error.URLError):
+            ok = False
+        return (time.perf_counter() - t) * 1000, ok
+
+    with ThreadPoolExecutor(max_workers=REPLAY_CONC) as ex:
+        res = list(ex.map(one, queries))
+    lat = sorted(ms for ms, _ok in res)
+    return {
+        "n": len(res),
+        "errors": sum(1 for _ms, ok in res if not ok),
+        "p50": round(pct(lat, 0.5)),
+        "p95": round(pct(lat, 0.95)),
+        "p99": round(pct(lat, 0.99)),
+    }
+
+
+def replay(status):
+    """Warm the incoming Meili with real-shaped searches until latency settles."""
+    t0 = time.time()
+    out = {"passes": []}
+    status["replay"] = out
+    try:
+        base, key = meili_endpoint()
+        if not wait_healthy(base, key, t0 + HEALTH_WAIT_S):
+            out["outcome"] = "skipped: meili not healthy"
+            return
+        uids, out["index_set"] = search_uids(base, key)
+        if not uids:
+            out["outcome"] = "skipped: no search indexes"
+            return
+        pool = load_pool() or list(dict.fromkeys(harvest(base, key, uids, 60)))
+        if not pool:
+            out["outcome"] = "skipped: empty query pool"
+            return
+        out["pool"], out["indexes"] = len(pool), len(uids)
+
+        # Facets need the attributes filterable on every index; an index that
+        # is not (yet) set up that way would 400 every request. Probe once.
+        facets = True
+        try:
+            call(base, key, "/multi-search", federated_body(uids, pool[0], True), 120)
+        except urllib.error.HTTPError:
+            facets = False
+        out["facets"] = facets
+
+        while len(out["passes"]) < MAX_PASSES and time.time() - t0 < REPLAY_MAX_S:
+            sample = random.sample(pool, min(PASS_SIZE, len(pool)))
+            out["passes"].append(run_pass(base, key, uids, sample, facets))
+            write_json(STATUS_PATH, status)
+            if settled(out["passes"]):
+                out["outcome"] = "settled"
+                break
+        else:
+            out["outcome"] = "capped"
+    except Exception as e:  # noqa: BLE001 — warming never fails an activation
+        out["outcome"] = "skipped: " + repr(e)
+    finally:
+        out["secs"] = round(time.time() - t0, 1)
+
+
+def jobs_for(path, runs, page):
+    """Coalesce runs into (path, offset, length) reads of at most CHUNK bytes."""
+    for start, n in runs:
+        off, end = start * page, (start + n) * page
+        while off < end:
+            length = min(CHUNK, end - off)
+            yield (path, off, length)
+            off += length
+
+
+def read_range(job):
+    path, off, length = job
+    try:
+        fd = os.open(path, os.O_RDONLY)
+    except FileNotFoundError:
+        return 0
+    try:
+        return len(os.pread(fd, length, off))
+    finally:
+        os.close(fd)
+
+
+def cmd_warm():
+    t0 = time.time()
+    status = {"state": "running", "started_at": int(t0)}
+    write_json(STATUS_PATH, status)
+    try:
+        with open(MAP_PATH) as f:
+            m = json.load(f)
+        page = m.get("page_size", PAGE)
+        jobs = []
+        for rel, runs in m["files"].items():
+            path = os.path.join(DATA_DIR, rel)
+            if os.path.exists(path):
+                jobs.extend(jobs_for(path, runs, page))
+        with ThreadPoolExecutor(max_workers=WORKERS) as pool:
+            read = sum(pool.map(read_range, jobs, chunksize=64))
+        secs = time.time() - t0
+        status.update(
+            map_captured_at=m.get("captured_at"),
+            mapped_bytes=m.get("resident_bytes"),
+            read_bytes=read,
+            secs=round(secs, 1),
+            mb_per_s=round(read / 1e6 / secs, 1) if secs > 0 else None,
+        )
+    except Exception as e:  # noqa: BLE001 — a missing/broken map still gets the replay
+        status.update(pread_error=repr(e))
+    try:
+        status["phase"] = "replay"
+        write_json(STATUS_PATH, status)
+        replay(status)
+        status.pop("phase", None)
+        status.update(state="done", finished_at=int(time.time()), total_secs=round(time.time() - t0, 1))
+    except Exception as e:  # noqa: BLE001 — any failure is reported, never raised to systemd
+        status.update(state="failed", finished_at=int(time.time()), error=repr(e))
+    write_json(STATUS_PATH, status)
+    print(json.dumps(status))
+
+
+if __name__ == "__main__":
+    verbs = {"map": cmd_map, "warm": cmd_warm}
+    if len(sys.argv) != 2 or sys.argv[1] not in verbs:
+        sys.exit("usage: meili-warm map|warm")
+    verbs[sys.argv[1]]()

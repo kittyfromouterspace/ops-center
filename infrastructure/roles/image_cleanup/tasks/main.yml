@@ -1,0 +1,35 @@
+---
+- name: Install cleanup-firecracker-images script
+  ansible.builtin.copy:
+    src: cleanup-firecracker-images
+    dest: /usr/local/bin/cleanup-firecracker-images
+    owner: root
+    group: root
+    mode: "0755"
+
+- name: Install cleanup systemd service
+  ansible.builtin.copy:
+    src: cleanup-firecracker-images.service
+    dest: /etc/systemd/system/cleanup-firecracker-images.service
+    owner: root
+    group: root
+    mode: "0644"
+  notify: Reload systemd
+
+- name: Install cleanup systemd timer
+  ansible.builtin.copy:
+    src: cleanup-firecracker-images.timer
+    dest: /etc/systemd/system/cleanup-firecracker-images.timer
+    owner: root
+    group: root
+    mode: "0644"
+  notify:
+    - Reload systemd
+    - Restart cleanup timer
+
+- name: Enable and start cleanup timer
+  ansible.builtin.systemd:
+    name: cleanup-firecracker-images.timer
+    state: started
+    enabled: true
+    daemon_reload: true

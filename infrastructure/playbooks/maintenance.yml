@@ -1,0 +1,52 @@
+---
+# Maintenance Mode Playbook
+#
+# Drains traffic from a server by disabling backends in HAProxy,
+# stops VMs, then re-enables when ready. Fusebox updates HAProxy
+# backend config when VMs start.
+#
+# Usage:
+#   ansible-playbook playbooks/maintenance.yml -e target=server1 -e target_state=drain
+#   ansible-playbook playbooks/maintenance.yml -e target=server1 -e target_state=ready
+
+- name: Server maintenance mode
+  hosts: "{{ target | default('no_hosts') }}"
+  become: true
+  vars:
+    target_state: drain
+
+  tasks:
+    # --- Drain tasks ---
+    - name: Disable HAProxy backends (stop routing to this server)
+      ansible.builtin.shell: |
+        echo "disable server" | socat stdio /run/haproxy/admin.sock || true
+      when: target_state == 'drain'
+      changed_when: true
+
+    - name: Wait for connections to drain
+      ansible.builtin.pause:
+        seconds: 30
+      when: target_state == 'drain'
+
+    - name: Stop all VMs on this server
+      ansible.builtin.shell:
+        cmd: |
+          for svc in $(systemctl list-units --type=service --state=active 'fusebox-vm-*' --no-legend | awk '{print $1}'); do
+            echo "Stopping: $svc"
+            systemctl stop "$svc" || true
+          done
+      when: target_state == 'drain'
+
+    # --- Ready tasks ---
+    - name: Start all project VMs
+      ansible.builtin.shell:
+        cmd: |
+          # Restart Fusebox — it will re-adopt or re-create VMs
+          # and update HAProxy backend config for healthy services
+          systemctl restart fusebox
+      when: target_state == 'ready'
+
+    - name: Wait for health checks to pass
+      ansible.builtin.pause:
+        seconds: 30
+      when: target_state == 'ready'

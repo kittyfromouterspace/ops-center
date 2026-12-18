@@ -1,0 +1,42 @@
+---
+# Fetch each user's keys on the controller, then install on the target.
+# https://github.com/<user>.keys returns the user's current public keys, one
+# per line (404 for an unknown user → the lookup fails the play, loudly).
+
+- name: Fetch public keys from GitHub (on the controller)
+  ansible.builtin.set_fact:
+    github_ssh_fetched_keys: >-
+      {{ (github_ssh_fetched_keys | default({}))
+         | combine({item: lookup('ansible.builtin.url',
+                                 'https://github.com/' ~ item ~ '.keys',
+                                 split_lines=True, wantlist=True)}) }}
+  # wantlist=True: without it lookup() flattens the lines into ONE comma-joined
+  # string and the install template would iterate characters.
+  loop: "{{ github_ssh_key_users }}"
+
+- name: Assert every GitHub user actually has keys
+  ansible.builtin.assert:
+    that: github_ssh_fetched_keys[item] | length > 0
+    fail_msg: "https://github.com/{{ item }}.keys returned no keys — typo'd username?"
+  loop: "{{ github_ssh_key_users }}"
+
+- name: Install GitHub user keys
+  ansible.posix.authorized_key:
+    user: "{{ github_ssh_key_account }}"
+    # One key per line; the github:<user> comment ties each key to its origin
+    # (audit + the removal task below keys off it).
+    key: |
+      {% for key in github_ssh_fetched_keys[item] %}
+      {{ key }} github:{{ item }}
+      {% endfor %}
+    state: present
+  loop: "{{ github_ssh_key_users }}"
+
+- name: Remove keys of off-boarded GitHub users
+  # By comment marker, not by fetched key content — off-boarding must work even
+  # after the GitHub account (and its .keys URL) is gone.
+  ansible.builtin.lineinfile:
+    path: "{{ github_ssh_key_authorized_keys_path }}"
+    regexp: '\sgithub:{{ item }}$'
+    state: absent
+  loop: "{{ github_ssh_key_absent_users }}"

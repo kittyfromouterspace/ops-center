@@ -1,0 +1,374 @@
+#!/bin/sh
+# B-822: report this host's facts to ops_center.
+#
+# For hosts that do NOT run fusebox (db_voters), which therefore produce none of
+# the B-434 host-facts feed. Posts the same shape Fusebox.HostFacts does, so the
+# existing ingest, the existing HostFact rows and ControlPlaneUnitFailed all work
+# unchanged — this fills a gap in coverage, it does not add a second model.
+#
+# Also carries a `server` block so a host with no `servers` row registers itself
+# on first report. Without that the ingest 404s and the host can never become
+# visible, which is exactly the state server3 was in while its offsite backups
+# were failing nightly.
+#
+# Managed by Ansible (role: host_facts_reporter).
+set -eu
+
+URL={{ host_facts_reporter_url }}
+TOKEN={{ host_facts_reporter_token }}
+SERVER_NAME={{ inventory_hostname }}
+
+[ -n "$TOKEN" ] || { echo "no INTERNAL_API_TOKEN configured; not reporting" >&2; exit 0; }
+
+json_escape() { printf '%s' "$1" | sed 's/\\/\\\\/g; s/"/\\"/g'; }
+
+# --- mounts: df, in the shape the ingest expects -----------------------------
+#
+# Deduplicated by mount TARGET, not by the path we asked about: several
+# interesting paths often live on one filesystem (on server3 /var/backups is
+# just a directory on /), and df resolves each to the same target. Reporting it
+# twice is noise that makes the row look wrong at a glance.
+mounts=""
+seen_targets=""
+{% for m in host_facts_reporter_mounts %}
+t=""
+if df -B1 --output=target,size,used,avail,pcent {{ m }} >/dev/null 2>&1; then
+    line=$(df -B1 --output=target,size,used,avail,pcent {{ m }} | tail -1)
+    t=$(echo "$line" | awk '{print $1}')
+    case " ${seen_targets} " in
+        *" ${t} "*) t="" ;;
+        *) seen_targets="${seen_targets} ${t}" ;;
+    esac
+fi
+if [ -n "${t:-}" ]; then
+    s=$(echo "$line" | awk '{print $2}')
+    u=$(echo "$line" | awk '{print $3}')
+    a=$(echo "$line" | awk '{print $4}')
+    p=$(echo "$line" | awk '{gsub(/%/,"",$5); print $5}')
+    entry="{\"mount\":\"${t}\",\"total_bytes\":${s},\"used_bytes\":${u},\"avail_bytes\":${a},\"pct\":${p}}"
+    mounts="${mounts:+${mounts},}${entry}"
+fi
+{% endfor %}
+
+# --- watched units: explicit state, not just "failed" ------------------------
+units=""
+{% for u in host_facts_reporter_units %}
+if systemctl list-unit-files {{ u }} >/dev/null 2>&1; then
+    st=$(systemctl is-active {{ u }} 2>/dev/null || true)
+    [ -n "$st" ] || st=unknown
+    units="${units:+${units},}\"{{ u }}\":\"${st}\""
+fi
+{% endfor %}
+
+# Every unit systemd currently considers failed.
+failed=""
+for f in $(systemctl list-units --state=failed --no-legend --plain 2>/dev/null | awk '{print $1}'); do
+    failed="${failed:+${failed},}\"$(json_escape "$f")\""
+done
+
+# --- the WHOLE running set, for default-deny ---------------------------------
+#
+# B-867. The block above answers "are the units we watch alive?". It structurally
+# cannot answer the mirror question — "what is running that nothing declares?" —
+# because the watch-list IS the declarations, so its residue is always empty.
+# That is the half `UndeclaredUnit` (B-836) exists for, and a host that reports
+# no running set is exempt from it by construction: the rule fails silent on an
+# empty list, deliberately, so one stale host cannot storm the fleet.
+#
+# server3 was in exactly that exempt state — it runs falcoctl-artifact-follow,
+# atd, multipathd and qemu-guest-agent, none of them declared and none of them
+# visible. We chose not to put fusebox on this host (2 cores, 3 GB, no ZFS, and
+# it carries a raft vote), so the reporter has to close the gap instead.
+#
+# Same shape fusebox sends, so the existing ingest normalises it unchanged and
+# no schema moves: [{"unit": ..., "fragment_path": ...}]. FragmentPath is what
+# makes the finding triageable — /etc/systemd/system means we installed it,
+# /usr/lib means the distro did.
+running=""
+for r in $(systemctl list-units --type=service --state=running --no-legend --plain 2>/dev/null | awk '{print $1}'); do
+    fp=$(systemctl show -p FragmentPath --value "$r" 2>/dev/null || true)
+    entry="{\"unit\":\"$(json_escape "$r")\",\"fragment_path\":\"$(json_escape "${fp:-}")\"}"
+    running="${running:+${running},}${entry}"
+done
+
+# --- offsite archives: a cached fact, never a live network call --------------
+#
+# B-840. `tarsnap --list-archives` is a ~7s network round trip and this script
+# runs every {{ host_facts_reporter_interval }}, so the listing has its own
+# hourly timer (`tarsnap-archive-scan`, role db_backup) that writes the JSON we
+# just read here. Absent file = this host does not report archives at all, which
+# is NOT the same as "no archives" and must stay distinguishable downstream.
+archives="null"
+{% if host_facts_reporter_archive_cache %}
+if [ -r {{ host_facts_reporter_archive_cache }} ]; then
+    archives=$(tr -d '\n' < {{ host_facts_reporter_archive_cache }})
+    # A truncated or half-written cache must not corrupt the whole payload.
+    case "$archives" in
+        \{*\}) ;;
+        *) archives="null" ;;
+    esac
+fi
+{% endif %}
+
+# --- pending updates + kernel activation gap (B-1482) ------------------------
+#
+# The fusebox hosts get this from `Fusebox.HostFacts.updates/0`. A non-fusebox
+# host had no way to report it at all, so server3 was ABSENT from
+# HostUpdatesPending while carrying a PG replica, a raft vote and every offsite
+# backup — and absence from a rule reads exactly like passing it.
+#
+# Same two halves fusebox assembles: kernel running-vs-installed, measured here
+# because the host is the only thing that knows, merged with the hourly
+# `fleet-package-scan` output. `kernel_stale` is decided HERE, next to the
+# evidence, and is null when either side is unknown — "I could not tell" must
+# not read as "up to date".
+#
+# python3 rather than sed-splicing two JSON documents: a half-merged payload
+# would be rejected wholesale and this host would silently stop reporting
+# anything, which is a worse failure than the gap it closes. Guaranteed present
+# — these hosts already require it for Ansible itself.
+updates="null"
+if command -v python3 >/dev/null 2>&1; then
+    updates=$(
+        KERNEL_RUNNING="$(uname -r 2>/dev/null || true)" \
+        KERNEL_INSTALLED="$(ls -1 /boot/vmlinuz-* 2>/dev/null | sed 's|.*vmlinuz-||' | sort -V | tail -1)" \
+        SCAN_FILE="{{ host_facts_reporter_package_scan | default('/var/lib/fusebox/package-status.json') }}" \
+        python3 - <<'PY' 2>/dev/null || echo "null"
+import json, os
+
+running = os.environ.get("KERNEL_RUNNING") or None
+installed = os.environ.get("KERNEL_INSTALLED") or None
+
+out = {
+    "reboot_required": os.path.exists("/var/run/reboot-required"),
+    "reboot_required_pkgs": [],
+    "kernel_running": running,
+    "kernel_installed": installed,
+    # null, not false, when either side is unknown.
+    "kernel_stale": (running != installed) if (running and installed) else None,
+}
+
+try:
+    with open("/var/run/reboot-required.pkgs") as fh:
+        out["reboot_required_pkgs"] = sorted({ln.strip() for ln in fh if ln.strip()})
+except OSError:
+    pass
+
+# The scan file is already the shape fusebox merges in. Absent means the scan is
+# not installed here; a parse failure means it is mid-write. Neither invents a
+# count — the consumer distinguishes "no data" from "nothing pending" on the
+# ABSENCE of upgradable_count, so emitting a zero here would be a false clean.
+try:
+    with open(os.environ["SCAN_FILE"]) as fh:
+        scan = json.load(fh)
+    if isinstance(scan, dict):
+        out.update(scan)
+        # The two derived fields Fusebox.HostFacts adds (package_scan/0). The
+        # raw file carries only `generated_at`, so without them the planner
+        # read server3's fresh hourly scan as "no package_scan_age_s at all",
+        # every count as UNKNOWN, and never planned an apply_updates step —
+        # four host_vulnerable advisories sat un-actionable (2026-10-07).
+        generated = scan.get("generated_at")
+        out["package_scan_generated_at"] = generated
+        out["package_scan_age_s"] = None
+        if isinstance(generated, str):
+            try:
+                from datetime import datetime, timezone
+                at = datetime.fromisoformat(generated.replace("Z", "+00:00"))
+                out["package_scan_age_s"] = int((datetime.now(timezone.utc) - at).total_seconds())
+            except ValueError:
+                pass
+except (OSError, ValueError, KeyError):
+    pass
+
+print(json.dumps(out))
+PY
+    )
+    case "$updates" in
+        \{*\}) ;;
+        *) updates="null" ;;
+    esac
+fi
+
+# --- installed inventory, so this host can be VULNERABILITY-scanned (B-1479) -
+#
+# `HostPackageScan` reaches the fusebox hosts by RPC. A non-fusebox host had no
+# transport at all, so server3 — a PG replica, a raft vote and every offsite
+# backup — was excluded from vulnerability scanning entirely and carried the
+# same vulnerable python-pip as server4/5 while raising nothing.
+#
+# SOURCE packages, matching what fusebox reports: Canonical's advisories name
+# the source package and the source version that fixes it, and matching binary
+# names (libssh-4 for libssh) would silently match almost nothing.
+#
+# `os_release` rides alongside because the advisory feed is chosen BY RELEASE —
+# OVAL is per-codename, OSV keys Ubuntu on version_id. A package list without a
+# release cannot be scanned; the consumer refuses rather than guessing.
+#
+# ~17 KB for server3's 608 packages on every report. Deliberately unconditional:
+# gating on change would make an absent key mean "unchanged" rather than "none",
+# and absent-reading-as-empty is the bug this whole programme keeps finding.
+packages="{}"
+python_packages="{}"
+os_release="{}"
+if command -v python3 >/dev/null 2>&1; then
+    inventory=$(
+        python3 - <<'PY' 2>/dev/null || echo ""
+import glob, json, os, subprocess
+
+def dpkg():
+    out = subprocess.run(
+        ["dpkg-query", "-W", "-f=${source:Package}|${source:Version}\n"],
+        capture_output=True, text=True, timeout=60,
+    )
+    if out.returncode != 0:
+        return None
+    pkgs = {}
+    for line in out.stdout.splitlines():
+        name, _, version = line.strip().partition("|")
+        if name and version:
+            pkgs[name] = version
+    return pkgs
+
+def pip():
+    # dist-info directory names, never `pip list` — B-1480 removes pip from
+    # these hosts and an inventory that invoked it would stop working while the
+    # packages it reports are still installed.
+    pkgs = {}
+    for root in glob.glob("/usr/local/lib/python3*/dist-packages") + \
+                glob.glob("/usr/local/lib/python3*/site-packages"):
+        for entry in glob.glob(os.path.join(root, "*.dist-info")) + \
+                     glob.glob(os.path.join(root, "*.egg-info")):
+            stem = os.path.basename(entry)
+            for suffix in (".dist-info", ".egg-info"):
+                if stem.endswith(suffix):
+                    stem = stem[: -len(suffix)]
+            parts = stem.split("-")
+            # The version is the first hyphen-separated segment starting with a
+            # digit; names may contain hyphens (`ruamel.yaml-clib`), and
+            # splitting on the first one yields a real PyPI name at a version
+            # that does not exist — it resolves, and it is wrong.
+            idx = next((i for i, p in enumerate(parts) if i > 0 and p[:1].isdigit()), None)
+            if idx:
+                pkgs["-".join(parts[:idx])] = "-".join(parts[idx:])
+    return pkgs
+
+def os_release():
+    wanted = {"ID": "name", "VERSION_CODENAME": "codename", "VERSION_ID": "version_id"}
+    out = {}
+    try:
+        with open("/etc/os-release") as fh:
+            for line in fh:
+                key, _, value = line.strip().partition("=")
+                if key in wanted:
+                    out[wanted[key]] = value.strip('"')
+    except OSError:
+        pass
+    return out
+
+d = dpkg()
+# A dpkg failure emits NOTHING rather than an empty object: an empty inventory
+# would be scanned as a clean host.
+if d:
+    print(json.dumps({"packages": d, "python_packages": pip(), "os_release": os_release()},
+                     separators=(",", ":")))
+PY
+    )
+    if [ -n "$inventory" ]; then
+        packages=$(printf '%s' "$inventory" | python3 -c 'import json,sys; print(json.dumps(json.load(sys.stdin)["packages"],separators=(",",":")))' 2>/dev/null || echo "{}")
+        python_packages=$(printf '%s' "$inventory" | python3 -c 'import json,sys; print(json.dumps(json.load(sys.stdin)["python_packages"],separators=(",",":")))' 2>/dev/null || echo "{}")
+        os_release=$(printf '%s' "$inventory" | python3 -c 'import json,sys; print(json.dumps(json.load(sys.stdin)["os_release"],separators=(",",":")))' 2>/dev/null || echo "{}")
+    fi
+fi
+
+# --- the host's own identity, so it can register itself ----------------------
+WG_IP={{ wireguard_ip | default('') }}
+PUB_IP={{ ansible_host | default('') }}
+CLASS={{ host_class | default('db_voters') }}
+# B-3043: this reporter only runs on hosts WITHOUT fusebox (db_voters, project
+# nodes), so the kind it declares is `vm` unless the inventory says otherwise.
+HOST_TYPE={{ host_facts_reporter_host_type }}
+
+# B-1189: the host's hardware, measured rather than declared. A self-registered
+# host (B-822) previously landed a Server row with cpu_count/memory_gb/disk_gb
+# all nil, which made it invisible to capacity math: HostCapacity (B-1187) and
+# B-1021's `capacity = memory_gb - reservations - headroom` both start from
+# memory_gb, so a nil resolved to :unknown and the check silently failed open.
+# Measured here because the host is the only thing that actually knows, and an
+# inventory file drifts the moment a box is resized.
+CPU_COUNT=$(nproc 2>/dev/null || echo 0)
+MEM_GB=$(awk '/MemTotal/ {printf "%d", $2/1048576}' /proc/meminfo 2>/dev/null || echo 0)
+DISK_GB=$(df -BG --output=size / 2>/dev/null | tail -1 | tr -dc '0-9' || echo 0)
+
+payload=$(cat <<JSON
+{
+  "server_name": "${SERVER_NAME}",
+  "server": {
+    "hostname": "${SERVER_NAME}",
+    "ip_address": "${PUB_IP}",
+    "wireguard_ip": "${WG_IP}",
+    "host_type": "${HOST_TYPE}",
+    "metadata": {"class": "${CLASS}", "capabilities": {{ host_capabilities | default([]) | to_json }}},
+    "cpu_count": ${CPU_COUNT:-0},
+    "memory_gb": ${MEM_GB:-0},
+    "disk_gb": ${DISK_GB:-0}
+  },
+  "collected_at": "$(date -u +%Y-%m-%dT%H:%M:%SZ)",
+  "host_facts": {
+    "pools": [],
+    "datasets": [],
+    "mounts": [${mounts}],
+{# running_units is withheld for host classes with no ManagedService
+   declarations (host_facts_reporter_report_running_units). failed + watched
+   units are still reported; only the full inventory feeding UndeclaredUnit is
+   omitted. A Jinja comment, NOT a shell one — this block is inside the JSON
+   heredoc, where a `#` line is not a comment but a syntax error that `bash -n`
+   cannot see. #}
+    "services": {"units": {${units}}, "failed_units": [${failed}], "running_units": [{% if host_facts_reporter_report_running_units %}${running}{% endif %}]},
+    "archives": ${archives},
+    "updates": ${updates},
+    "packages": ${packages},
+    "python_packages": ${python_packages},
+    "os_release": ${os_release}
+  }
+}
+JSON
+)
+
+# B-1479: check the HTTP STATUS, not just curl's exit code.
+#
+# `curl` without `--fail` exits 0 for any response it managed to receive,
+# including a 400 or a 404. This unit therefore reported `Result=success` on
+# every run while ops_center was REJECTING the payload — found on vm2, which
+# posted a 400 every two minutes and looked healthy doing it.
+#
+# That is the same failure this whole programme keeps meeting from the other
+# side: a green signal that means "I did something", not "it worked". A
+# reporter whose only job is to deliver facts must fail loudly when they are
+# not accepted, or its liveness says nothing.
+#
+# The response body is captured and logged because ops_center's rejections are
+# specific and actionable ("server block needs ip_address and wireguard_ip"),
+# and losing them costs an SSH round trip to rediscover.
+response=$(mktemp)
+trap 'rm -f "$response"' EXIT
+
+status=$(curl -sS -m 15 -o "$response" -w '%{http_code}' \
+    -X POST "${URL}/api/internal/host_facts" \
+    -H "Authorization: Bearer ${TOKEN}" \
+    -H 'Content-Type: application/json' \
+    -d "$payload" 2>/dev/null) || status="000"
+
+case "$status" in
+    2*)
+        exit 0
+        ;;
+    000)
+        echo "host-facts-report: POST to ${URL} failed (no response)" >&2
+        exit 1
+        ;;
+    *)
+        echo "host-facts-report: ${URL} rejected the payload: HTTP ${status} $(head -c 200 "$response")" >&2
+        exit 1
+        ;;
+esac

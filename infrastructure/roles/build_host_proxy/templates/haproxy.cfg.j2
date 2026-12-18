@@ -1,0 +1,118 @@
+# {{ ansible_managed }}
+# Build-host egress proxy (B-278) — see roles/build_host_proxy/tasks/main.yml.
+# Backends are data-driven from groups['compute'] (the failover-eligible Patroni
+# leaders, which are also the OpsCenter serving hosts). db_voters (server3) is a
+# nofailover replica that can never lead, so it is intentionally NOT a PG backend.
+global
+    log /dev/log local0
+    # B-512/B-593: historically the build VMs reached Postgres THROUGH this proxy
+    # with NO PgBouncer in front (backend = Postgres :5432 direct), so the
+    # example_app build/parse app-side pools landed as real backend connections and
+    # 256 saturated during a rolling deploy's overlap → `tcp connect timeout` →
+    # crash loops (B-512). B-593 inserts a local PgBouncer in front of this proxy
+    # (VM → PgBouncer :6432 → this HAProxy 127.0.0.1:6543 → leader), so the app
+    # pool is multiplexed and the direct-connection count no longer tracks the
+    # app pool_size. Keep the generous maxconn regardless.
+    maxconn 4096
+    user haproxy
+    group haproxy
+    daemon
+
+defaults
+    mode    tcp
+    log     global
+    option  tcplog
+    # B-512: TCP keepalives on both sides so a dead peer (e.g. a crashed build
+    # VM whose app exited) is detected and its connection reaped in minutes
+    # rather than lingering the full `timeout client/server 1h` and holding a
+    # `maxconn` slot — that 1h linger is what kept the proxy saturated after the
+    # build VMs crashed, blocking their own restart.
+    option  tcpka
+    timeout connect 5s
+    timeout client  1h
+    timeout server  1h
+    timeout check   3s
+
+# --- PostgreSQL: follow the Patroni leader (internal, behind PgBouncer) ---
+# B-593: this frontend now binds LOOPBACK :6543, not the fc-bridge :6432. The
+# local PgBouncer (see build_host_proxy tasks) owns fc-bridge :6432 where the VMs'
+# DATABASE_URL points, and forwards here for leader-following. So PgBouncer's
+# databases.ini can be STATIC (→ 127.0.0.1:6543) — this HAProxy handles failover
+# via the /leader health check, no Patroni callback needed on a non-PG host.
+frontend pg_in
+    bind 127.0.0.1:6543
+    default_backend pg_leader
+
+backend pg_leader
+    # Only the leader answers /leader with 200; replicas return 503 → marked
+    # down → all traffic routes to the current leader, auto-following failover.
+    option httpchk GET /leader
+    http-check expect status 200
+    default-server inter 3s fall 2 rise 1 on-marked-down shutdown-sessions
+{% for host in groups['compute'] %}
+    server {{ host }} {{ hostvars[host].wireguard_ip }}:5432 check port 8008
+{% endfor %}
+
+# --- OpsCenter control-plane edge (honours the fusebox /etc/hosts hairpin) ---
+frontend ops_center_tls
+    bind {{ fc_bridge_ip }}:443
+    default_backend ops_center_edge
+
+backend ops_center_edge
+    option tcp-check
+    default-server inter 3s fall 2 rise 1 on-marked-down shutdown-sessions
+{% for host in groups['compute'] %}
+    server {{ host }} {{ hostvars[host].ansible_host }}:443 check
+{% endfor %}
+
+# --- Meilisearch: the local :7700 frontend a build host was missing (B-969) ---
+# On a COMPUTE host the meilisearch role writes this frontend into
+# /etc/haproxy/services.d/meilisearch.cfg (local + peer, active/active). A build
+# host is deliberately NOT in that serving pool, so the role skips it — and for a
+# year that was harmless, because a build host only ran `build`-role VMs and
+# example_app's runtime.exs sends web/indexer nodes straight at their node-local
+# :7701 (`meilisearch_local_first`).
+#
+# It stopped being harmless when build hosts started carrying `parse`/`compute`
+# VMs (B-383). Those roles are NOT local-first: runtime.exs deliberately routes
+# them at the shared `MEILISEARCH_HOST` frontend, which EnvBuilder emits as
+# http://{fc_bridge_ip}:7700. On server4/5 that resolves; on server6/7 nothing
+# was bound to :7700 at all, so every Meilisearch call from those VMs was
+# ECONNREFUSED — silently, for as long as such a VM has been scheduled here.
+#
+# So a build host gets the same :7700 contract as a serving host, backed by its
+# OWN indexer only. NO peer: a build host's index is its own shard build, and
+# fanning a build-host read out to the serving pair would answer from a
+# different dataset. The meilisearch role still owns the container and the
+# serving-pool config; this frontend is build-host-local, exactly like the PG
+# and OpsCenter-edge frontends above.
+#
+# Ports are mirrored in this role's defaults/main.yml rather than shared with
+# roles/meilisearch: build hosts are slated for retirement, so the cheap local
+# copy beats giving a temporary frontend a fleet-wide variable dependency.
+frontend ft_meilisearch
+    bind {{ fc_bridge_ip }}:{{ meilisearch_haproxy_port }}
+    default_backend be_meilisearch
+
+backend be_meilisearch
+    # httpchk in TCP mode, same as pg_leader above: HAProxy speaks HTTP on the
+    # check connection while proxying the payload as an opaque stream. Keeps the
+    # generous `timeout client/server 1h` from defaults, which large index
+    # payloads want.
+    option httpchk GET /health
+    http-check expect status 200
+    default-server inter 30s fall 3 rise 2
+{% if build_host_proxy_meili_upstream is defined and build_host_proxy_meili_upstream %}
+    # B-3118: this host runs no Meilisearch of its own any more, so its VMs'
+    # :7700 reads go to the index node (server7) over the mesh instead.
+    server meili-upstream {{ build_host_proxy_meili_upstream }}:{{ meilisearch_container_port }} check
+{% else %}
+    server meili-local {{ fc_bridge_ip }}:{{ meilisearch_container_port }} check
+{% endif %}
+
+# --- Local stats (host-only) ---
+listen stats
+    bind 127.0.0.1:8404
+    mode http
+    stats enable
+    stats uri /

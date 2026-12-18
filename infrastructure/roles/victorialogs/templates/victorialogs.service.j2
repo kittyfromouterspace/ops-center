@@ -1,0 +1,31 @@
+[Unit]
+Description=VictoriaLogs
+# -syslog.listenAddr.tcp binds the WireGuard IP, so order after the wg0 device
+# and network-online — otherwise VictoriaLogs crash-loops failing to bind while
+# wg0 is still coming up (2026-07-19: 1911 restarts during a host storm).
+After=network-online.target sys-subsystem-net-devices-wg0.device
+Wants=network-online.target
+
+[Service]
+Type=simple
+User={{ victorialogs_user }}
+Group={{ victorialogs_group }}
+# B-3079: the STORE. Basic auth guards every endpoint except /health (select,
+# /insert, /internal/insert); guests reach it only through the insert-only
+# frontend (victorialogs-insert.service on :9428).
+ExecStart={{ victorialogs_binary_path }} \
+  -httpListenAddr={{ victorialogs_store_listen }} \
+  -httpAuth.username={{ victorialogs_auth_user }} \
+  -httpAuth.password=file://{{ victorialogs_auth_dir }}/store.password \
+  -storageDataPath={{ victorialogs_data_dir }} \
+  -retentionPeriod={{ victorialogs_retention }} \
+  -retention.maxDiskSpaceUsageBytes={{ victorialogs_max_disk }} \
+  -syslog.listenAddr.tcp={{ victorialogs_syslog_listen }}
+Restart=always
+RestartSec=5
+LimitNOFILE=65536
+ProtectSystem=strict
+ReadWritePaths={{ victorialogs_data_dir }}
+
+[Install]
+WantedBy=multi-user.target

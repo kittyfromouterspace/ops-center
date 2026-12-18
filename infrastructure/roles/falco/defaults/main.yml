@@ -1,0 +1,197 @@
+---
+# B-1071: UNPINNED. Was "0.43.1", which held the fleet a full minor behind
+# (0.44.1 shipped and sat in `apt list --upgradable` on all four hosts).
+#
+# The pin was never what B-836/B-851 were protecting. Their subject is
+# `falcoctl`, which pulled and swapped DETECTION RULES from the network
+# unattended and left three of four hosts carrying a different ruleset from the
+# fourth. That guard is untouched: falcoctl stays masked, the ruleset stays
+# vendored in this role, and rule changes stay a reviewable PR diff.
+#
+# Freezing the package version was a second, weaker guard bolted onto the first,
+# and its only real effect was to keep a security tool stale. When the package
+# now rolls and ships a conffile we have modified, dpkg keeps ours and leaves
+# theirs as `.dpkg-dist`; `fleet-package-scan` reports that path as
+# `config_review_pending`, so divergence surfaces as owed review instead of
+# silence. That is the reviewable diff B-851 asked for, without the freeze.
+#
+# Set a version string here to re-pin if an upgrade ever needs holding — with
+# the reason, and an expiry.
+# B-1441: PIN, and mean it. An empty value here does NOT mean "no opinion" — the
+# install task's ternary turns it into `state: latest`, so every `--tags falco`
+# run (the documented way to push a RULE change) silently upgraded the security
+# agent on all five core hosts. Pinning makes an engine bump a visible, reviewed
+# change instead of a side effect.
+#
+# A pin is the MECHANISM, not the resting state. Falco earns its keep by
+# detecting current threats, so this must be bumped on a cadence — the rules
+# froze for six weeks precisely because nothing drove them forward. 0.44.1 is
+# available now and is the next deliberate step; it is deliberately NOT bundled
+# with the 5.2.0 rules adoption, which needs no engine change
+# (rules require engine 0.57.0, 0.43.1 provides 0.58.0).
+#
+# `state: present` will not downgrade a host that already floated ahead — verify
+# every host reports this version after changing it.
+#
+# 0.43.1 -> 0.44.1 on 2026-09-08, the first deliberate bump under this pin, and
+# the one B-1444's detector raised the moment it went live. Engine goes 0.58.0 ->
+# 0.62.0 (rules 5.2.0 need 0.57.0, so they load comfortably); driver 9.1.0 ->
+# 10.2.0, which needs no rebuild because modern-eBPF is built into the binary.
+#
+# TRAP, verified on the 0.44.1 .deb before upgrading: the falco package OWNS
+# /etc/falco/falco_rules.yaml and it is NOT a conffile (only
+# falco_rules.local.yaml is), so dpkg replaces it silently with the ruleset the
+# package bundles — 63,642 bytes, i.e. 5.1.0 — rolling our vendored 5.2.0
+# BACKWARDS. The role already orders "Install Falco" before "Deploy the pinned
+# stock Falco ruleset", so a role run repairs it; a bare `apt upgrade` does not.
+# B-1444's FalcoCurrencyCheck is what would now catch that regression.
+#
+# 0.44.1 -> 0.45.0 on 2026-09-30 (falco_stale on server4-7): rolled out through
+# this role host by host (canary server6), never a bare apt upgrade, for the
+# rules-clobber trap above.
+#
+# 0.45.0 -> 0.45.1 on 2026-10-29 PR #273, then -> 0.45.2 on 2026-10-30
+# (PR #275): the reboot wave that morning activated kernel 7.0.0-42 on
+# server4/6/7 and 0.45.0's modern-bpf probe FAILED BPF verification on it
+# (prog 'signal_deliver': R9 invalid mem access 'scalar'), so falco-modern-bpf
+# crash-looped ~19s-cycle for ~13h (~1400 restarts per host) and flapped the
+# ControlPlaneUnitFailed/ManagedServiceDown alert pair the whole time. Hosts
+# still on 7.0.0-38 verified clean — the probe is kernel-tested, so an engine a
+# release behind its kernel can hard-fail on activation. THE PAIR moves
+# together: land engine bumps BEFORE a kernel wave, and canary one host into
+# the new kernel before the wave reboots the rest. 0.45.1 already carried the
+# verifier fix; 0.45.2 (same-day, libs/driver unchanged) is what the repos now
+# serve, so the pin follows the fleet rather than holding a version apt cannot
+# install anywhere. Fleet verified uniform on 0.45.2 on 2026-10-30: unit
+# active, NRestarts=0, no verifier errors, all five hosts.
+falco_version: "0.45.2"
+
+# B-1441: which upstream falcosecurity/rules release files/falco_rules.yaml is.
+# The vendored file is kept BYTE-IDENTICAL to upstream so a future refresh is a
+# clean diff, which means the version cannot be read from the file itself —
+# establishing that we were on 5.1.0 previously required diffing three releases.
+# Deployed alongside the ruleset so a host can self-report, and so a staleness
+# check can compare it against `falcoctl artifact info falco-rules`.
+falco_rules_version: "5.2.0"
+falco_config_dir: "/etc/falco"
+falco_rules_dir: "/etc/falco/rules.d"
+falco_log_dir: "/var/log/falco"
+falco_http_output_url: "http://{{ fc_bridge_ip | default('') }}:9090/falco/events"
+
+# B-873: is this a Firecracker host, i.e. does the Fusebox-coupled half of this
+# role apply? A db_voter runs Falco but no Fusebox and has no fc-bridge, so the
+# HTTP output URL, the Firecracker rule overlay and everything writing under
+# /etc/fusebox are meaningless there — while the baseline (pinned ruleset,
+# falcoctl masked, unit started) is exactly as load-bearing as anywhere else.
+#
+# Derived from fc_bridge_ip rather than declared per host so a new host class
+# cannot silently acquire the wrong half. Overridable if that ever stops holding.
+falco_firecracker_host: "{{ fc_bridge_ip is defined }}"
+
+fusebox_security_dir: "/etc/fusebox/security"
+fusebox_security_data_dir: "/var/lib/fusebox/security"
+fusebox_declared_state_dir: "/etc/fusebox/security/declared_state"
+
+host_allowed_binaries:
+  - /usr/bin/fusebox
+  - /usr/local/bin/fusebox-ctl
+  - /usr/sbin/sshd
+  - /usr/bin/sshd
+  - /usr/sbin/nft
+  - /usr/bin/nft
+  - /usr/bin/bash
+  - /usr/bin/dash
+  - /usr/sbin/haproxy
+  - /usr/bin/haproxy
+  - /usr/sbin/patroni
+  - /usr/bin/pgbouncer
+  - /usr/lib/postgresql/{{ postgresql_version }}/bin/postgres   # B-230: follow the PG version (was hardcoded 16)
+  - /usr/bin/python3
+  - /usr/sbin/systemd
+  - /usr/lib/systemd/systemd
+  - /usr/bin/systemctl
+  - /usr/sbin/ansible
+  - /usr/bin/ansible
+  - /usr/local/bin/ansible-playbook
+  - /usr/bin/ssh
+  - /usr/bin/scp
+  - /usr/bin/rsync
+  - /usr/bin/tar
+  - /usr/bin/gzip
+  - /usr/bin/cat
+  - /usr/bin/ls
+  - /usr/bin/mkdir
+  - /usr/bin/cp
+  - /usr/bin/mv
+  - /usr/bin/rm
+  - /usr/bin/chmod
+  - /usr/bin/chown
+  - /usr/bin/ln
+  - /usr/bin/find
+  - /usr/bin/grep
+  - /usr/bin/sed
+  - /usr/bin/awk
+  - /usr/bin/curl
+  - /usr/bin/wget
+  - /usr/bin/jq
+  - /usr/bin/openssl
+  - /usr/bin/wg
+  - /usr/bin/wg-quick
+  - /usr/sbin/iptables
+  - /usr/bin/firecracker
+  - /usr/bin/jailer
+  - /usr/sbin/fail2ban-server
+  # B-170: node_exporter / vmagent / victoria-metrics are RETIRED (metrics now
+  # ride the fusebox heartbeat). Kept whitelisted only to avoid Falco noise on
+  # the not-yet-decommissioned server1/2 where the units may still linger; drop
+  # these (and port 8428 below) once the old boxes are torn down ([[B-168]]).
+  - /usr/bin/node_exporter
+  - /usr/bin/vmagent
+  - /usr/bin/victoria-metrics-prod
+  - /usr/bin/vlogcli
+  - /usr/bin/falco
+  - /usr/bin/falcoctl
+  # B-369: recurring host-internal helpers that otherwise flood this rule on the
+  # compute hosts. unix_chkpwd = PAM password helper (every `sudo`, incl. the 30s
+  # pgbouncer-leader-update timer); the openssh helpers = every ssh/scp/sftp
+  # session; psql = the pgbouncer userlist/leader sync (B-285) + ops queries.
+  # (Transient ansible helpers — python3, perl, file, lsattr — are deliberately
+  # NOT added; tune those from a quiet-window event sweep, not a busy session.)
+  - /usr/sbin/unix_chkpwd
+  - /usr/lib/openssh/sftp-server
+  - /usr/lib/openssh/sshd-session
+  - /usr/lib/openssh/sshd-auth
+  - /usr/lib/postgresql/{{ postgresql_version }}/bin/psql
+
+host_critical_config_paths:
+  - /etc/passwd
+  - /etc/shadow
+  - /etc/ssh/sshd_config
+  - /etc/sudoers
+  - /etc/sudoers.d
+  - /etc/nftables.conf
+  - /etc/falco
+  - /etc/fusebox
+  - /etc/haproxy
+  - /etc/wireguard
+  - /etc/systemd/system/fusebox.service
+  - /etc/systemd/system/falco.service
+
+host_internal_networks:
+  - "10."
+  - "192.168."
+  - "127."
+
+host_expected_listening_ports:
+  - 22
+  - 4000
+  - 5432
+  - 6432
+  - 8008
+  # 8428 = VictoriaMetrics — retired (B-170); kept until server1/2 teardown (B-168).
+  - 8428
+  - 9090
+  - 9428
+  - 9429  # VictoriaLogs store (B-3079)
+  - 9100
+  - 51820

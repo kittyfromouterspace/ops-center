@@ -1,0 +1,44 @@
+---
+# Deploys PgBouncer leader-tracking: script, timer, Patroni callback.
+# PgBouncer dynamically follows the Patroni primary instead of assuming
+# the first inventory host is always the leader.
+#
+# Usage:
+#   ansible-playbook playbooks/update-pgbouncer-leader-tracking.yml
+
+# B-2029: two plays with site.yml's targeting, not one `hosts: all` play.
+# `all` also matched server3 (db_voters: Patroni replica + raft voter, NO
+# PgBouncer by design), the build hosts and the project nodes — a full run
+# would have installed PgBouncer, its plaintext-credential TSV and the 30 s
+# leader timer on server3, and the patroni role on hosts that run no Postgres.
+- name: Update Patroni callbacks for PgBouncer leader tracking
+  hosts: "{{ postgres_target_hosts | default('compute:db_voters') }}"
+  become: true
+  serial: 1
+  pre_tasks:
+    # tags: [always] is load-bearing, not decoration (B-821, 2026-07-30): a
+    # `--tags` or `--start-at-task` run SKIPS untagged pre_tasks, so this
+    # include is silently omitted, every vault_* var is undefined, and the
+    # templates below render with default('') — a broken config that deploys
+    # and looks completely successful. Do not remove.
+    - name: Load secrets
+      ansible.builtin.include_vars:
+        file: "{{ playbook_dir }}/../group_vars/vault.yml"
+      tags: [always]
+  roles:
+    - role: patroni
+      tags: [patroni]
+
+- name: Deploy PgBouncer leader tracking
+  hosts: "{{ pgbouncer_target_hosts | default('compute') }}"
+  become: true
+  serial: 1
+  pre_tasks:
+    # Same load-bearing tags: [always] as above (B-821).
+    - name: Load secrets
+      ansible.builtin.include_vars:
+        file: "{{ playbook_dir }}/../group_vars/vault.yml"
+      tags: [always]
+  roles:
+    - role: pgbouncer
+      tags: [pgbouncer]

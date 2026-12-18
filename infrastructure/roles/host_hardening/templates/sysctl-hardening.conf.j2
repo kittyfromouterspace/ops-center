@@ -1,0 +1,5 @@
+# Managed by Ansible — roles/host_hardening (B-2719). Do not edit by hand.
+# Networking-plane keys live in 99-ops-center-network.conf (host-network-params).
+{% for key, value in host_hardening_sysctls | dictsort %}
+{{ key }} = {{ value }}
+{% endfor %}

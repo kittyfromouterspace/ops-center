@@ -1,0 +1,52 @@
+---
+# base bringup for the new SSD/ZFS boxes
+# (server4/server5). Modeled on the lockout-safe sentinel.yml (B-119) pattern.
+#
+# These are future full primaries, but at this stage they have NO VMs / fusebox /
+# HAProxy / wireguard yet, so we apply the MINIMAL (sentinel) nftables — which
+# also carries the `ssh_transition_port` safety — and defer the full server
+# ruleset + wireguard mesh-join + fusebox to B-164/B-165. `new_servers` group
+# ⇒ this never touches live server1/2.
+#
+# ── LOCKOUT-SAFE rollout (boxes are on port 22; a bad SSH/firewall change needs
+#    the hosting provider-console recovery — so NEVER drop 22 before 22 is proven) ─────────
+#
+#   cd infrastructure
+#   # 1) FIRST pass — keep 22 open ALONGSIDE 22 (transition):
+#   ansible-playbook playbooks/bringup-new-server.yml -l server5 \
+#       -e ansible_port=22 -e ssh_transition_port=22
+#   # 2) VERIFY BOTH ports from your machine BEFORE proceeding:
+#   ssh -p 22 root@203.0.113.15 hostname   # must work
+#   ssh -p 22   root@203.0.113.15 hostname   # must still work (fallback intact)
+#   # 3) Only then DROP 22 — re-run without the transition, connecting on 22
+#   #    (inventory ansible_port is already 22):
+#   ansible-playbook playbooks/bringup-new-server.yml -l server5
+#   # 4) VERIFY: 22 works, 22 refused. Then repeat for server4.
+#
+# Role ORDER is lockout-critical: nftables opens 22 (+ transition 22) BEFORE
+# ssh_hardening moves the listener. The nftables flush keeps the in-flight SSH
+# session alive via conntrack established,related, so the reorder is itself safe.
+
+- name: New-server base bringup (B-162)
+  # firecracker_hosts (B-264) = compute + build_hosts, so a new build host
+  # (server6) gets the same lockout-safe base bringup. Always run with -l <host>.
+  hosts: firecracker_hosts
+  become: true
+  vars_files:
+    - ../group_vars/all.yml
+    - ../group_vars/vault.yml
+  vars:
+    # Minimal host firewall (no fc-bridge/VM/HAProxy yet) + the transition-port
+    # SSH safety. Swap to the full server ruleset in B-164 once VMs/HAProxy exist.
+    nftables_conf_template: nftables-sentinel.conf.j2
+    ssh_port: 22
+    # BEAM (erlang/elixir) arrives with fusebox (B-165); skip the 256-pkg pull now.
+    common_install_beam: false
+  roles:
+    - common
+    - host-network-params
+    - nftables
+    - ssh_hardening
+    - fail2ban
+    # node_exporter retired (B-170) — the VictoriaMetrics metrics pipeline is
+    # gone; host metrics ride the fusebox heartbeat. Nothing to provision here.

@@ -1,0 +1,59 @@
+---
+- name: Check whether the AppArmor LSM is active
+  ansible.builtin.stat:
+    path: /sys/kernel/security/apparmor/profiles
+  register: apparmor_lsm
+
+- name: Install AppArmor userspace tools
+  ansible.builtin.apt:
+    name:
+      - apparmor
+      - apparmor-utils
+    state: present
+  when:
+    - apparmor_manage | bool
+    - apparmor_lsm.stat.exists
+
+- name: Deploy haproxy profile
+  ansible.builtin.template:
+    src: usr.sbin.haproxy.j2
+    dest: /etc/apparmor.d/usr.sbin.haproxy
+    owner: root
+    group: root
+    mode: "0644"
+    # A profile that does not parse must never replace a loaded one.
+    validate: apparmor_parser --skip-kernel-load --skip-cache --quiet %s
+  register: apparmor_haproxy_profile
+  when:
+    - apparmor_manage | bool
+    - apparmor_lsm.stat.exists
+    - "'haproxy' in apparmor_profiles"
+
+# Replace the loaded profile in place. A running haproxy is re-attached to the
+# new policy; it is not restarted, so the edge does not blink.
+- name: Load haproxy profile
+  ansible.builtin.command: apparmor_parser --replace /etc/apparmor.d/usr.sbin.haproxy
+  when:
+    - apparmor_manage | bool
+    - apparmor_lsm.stat.exists
+    - apparmor_haproxy_profile is changed
+
+- name: Read loaded AppArmor profile modes
+  ansible.builtin.command: cat /sys/kernel/security/apparmor/profiles
+  register: apparmor_loaded
+  changed_when: false
+  when:
+    - apparmor_manage | bool
+    - apparmor_lsm.stat.exists
+
+- name: Assert the haproxy profile is loaded in the requested mode
+  ansible.builtin.assert:
+    that: >-
+      ('haproxy (' ~ apparmor_profiles.haproxy.mode ~ ')') in apparmor_loaded.stdout
+    fail_msg: >-
+      haproxy AppArmor profile is not loaded in {{ apparmor_profiles.haproxy.mode }} mode.
+    quiet: true
+  when:
+    - apparmor_manage | bool
+    - apparmor_lsm.stat.exists
+    - "'haproxy' in apparmor_profiles"

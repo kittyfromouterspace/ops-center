@@ -1,0 +1,13 @@
+---
+- name: Deploy all projects
+  hosts: all
+  become: true
+  tasks:
+    - name: Deploy project
+      ansible.builtin.include_role:
+        name: project
+      vars:
+        project_item: "{{ item }}"
+      with_items: "{{ projects | dict2items }}"
+      loop_control:
+        loop_var: item

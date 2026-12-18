@@ -1,0 +1,25 @@
+---
+# B-2830 (H9-P4): run a runbook page's commands over the admin path.
+# Verifies the operator's own account can reach a core host without root.
+# (The flip itself is asserted by the ssh_hardening role + the live probes
+# recorded on B-2830.)
+
+- name: Runbook — verify the host-SSH admin path (B-2830)
+  hosts: core
+  become: false
+  gather_facts: false
+  tasks:
+    - name: Connect as the Ansible user and verify NOPASSWD sudo
+      ansible.builtin.command: "sudo -n true"
+      changed_when: false
+
+    - name: Report who the admin path authenticates as
+      ansible.builtin.command: "whoami"
+      register: whoami_out
+      changed_when: false
+
+    - name: Show the effective identity
+      ansible.builtin.debug:
+        msg: >-
+          {{ inventory_hostname }}: admin path OK — connected as
+          {{ whoami_out.stdout }} via {{ ansible_user }} + sudo

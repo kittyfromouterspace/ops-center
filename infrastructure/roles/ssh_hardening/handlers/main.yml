@@ -1,0 +1,5 @@
+---
+- name: Restart sshd
+  ansible.builtin.shell: |
+    systemctl daemon-reload
+    systemctl restart ssh.service 2>/dev/null || systemctl restart sshd 2>/dev/null || true

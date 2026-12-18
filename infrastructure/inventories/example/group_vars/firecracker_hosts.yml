@@ -1,0 +1,12 @@
+---
+# EXAMPLE group_vars (firecracker_hosts). Copy into your private mgmt fork and adapt.
+
+fusebox_cluster_nodes: >-
+  {{ groups['firecracker_hosts']
+     | map('extract', hostvars, 'wireguard_ip')
+     | map('regex_replace', '^', 'fusebox@')
+     | join(',') }}
+
+fusebox_vm_sandbox: "all"
+
+fusebox_vm_sandbox_uid: "all"

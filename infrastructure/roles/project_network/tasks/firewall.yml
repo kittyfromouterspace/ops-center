@@ -1,0 +1,19 @@
+---
+# Firewall rules for per-project VXLAN overlay networks.
+# Allow cluster traffic within the bridge. No INPUT DROP — the host needs
+# ARP on the bridge for VXLAN to work. Project isolation is provided by
+# VXLAN segmentation (each project has its own VNI/L2 domain).
+
+- name: Allow same-bridge cluster traffic (FORWARD)
+  ansible.builtin.shell:
+    cmd: >-
+      iptables -C FORWARD -i {{ _bridge_dev }} -o {{ _bridge_dev }} -j ACCEPT 2>/dev/null ||
+      iptables -I FORWARD -i {{ _bridge_dev }} -o {{ _bridge_dev }} -j ACCEPT
+  changed_when: false
+
+- name: Allow VXLAN UDP traffic on WireGuard interface (INPUT)
+  ansible.builtin.shell:
+    cmd: >-
+      iptables -C INPUT -i wg0 -p udp --dport {{ cluster_vxlan_port }} -j ACCEPT 2>/dev/null ||
+      iptables -I INPUT -i wg0 -p udp --dport {{ cluster_vxlan_port }} -j ACCEPT
+  changed_when: false

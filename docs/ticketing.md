@@ -1,0 +1,83 @@
+# Ticketing providers (B-4730)
+
+OpsCenter's backlog is a **projection**. The `B-NNN` alias is always
+allocated locally — it is the stable key for git trailers, MCP tools,
+claims and audit — while the system of record for title/body/comments
+can be external:
+
+| Provider | System of record | Config |
+|---|---|---|
+| `:local` (default) | OpsCenter DB only | none needed |
+| `:github` | GitHub Issues | `GITHUB_TOKEN`, `TICKET_GITHUB_REPOS` |
+| `:jira` | Jira | `JIRA_BASE_URL`, `JIRA_EMAIL`, `JIRA_API_TOKEN`, `TICKET_JIRA_PROJECTS` |
+| `:none` | nothing (sync disabled) | — |
+
+## Resolution (per ticket)
+
+1. `BacklogItem.ticket_provider` when pinned (stamped on first sync)
+2. any linked project's `config["ticket_provider"]`
+   (`"github" | "jira" | "local" | "none"`)
+3. install default `TICKET_PROVIDER` env (default `local`)
+
+Repo/project-key mapping is deployment config, set in your
+ops-center-mgmt fork's env — never in core code:
+
+```sh
+TICKET_PROVIDER=jira
+JIRA_BASE_URL=https://your-org.atlassian.net
+JIRA_EMAIL=ops-bot@your-org.example
+JIRA_API_TOKEN=…
+TICKET_JIRA_PROJECTS='{"my-app":"ENG","other":"OPS"}'
+TICKET_JIRA_DEFAULT_PROJECT=ENG
+
+# or GitHub:
+TICKET_PROVIDER=github
+GITHUB_TOKEN=…
+TICKET_GITHUB_REPOS='{"my-app":"your-org/my-app"}'
+```
+
+## Sync semantics
+
+- **Outbound is async.** Every backlog write enqueues
+  `TicketSyncWorker`; narrative activities (comment/ship/supersede/…)
+  enqueue a comment push. Failures stamp `sync_state: :failed` +
+  `last_sync_error` and retry via Oban; `TicketPollWorker` (15 min)
+  re-enqueues failures older than an hour.
+- **Status mapping is one-way-ish by design.** Internal
+  `:shipped`/`:superseded` closes/transitions the external issue.
+  Inbound (webhook or poll fetch) refreshes title/body +
+  `provider_status` only — internal status is **never** auto-flipped,
+  because external "closed" can mean wontfix and shipping is an
+  OpsCenter decision (`ship_backlog_item`).
+- **Claims stay local.** Advisory leases are OpsCenter-internal;
+  optionally mirror assignee later (not v1).
+
+## Webhooks (inbound refresh)
+
+Register outbound webhooks **from** your tracker **to** OpsCenter:
+
+- GitHub: webhook on the mapped repos → `POST /api/webhooks/ticketing/github`
+  with events Issues. Secret: `TICKET_WEBHOOK_SECRET` (HMAC-SHA256,
+  `x-hub-signature-256`).
+- Jira: webhook → `POST /api/webhooks/ticketing/jira?token=<token>`
+  with `TICKET_WEBHOOK_TOKEN` (Jira webhooks carry no signature; the
+  token in the URL is the credential — keep the URL secret).
+
+Unmatched external keys are acknowledged and ignored: an issue created
+directly in GitHub/Jira that OpsCenter never filed is not an error.
+
+The 15-minute poll worker is the backstop for missed webhooks; it
+refreshes items whose `provider_updated_at` is stale.
+
+## MCP surface
+
+Unchanged: agents keep speaking `B-NNN`. `get_backlog_item` rows now
+also carry `ticket_provider`, `external_key`, `external_url`,
+`provider_status` and `sync_state` when a provider is configured.
+
+## Adding a provider
+
+Implement `OpsCenter.Ticketing.Provider` (create/update/comment/fetch/
+parse_webhook), add one clause in `Ticketing.Sync.provider_module/1`,
+wire credentials in `config/runtime.exs`, and add contract tests with
+the `:ticketing_http_opts` Req.Test seam. No core changes.

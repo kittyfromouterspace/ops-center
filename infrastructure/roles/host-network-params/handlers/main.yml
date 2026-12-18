@@ -1,0 +1,8 @@
+---
+# `sysctl --system` re-applies every drop-in under /etc/sysctl.d/ AND
+# /etc/sysctl.conf (the latter is a legacy symlink target). It only fires
+# when the role's drop-in changes, so steady-state runs don't pay this
+# cost.
+- name: apply sysctl
+  ansible.builtin.command: sysctl --system
+  changed_when: true

@@ -1,0 +1,153 @@
+#!/bin/sh
+# B-2753: firecracker sandbox guard. Runs on every firecracker host (systemd
+# timer) and verifies every running firecracker VMM against the posture the
+# fleet declares in /etc/fusebox/env — the persistent regression signal for
+# B-2716/B-2753: a deploy, a hand-edit or a config roll that silently drops the
+# sandbox (e.g. FUSEBOX_VM_SANDBOX reset to off) or the uid drop pages here.
+#
+# Per VMM process, expected from the declared posture:
+#   sandbox expected for this VM  → NoNewPrivileges must be 1, CapEff must be
+#     ⊆ {CAP_NET_ADMIN, CAP_DAC_OVERRIDE} (root mode), or exactly 0 (uid mode);
+#   uid drop expected for this VM → real uid must be the `firecracker` user;
+#   ANY mode                      → `--no-seccomp` is always a violation
+#     (firecracker's own seccomp filter is part of the contract).
+# A VMM running OUTSIDE the declared posture (sandbox off for it in the env
+# while it runs) is NOT flagged: that is a deliberate operator posture change,
+# not a silent regression — change it in Ansible, not on the host.
+#
+# Violations POST a CRITICAL security event to ops_center
+# (/api/internal/security/events, rule vm_sandbox_regression → page).
+#
+# Managed by Ansible — do NOT edit on host. Usage: fc-sandbox-guard [ENV_FILE]
+set -eu
+
+CONF="${1:-{{ firecracker_guard_dir }}/fc-sandbox-guard.env}"
+# shellcheck disable=SC1090
+. "$CONF"
+
+: "${INTERNAL_API_TOKEN:?missing INTERNAL_API_TOKEN}"
+: "${REPORT_URLS:?missing REPORT_URLS}"
+: "${GUARD_HOST:?missing GUARD_HOST}"
+
+# The DECLARED posture, from a dedicated non-secret file Ansible renders for
+# this guard (the fusebox env itself is root-only 0400 — an earlier draft read
+# it directly and silently checked nothing as fcguard; caught by the deliberate
+# violation test on server4, 2026-11-15). Missing/unreadable = FAIL, never
+# "check nothing": a blind guard is the bug this exists to prevent.
+POSTURE_FILE="{{ firecracker_guard_dir }}/posture.env"
+if [ ! -r "$POSTURE_FILE" ]; then
+    echo "fc-sandbox-guard: posture file $POSTURE_FILE unreadable — refusing to check nothing" >&2
+    exit 1
+fi
+# shellcheck disable=SC1090
+. "$POSTURE_FILE"
+: "${SANDBOX_MODE:=off}"
+: "${UID_MODE:=off}"
+VMM_UID="$(id -u firecracker 2>/dev/null || echo 0)"
+
+# Root-mode sandbox allows exactly CAP_NET_ADMIN (12) + CAP_DAC_OVERRIDE (1).
+ROOT_CAP_MASK=$(( (1 << 12) | (1 << 1) ))
+
+# Transition rule for posture WIDENING (B-2753): a VMM that started BEFORE the
+# posture file last changed ran under the OLD declared posture — its root-ness
+# is the old posture's product, not a regression, or flipping the fleet to
+# `uid: all` would page every still-root VMM until each happens to restart.
+# The posture file's mtime is the flip marker: Ansible re-renders it only on
+# content change, so the mtime moves exactly when the declared posture does.
+# Only the UID expectation is transition-exempt: the sandbox (NNP/caps) checks
+# apply to every VMM regardless of when it started, because the sandbox
+# posture predates the guard.
+posture_mtime="$(stat -c %Y "$POSTURE_FILE" 2>/dev/null || echo 0)"
+
+probed_at="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+tmp="$(mktemp)"
+trap 'rm -f "$tmp"' EXIT INT TERM
+
+# mode is a comma-separated vm-name prefix list ("a-,b-"), "all", or anything
+# else (= off). Matches by prefix, mirroring Fusebox.Systemd.Run.sandbox_enabled?.
+mode_all()   { [ "$1" = "all" ]; }
+mode_match() {
+    mode_all "$1" && return 0
+    [ "$1" = "off" ] && return 1
+    for p in $(printf '%s' "$1" | tr ',' ' '); do
+        [ -n "$p" ] || continue
+        case "$2" in "$p"*) return 0 ;; esac
+    done
+    return 1
+}
+
+violations=0
+checked=0
+
+for pid in $(pgrep -x firecracker); do
+    vm="$(tr '\0' '\n' <"/proc/$pid/cmdline" 2>/dev/null | awk '/^--id$/{getline; print; exit}')"
+    [ -n "$vm" ] || { continue; }
+    checked=$((checked + 1))
+
+    # Kernel 7.0 renamed the status field NoNewPrivileges: → NoNewPrivs:; match
+    # both spellings so the guard works across the fleet's kernel spread.
+    nnp="$(sed -n 's/^NoNewPriv[a-z]*:[[:space:]]*//p' "/proc/$pid/status" | head -1)"
+    cap_eff="$(sed -n 's/^CapEff:[[:space:]]*//p' "/proc/$pid/status" | head -1)"
+    real_uid="$(sed -n 's/^Uid:[[:space:]]*\([0-9]*\).*/\1/p' "/proc/$pid/status" | head -1)"
+    [ -n "$nnp" ] && [ -n "$cap_eff" ] && [ -n "$real_uid" ] || { continue; }
+
+    sandbox_expected="$(mode_match "$SANDBOX_MODE" "$vm" && echo yes || echo no)"
+    uid_expected="$(mode_match "$UID_MODE" "$vm" && echo yes || echo no)"
+
+    # CapEff is hex; strip 0x, lowercase it for arithmetic.
+    cap_dec=0
+    case "$cap_eff" in
+        0[xX]*) cap_dec="$(printf '%d' "0x$(printf '%s' "$cap_eff" | tr 'A-F' 'a-f')" 2>/dev/null || echo 0)" ;;
+        [0-9a-fA-F]*) cap_dec="$(printf '%d' "0x$(printf '%s' "$cap_eff" | tr 'A-F' 'a-f')" 2>/dev/null || echo 0)" ;;
+    esac
+
+    reason=""
+    if tr '\0' '\n' <"/proc/$pid/cmdline" 2>/dev/null | grep -qx -- '--no-seccomp'; then
+        reason="firecracker started with --no-seccomp"
+    elif [ "$sandbox_expected" = "yes" ]; then
+        # A VMM older than the last posture change gets the uid expectation of
+        # the posture it STARTED under: exempt it from the uid check only.
+        started_before_posture_change=0
+        proc_start="$(stat -c %Y "/proc/$pid" 2>/dev/null || echo 0)"
+        [ "$proc_start" -gt 0 ] && [ "$posture_mtime" -gt 0 ] && [ "$proc_start" -lt "$posture_mtime" ] && started_before_posture_change=1
+        if [ "$nnp" != "1" ]; then
+            reason="NoNewPrivileges is off (sandboxed posture requires it)"
+        elif [ "$uid_expected" = "yes" ] && [ "$started_before_posture_change" = "0" ] && [ "$real_uid" != "$VMM_UID" ]; then
+            reason="VMM runs as uid $real_uid, but the uid drop declares the firecracker user (uid $VMM_UID)"
+        elif [ "$cap_dec" -ne 0 ]; then
+            if [ "$uid_expected" = "yes" ] && [ "$started_before_posture_change" = "0" ]; then
+                reason="VMM carries capabilities (CapEff $cap_eff) — the uid-drop posture allows NONE"
+            elif [ $((cap_dec & ~ROOT_CAP_MASK)) -ne 0 ]; then
+                reason="VMM CapEff $cap_eff exceeds the sandbox set {CAP_NET_ADMIN, CAP_DAC_OVERRIDE}"
+            fi
+        fi
+    fi
+
+    [ -n "$reason" ] || continue
+    violations=$((violations + 1))
+    printf '{"source":"fc_sandbox_guard","severity":"critical","rule":"vm_sandbox_regression","host":"%s","timestamp":"%s","message":"%s","metadata":{"pid":"%s","vm":"%s","uid":"%s","cap_eff":"%s","nnp":"%s","sandbox_mode":"%s","uid_mode":"%s"}}\n' \
+        "$GUARD_HOST" "$probed_at" \
+        "Firecracker sandbox regression on $GUARD_HOST for VM $vm: $reason" \
+        "$pid" "$vm" "$real_uid" "$cap_eff" "$nnp" "$SANDBOX_MODE" "$UID_MODE" >>"$tmp"
+done
+
+echo "fc-sandbox-guard: checked=$checked violations=$violations at $probed_at"
+
+[ -s "$tmp" ] || exit 0
+
+payload="{\"events\":[$(paste -sd, "$tmp")]}"
+posted=0
+for url in $REPORT_URLS; do
+    if curl -sS -m 10 -X POST "${url}/api/internal/security/events" \
+        -H "Authorization: Bearer ${INTERNAL_API_TOKEN}" \
+        -H "Content-Type: application/json" \
+        -d "$payload" >/dev/null 2>&1; then
+        posted=1
+        break
+    fi
+done
+
+if [ "$posted" -ne 1 ]; then
+    echo "fc-sandbox-guard: could not report to any of: $REPORT_URLS" >&2
+    exit 1
+fi

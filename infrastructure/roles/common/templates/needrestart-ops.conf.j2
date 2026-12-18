@@ -1,0 +1,17 @@
+# B-1071 — managed by Ansible (roles/common). Do not edit on the host.
+#
+# needrestart is installed here ONLY as a sensor. `$nrconf{restart} = 'l'` means
+# LIST, never act.
+#
+# This is not caution for its own sake: needrestart's automatic mode is perfectly
+# willing to restart postgresql, haproxy and pgbouncer, and it would do so from
+# an apt hook at ~06:00 with no drain, no Patroni switchover, and no idea that
+# `coding_agent` has exactly one backend. Every restart on this fleet is ordered
+# by the runbook or by the reconciler. Nothing else gets to bounce a service.
+$nrconf{restart} = 'l';
+
+# Do not prompt, ever — this must be non-interactive under apt.
+$nrconf{ui} = 'NeedRestart::UI::stdio';
+
+# Containers/VMs are managed by fusebox, not by the host's package manager.
+$nrconf{restart_mach} = 0;

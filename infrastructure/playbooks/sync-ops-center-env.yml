@@ -1,0 +1,31 @@
+---
+# Regenerate OpsCenter env file on all servers from the Ansible template.
+# This ensures vault secrets, build agent URLs, and cluster config are in sync.
+#
+# Usage: ansible-playbook playbooks/sync-ops-center-env.yml
+#
+# Note: This only writes the host env file. The running VM picks up the new
+# env on its next deploy (image-inject bakes /etc/firecracker/ops_center.env
+# into the VM image as /etc/app.env).
+
+- name: Sync OpsCenter env file
+  hosts: compute
+  become: true
+  vars_files:
+    - ../group_vars/all.yml
+  pre_tasks:
+    - name: Load secrets
+      ansible.builtin.include_vars:
+        file: "{{ playbook_dir }}/../group_vars/vault.yml"
+      tags: [always]
+    - name: Include server group_vars
+      ansible.builtin.include_vars:
+        file: "{{ playbook_dir }}/../inventories/production/group_vars/servers.yml"
+  tasks:
+    - name: Generate OpsCenter env file
+      ansible.builtin.template:
+        src: ../roles/firecracker/templates/ops-center.env.j2
+        dest: /etc/firecracker/ops_center.env
+        owner: fusebox
+        group: fusebox
+        mode: "0600"

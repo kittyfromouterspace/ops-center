@@ -1,0 +1,187 @@
+---
+- name: Deploy ops_center application
+  hosts: compute
+  serial: 1
+  become: true
+  gather_facts: yes
+
+  pre_tasks:
+    - name: Load secrets
+      ansible.builtin.include_vars:
+        file: "{{ playbook_dir }}/../group_vars/vault.yml"
+      tags: [always]
+
+  vars:
+    asdf_path: "/home/ops_center/.asdf/shims:/home/ops_center/.asdf/bin"
+    git_repo: "git@github.com:{{ github_org }}/ops_center.git"
+    app_dir: "/home/ops_center/ops_center"
+
+  tasks:
+    - name: Install required packages
+      ansible.builtin.apt:
+        name:
+          - curl
+          - wget
+          - git
+          - build-essential
+          - inotify-tools
+          - postgresql-client
+        state: present
+        update_cache: yes
+
+    - name: Create ops_center user
+      ansible.builtin.user:
+        name: ops_center
+        shell: /bin/bash
+        create_home: yes
+
+    - name: Create .ssh directory
+      ansible.builtin.file:
+        path: "/home/ops_center/.ssh"
+        state: directory
+        owner: ops_center
+        group: ops_center
+        mode: "0700"
+
+    - name: Deploy SSH key for GitHub
+      ansible.builtin.copy:
+        content: "{{ vault_deploy_key }}"
+        dest: "/home/ops_center/.ssh/deploy_key"
+        owner: ops_center
+        group: ops_center
+        mode: "0600"
+
+    - name: Configure SSH for GitHub
+      ansible.builtin.copy:
+        content: |
+          Host github.com
+            HostName github.com
+            User git
+            IdentityFile /home/ops_center/.ssh/deploy_key
+            StrictHostKeyChecking accept-new
+        dest: "/home/ops_center/.ssh/config"
+        owner: ops_center
+        group: ops_center
+        mode: "0600"
+
+    - name: Clone or update repository
+      ansible.builtin.git:
+        repo: "{{ git_repo }}"
+        dest: "{{ app_dir }}"
+        version: "{{ deploy_branch | default('main') }}"
+        force: true
+        accept_hostkey: true
+        key_file: "/home/ops_center/.ssh/deploy_key"
+      become_user: ops_center
+
+    - name: Create ops_center runtime config
+      ansible.builtin.template:
+        src: "{{ playbook_dir }}/../roles/ops_center_local_deploy/templates/runtime.exs.j2"
+        dest: "{{ app_dir }}/config/runtime.exs"
+        owner: ops_center
+        group: ops_center
+        mode: "0640"
+
+    - name: Install hex and rebar
+      become_user: ops_center
+      ansible.builtin.shell: |
+        export PATH="{{ asdf_path }}:$PATH"
+        mix local.hex --force
+        mix local.rebar --force
+      environment:
+        HOME: "/home/ops_center"
+      args:
+        creates: "/home/ops_center/.mix/archives/hex"
+
+    - name: Install dependencies
+      become_user: ops_center
+      ansible.builtin.shell: |
+        export PATH="{{ asdf_path }}:$PATH"
+        mix deps.get --only prod
+      args:
+        chdir: "{{ app_dir }}"
+      environment:
+        MIX_ENV: prod
+        HOME: "/home/ops_center"
+
+    - name: Compile project
+      become_user: ops_center
+      ansible.builtin.shell: |
+        export PATH="{{ asdf_path }}:$PATH"
+        mix compile
+      args:
+        chdir: "{{ app_dir }}"
+      environment:
+        MIX_ENV: prod
+        HOME: "/home/ops_center"
+
+    - name: Build assets
+      become_user: ops_center
+      ansible.builtin.shell: |
+        export PATH="{{ asdf_path }}:$PATH"
+        mix assets.deploy
+      args:
+        chdir: "{{ app_dir }}"
+      environment:
+        MIX_ENV: prod
+        HOME: "/home/ops_center"
+
+    - name: Build release
+      become_user: ops_center
+      ansible.builtin.shell: |
+        export PATH="{{ asdf_path }}:$PATH"
+        mix release --overwrite
+      args:
+        chdir: "{{ app_dir }}"
+      environment:
+        MIX_ENV: prod
+        HOME: "/home/ops_center"
+
+    - name: Run database migrations (primary DB only)
+      become_user: ops_center
+      ansible.builtin.shell: |
+        _build/prod/rel/ops_center/bin/ops_center eval "OpsCenter.Release.migrate()"
+      args:
+        chdir: "{{ app_dir }}"
+      environment:
+        MIX_ENV: prod
+        HOME: "/home/ops_center"
+        DB_HOST: "localhost"
+        DB_PORT: "6432"
+        DB_USER: "ops_center"
+        DB_PASSWORD: "{{ vault_postgres_users.ops_center }}"
+        DB_NAME: "ops_center"
+        SECRET_KEY_BASE: "{{ vault_secret_key_base }}"
+        CLOAK_KEYS: "{{ vault_cloak_keys }}"
+        TOKEN_SIGNING_SECRET: "{{ vault_token_signing_secret }}"
+        PHX_HOST: "{{ projects.ops_center.domain }}"
+        POSTMARK_SERVER_TOKEN: "{{ vault_postmark_server_token }}"
+      when: inventory_hostname == 'server1'
+
+    - name: Allow ops_center to restart its own service
+      ansible.builtin.copy:
+        dest: /etc/sudoers.d/ops_center
+        content: "ops_center ALL=(ALL) NOPASSWD: /bin/systemctl restart ops_center, /bin/systemctl stop ops_center, /bin/systemctl start ops_center\n"
+        mode: "0440"
+
+    - name: Create ops_center systemd service
+      ansible.builtin.template:
+        src: "{{ playbook_dir }}/../roles/ops_center_local_deploy/templates/ops_center.service.j2"
+        dest: /etc/systemd/system/ops_center.service
+        mode: "0644"
+
+    - name: Enable and start ops_center
+      ansible.builtin.systemd:
+        name: ops_center
+        enabled: yes
+        state: restarted
+        daemon_reload: yes
+
+    - name: Wait for ops_center to be ready
+      ansible.builtin.wait_for:
+        port: 4000
+        delay: 5
+        timeout: 120
+
+    # NOTE: HAProxy service registration is handled by Fusebox
+    # during the deploy pipeline.

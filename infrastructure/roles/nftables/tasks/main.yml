@@ -1,0 +1,223 @@
+---
+- name: Install nftables
+  ansible.builtin.apt:
+    name: nftables
+    state: present
+
+# B-2722 (H10): the port sets live in the zone model, group_vars/firewall.yml
+# (applied via the `firewall` inventory group). A play rendering the FULL
+# template for a host outside that group would silently interpolate EMPTY port
+# lists — a hole, not an error — so fail loudly instead.
+- name: Assert the firewall zone model is defined
+  ansible.builtin.assert:
+    that:
+      - nftables_wan_tcp_ports is defined
+      - nftables_wan_udp_ports is defined
+      - nftables_guest_service_tcp_ports is defined
+      - nftables_guest_dns_port is defined
+      - nftables_host_dist_ports is defined
+      - cluster_vxlan_port is defined
+    fail_msg: >-
+      The nftables zone model (group_vars/firewall.yml) is not visible to
+      {{ inventory_hostname }}. Put the host in the `firewall` inventory group
+      before rendering the full ruleset — an empty port set is an open hole.
+  when: (nftables_conf_template | default('nftables.conf.j2')) == 'nftables.conf.j2'
+
+- name: Write nftables ruleset
+  ansible.builtin.template:
+    # B-119: profile-selectable. Default = the full server ruleset; the sentinel
+    # play set (server3) overrides via `nftables_conf_template: nftables-sentinel.conf.j2`.
+    src: "{{ nftables_conf_template | default('nftables.conf.j2') }}"
+    dest: /etc/nftables.conf
+    owner: root
+    group: root
+    mode: "0644"
+  notify: reload nftables
+
+- name: Ensure nftables systemd drop-in directory exists
+  ansible.builtin.file:
+    path: /etc/systemd/system/nftables.service.d
+    state: directory
+    owner: root
+    group: root
+    mode: "0755"
+
+# B-1063: the drop-in that ordered nftables `Requires=`+`After=wg-quick@wg0`
+# is REMOVED, not updated. It existed so that `iif "wg0"` rules could resolve an
+# ifindex at ruleset-load time; those rules are now `iifname`/`oifname`, which
+# match per packet and load fine with the interface absent, so the ordering buys
+# nothing. It also did not actually hold: server4's 2026-09-03 recovery reboot
+# came up with nftables `failed` — no firewall, no masquerade, no cross-server
+# VM forwarding — on a host carrying that drop-in. Deleting it removes a
+# dependency we cannot verify in favour of a ruleset that does not need one.
+- name: Remove obsolete nftables/WireGuard ordering drop-in
+  ansible.builtin.file:
+    path: /etc/systemd/system/nftables.service.d/override.conf
+    state: absent
+  notify: reload systemd daemon
+
+- name: Enable nftables service
+  ansible.builtin.systemd:
+    name: nftables
+    enabled: true
+    state: started
+    # Pick up drop-in changes BEFORE starting — the daemon-reload handler runs
+    # at end-of-play, too late, so a just-removed drop-in would otherwise leave
+    # the unit starting against its stale definition. `state: started` also
+    # recovers a host whose boot-time load failed (B-1063).
+    daemon_reload: true
+
+- name: Stop and disable UFW
+  ansible.builtin.systemd:
+    name: ufw
+    enabled: false
+    state: stopped
+  failed_when: false
+
+- name: "Purge UFW package (network-perfect-world.md - Firewall: Declarative nftables)"
+  ansible.builtin.apt:
+    name: ufw
+    state: absent
+    purge: true
+
+# VMs on fc-bridge use the bridge gateway as their DNS resolver. The
+# stub listener is bound to fc_bridge_ip rather than the legacy
+# 172.20.0.1 so a freshly-rebuilt server picks up the right address
+# from inventory. Migrated out of the retired firewall role 2026-05-21.
+- name: Create systemd-resolved drop-in directory
+  ansible.builtin.file:
+    path: /etc/systemd/resolved.conf.d
+    state: directory
+    owner: root
+    group: root
+    mode: "0755"
+  when: fc_bridge_ip is defined
+
+# Sentinel/witness hosts (B-119) have no fc-bridge and no VMs, so there is no
+# bridge gateway to expose as a VM DNS resolver — skip when fc_bridge_ip is unset.
+- name: Configure systemd-resolved to listen on bridge gateway
+  ansible.builtin.copy:
+    dest: /etc/systemd/resolved.conf.d/vm-dns.conf
+    owner: root
+    group: root
+    mode: "0644"
+    content: |
+      # Managed by Ansible — nftables role
+      # Allows VMs to use the fc-bridge gateway as their DNS resolver.
+      [Resolve]
+      DNSStubListenerExtra={{ fc_bridge_ip }}
+  notify: restart systemd-resolved
+  when: fc_bridge_ip is defined
+
+# B-199: the DNSStubListenerExtra above only binds if fc-bridge already
+# exists when systemd-resolved starts. fc-bridge is brought up by
+# systemd-networkd, which can finish AFTER resolved has started — resolved
+# then logs "Failed to listen on … fc-bridge: Cannot assign requested
+# address", binds only 127.0.0.53, and NEVER retries. The VMs on the bridge
+# then get :nxdomain for every external lookup (the 2026-06-14 USPTO ingest
+# blocker on server5; server4 is one reboot from the same state). Fix: a
+# device-triggered oneshot, WantedBy the fc-bridge .device unit, that
+# try-restarts resolved once the bridge is plugged — so the stub listener
+# binds the now-present gateway IP on every boot and on any bridge re-create.
+- name: Install fc-bridge → systemd-resolved rebind unit
+  ansible.builtin.copy:
+    dest: /etc/systemd/system/fc-bridge-resolved-rebind.service
+    owner: root
+    group: root
+    mode: "0644"
+    content: |
+      # Managed by Ansible — nftables role (B-199)
+      [Unit]
+      Description=Rebind systemd-resolved DNS stub listener after fc-bridge is up
+      After=sys-subsystem-net-devices-fc\x2dbridge.device systemd-resolved.service
+      BindsTo=sys-subsystem-net-devices-fc\x2dbridge.device
+
+      [Service]
+      Type=oneshot
+      ExecStart=/usr/bin/systemctl try-restart systemd-resolved.service
+
+      [Install]
+      WantedBy=sys-subsystem-net-devices-fc\x2dbridge.device
+  notify: reload systemd daemon
+  when: fc_bridge_ip is defined
+
+- name: Enable fc-bridge → systemd-resolved rebind unit
+  ansible.builtin.systemd:
+    name: fc-bridge-resolved-rebind.service
+    enabled: true
+    daemon_reload: true
+  when: fc_bridge_ip is defined
+
+# Kernel sysctls + the bridge module load are owned by roles/host-network-params
+# (split out 2026-05-22). This role only owns firewall + br_netfilter posture.
+
+# Permanently prevent br_netfilter from loading. See the file body for the
+# full reasoning — short version: every time br_netfilter loads, the kernel
+# resets bridge-nf-call-* to 1; every time it unloads, the kernel disables
+# every bridge port and systemd-networkd may bring the bridges DOWN. We
+# want neither. The blacklist is installed once and the module is then
+# never loaded again across reboots.
+- name: Install br_netfilter blacklist
+  ansible.builtin.copy:
+    src: blacklist-br_netfilter.conf
+    dest: /etc/modprobe.d/blacklist-br_netfilter.conf
+    owner: root
+    group: root
+    mode: "0644"
+
+- name: Remove legacy br_netfilter modules-load.d entry
+  ansible.builtin.file:
+    path: /etc/modules-load.d/br_netfilter.conf
+    state: absent
+
+# Tame systemd-networkd: it must not react to RTNL events for state Fusebox
+# owns imperatively (tap creation, FDB entries, etc.). Without this,
+# unrelated control-plane edits can cause networkd to deconfigure bridges
+# that have foreign children attached.
+- name: Pin systemd-networkd against foreign reconciliation
+  ansible.builtin.file:
+    path: /etc/systemd/networkd.conf.d
+    state: directory
+    owner: root
+    group: root
+    mode: "0755"
+
+- name: Install systemd-networkd "keep bridges" drop-in
+  ansible.builtin.copy:
+    src: networkd-keep-bridges.conf
+    dest: /etc/systemd/networkd.conf.d/10-keep-bridges.conf
+    owner: root
+    group: root
+    mode: "0644"
+  notify: reload networkd
+
+# /etc/sysctl.conf was written by the retired common-role tasks with
+# bridge-nf-call-* = 1. /etc/sysctl.d/99-sysctl.conf is a symlink to it and
+# is processed AFTER our 99-ops-center-network.conf drop-in, so the legacy
+# entries override us. Strip them so the drop-in wins again.
+- name: Strip legacy bridge-nf-call entries from /etc/sysctl.conf
+  ansible.builtin.lineinfile:
+    path: /etc/sysctl.conf
+    regexp: '^\s*net\.bridge\.bridge-nf-call-(iptables|ip6tables|arptables)\s*='
+    state: absent
+  notify: apply sysctl
+
+# Belt: warn loudly if br_netfilter manages to load despite the blacklist.
+# The blacklist takes effect for new modprobe attempts; if the module was
+# already loaded at the time the blacklist was installed it will stay
+# loaded until the next reboot. That's acceptable — bridge-nf-call=* sysctl
+# behaviour while the module is loaded but no longer auto-loading on boot
+# is identical to "module gone" from our point of view, because nothing
+# else triggers a re-load.
+- name: Verify br_netfilter is not in modules-load.d anymore
+  ansible.builtin.find:
+    paths: /etc/modules-load.d
+    patterns: "*.conf"
+    contains: "^br_netfilter$"
+  register: br_netfilter_loaders
+  changed_when: false
+
+- name: Fail if br_netfilter is still requested by modules-load.d
+  ansible.builtin.fail:
+    msg: "br_netfilter still listed in {{ br_netfilter_loaders.files | map(attribute='path') | list }}"
+  when: br_netfilter_loaders.files | length > 0

@@ -1,0 +1,21 @@
+---
+# B-852: local cross-pool ZFS replication.
+#
+# Declared EMPTY by default and set only on hosts that actually have a second
+# physical disk to replicate to. On a single-pool host (server4/6/7) a "backup"
+# into the same pool protects against a dropped table but not against losing the
+# disk, so pretending otherwise would be worse than not having it — the value
+# claimed has to match the value delivered.
+#
+# Each pair: "<source-dataset> <target-dataset> <keep-on-source> <keep-on-target>"
+zfs_replicate_pairs: []
+
+# Snapshots are named <prefix>-<UTC timestamp>. Pruning is scoped to this prefix
+# so it can never destroy a snapshot another mechanism owns (the meili transport
+# and the golden-image substrate both keep their own on these pools).
+zfs_replicate_prefix: zrep
+
+# Twice daily. Snapshots are copy-on-write, so the cost is the incremental send,
+# not the snapshot; the offsite path (server3 pg_dump + Tarsnap) stays nightly
+# and remains the disaster copy.
+zfs_replicate_schedule: "*-*-* 05,17:20:00"

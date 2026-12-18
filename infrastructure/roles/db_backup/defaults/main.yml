@@ -1,0 +1,62 @@
+---
+db_backup_dir: /var/backups/postgres
+db_backup_local_retention_days: 7
+
+# Optional dedicated block volume for the local dump staging dir. Empty = the
+# staging dir lives on the root filesystem. When set, the role formats the
+# device (ONLY if it carries no filesystem) and fstab-mounts it AT
+# db_backup_dir, so BACKUP_DIR is unchanged for the script. Added for server3
+# (2026-08-25, host_storage_pressure): its 38 GB root carried the PG17 replica
+# (~13 GB) AND a growing 7-day dump set (~14 GB) at 90%.
+#
+# Moving EXISTING dumps onto the volume is a manual cutover step, not a role
+# task — see runbooks/database-backups.md ("Backup staging volume").
+db_backup_volume_device: ""
+db_backup_volume_fstype: ext4
+# the hosting provider auto-adds an fstab entry mounting an attached volume at
+# /mnt/HC_Volume_<id>. Set this so the role removes that entry — one device,
+# one mountpoint (the staging dir).
+db_backup_volume_provider_mount: ""
+db_backup_tarsnap_enabled: true
+# Gate the Tarsnap upload on "is this host the Patroni leader?" — true on the
+# core servers, where the timer runs on every node and only the leader may
+# write to the shared Tarsnap key (concurrent writers corrupt the per-key
+# sequence number). Set FALSE on a single dedicated backup host (the server3
+# witness/replica, 2026-06-13) that is the sole uploader: it never becomes
+# leader (nofailover) so leader-gating would mean it never uploads at all.
+db_backup_tarsnap_leader_only: true
+db_backup_tarsnap_version: "1.0.40"
+db_backup_tarsnap_retention_daily: 7
+db_backup_tarsnap_retention_weekly: 4
+db_backup_tarsnap_retention_monthly: 12
+db_backup_tarsnap_keyfile: /etc/tarsnap/tarsnap.key
+db_backup_tarsnap_cachedir: /var/cache/tarsnap
+db_backup_schedule: "*-*-* 02:00:00"
+db_backup_log_dir: /var/log/db-backup
+
+# Tables whose rows are left out of every dump, local and offsite (the schema
+# is still dumped, so a restore creates them empty). `<db>.<schema>.<table>`.
+# 2026-11-07 tarsnap cost review: these are telemetry and logs that are
+# re-collected continuously and would never be restored. Together ~5 GB of
+# raw rows per nightly dump.
+#   * ops_center.metrics: host/VM metric samples, 30-day rolling window
+#   * ops_center.replica_usage_samples: per-replica resource samples
+#   * ops_center.public_endpoint_status: endpoint probe results
+db_backup_exclude_table_data:
+  - ops_center.public.metrics
+  - ops_center.public.replica_usage_samples
+  - ops_center.public.public_endpoint_status
+
+# B-821: report the run's outcome to the control plane so a silently-failing
+# backup cannot stay invisible. The backup host pushes (it already reaches the
+# API for the B-118 witness prober); ops_center's old SSH pull could never work
+# — no ssh binary in its VM, and FC_DEFAULT_HOST still names decommissioned
+# server1. Leave the token empty to disable reporting entirely.
+db_backup_report_url: "https://ops-center.example.com"
+db_backup_internal_api_token: "{{ vault_internal_api_token | default('') }}"
+
+# B-840: where `tarsnap-archive-scan` records the newest OFFSITE archive. Read by
+# the host_facts_reporter role (`host_facts_reporter_archive_cache`) and shipped
+# in the host-facts payload — so a dump that succeeds locally and then fails to
+# upload is visible, which B-821's per-database success flags cannot see.
+db_backup_archive_cache: /var/lib/db-backup/archives.json

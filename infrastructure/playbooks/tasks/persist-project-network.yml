@@ -1,0 +1,95 @@
+---
+# Write systemd-networkd configuration so a project's VXLAN + bridge
+# come back automatically after a host reboot. The runtime `ip link add`
+# from create-project-network.yml is purely in-memory; without these
+# files, every reboot leaves servers without their cluster overlays.
+#
+# Required vars (same as create-project-network.yml):
+#   project_slug, network_id, bridge_name, vxlan_name,
+#   bridge_ip, local_wg_ip, peer_wg_ips, vxlan_port
+
+- name: "persist {{ vxlan_name }} netdev"
+  ansible.builtin.copy:
+    dest: "/etc/systemd/network/10-{{ vxlan_name }}.netdev"
+    owner: root
+    group: root
+    mode: "0644"
+    content: |
+      # Managed by Ansible — see infrastructure/playbooks/tasks/persist-project-network.yml
+      [NetDev]
+      Name={{ vxlan_name }}
+      Kind=vxlan
+      MTUBytes={{ cluster_vxlan_mtu }}
+
+      [VXLAN]
+      VNI={{ network_id }}
+      Local={{ local_wg_ip }}
+      DestinationPort={{ vxlan_port }}
+      MacLearning=true
+      Independent=true
+  notify: networkd reload
+
+- name: "persist {{ bridge_name }} netdev"
+  ansible.builtin.copy:
+    dest: "/etc/systemd/network/10-{{ bridge_name }}.netdev"
+    owner: root
+    group: root
+    mode: "0644"
+    content: |
+      # Managed by Ansible — see infrastructure/playbooks/tasks/persist-project-network.yml
+      [NetDev]
+      Name={{ bridge_name }}
+      Kind=bridge
+      MTUBytes={{ cluster_vxlan_mtu }}
+
+      [Bridge]
+      STP=no
+  notify: networkd reload
+
+- name: "persist {{ vxlan_name }} network (attach to bridge + FDB peers)"
+  ansible.builtin.copy:
+    dest: "/etc/systemd/network/15-{{ vxlan_name }}.network"
+    owner: root
+    group: root
+    mode: "0644"
+    content: |
+      # Managed by Ansible — see infrastructure/playbooks/tasks/persist-project-network.yml
+      [Match]
+      Name={{ vxlan_name }}
+
+      [Network]
+      Bridge={{ bridge_name }}
+      ConfigureWithoutCarrier=yes
+      LinkLocalAddressing=no
+      IPv6AcceptRA=no
+
+      {% for peer_wg_ip in peer_wg_ips %}
+      [BridgeFDB]
+      MACAddress=00:00:00:00:00:00
+      Destination={{ peer_wg_ip }}
+      {% endfor %}
+  notify: networkd reload
+
+- name: "persist {{ bridge_name }} network (carries IP)"
+  ansible.builtin.copy:
+    dest: "/etc/systemd/network/20-{{ bridge_name }}.network"
+    owner: root
+    group: root
+    mode: "0644"
+    content: |
+      # Managed by Ansible — see infrastructure/playbooks/tasks/persist-project-network.yml
+      [Match]
+      Name={{ bridge_name }}
+
+      [Network]
+      Address={{ bridge_ip }}/24
+      ConfigureWithoutCarrier=yes
+      LinkLocalAddressing=no
+      IPv6AcceptRA=no
+
+      # Bridge gets populated by Fusebox at runtime (cluster tap per VM).
+      # networkd-wait-online must not block boot waiting for carrier here,
+      # and networkd must not treat the carrier-less state as failure.
+      [Link]
+      RequiredForOnline=no
+  notify: networkd reload

@@ -1,0 +1,363 @@
+#!/usr/sbin/nft -f
+
+# Managed by Ansible — see infrastructure/roles/nftables/
+# This file replaces UFW with a declarative, minimal ruleset.
+
+flush ruleset
+
+table inet filter {
+    chain input {
+        type filter hook input priority 0; policy drop;
+
+        # Loopback
+        iif "lo" accept
+
+        # Established and related connections
+        ct state established,related accept
+
+        # B-2712 (H1a): a guest never emits VXLAN — encapsulation is done by the
+        # host kernel on host-owned vxlan devices. Drop guest-sourced UDP/4789
+        # before ANY accept so no later rule can let it reach the local underlay.
+        # Twin of the same drop at the top of `forward`.
+        iifname "fc-bridge" udp dport 4789 counter drop
+
+        # ICMP
+        ip protocol icmp accept
+        ip6 nexthdr icmpv6 accept
+
+        # External: SSH, HTTP, HTTPS.
+        #
+        iif eth0 tcp dport { 22, 80, 443 } accept
+
+        # WireGuard
+        iif eth0 udp dport 51820 accept
+
+        # B-666: the fc-bridge rules below use `iifname`/`oifname` (per-packet
+        # string match), NOT `iif`/`oif` (ifindex resolved at ruleset LOAD time).
+        # fc-bridge is created by systemd-networkd, but nftables.service loads
+        # `Before=network-pre.target` — i.e. BEFORE the bridge exists. With `iif`
+        # the WHOLE ruleset fails to load on boot ("interface does not exist"),
+        # dropping the masquerade with it, so Firecracker VMs get NO egress until
+        # a manual `systemctl restart nftables` (server7 hit this on the
+        # 2026-07-22 OOM reboot — indexing stalled a day). `iifname` loads fine
+        # with the bridge absent and matches once it comes up.
+        #
+        # B-1063: wg0 and the per-project cluster bridges now follow the same
+        # rule, because the two carve-outs B-666 left behind both bit us on
+        # server4's 2026-09-03 recovery reboot — nftables.service came up
+        # `failed`, so the host booted with NO firewall and NO masquerade:
+        #
+        #   * `br-<project>` (below) is created by systemd-networkd, exactly like
+        #     fc-bridge, and NOTHING ordered nftables after it. This was simply
+        #     the B-666 bug on the one interface class B-666 did not convert.
+        #   * wg0 relied on a `Requires=`+`After=wg-quick@wg0` drop-in. That
+        #     guarantee did not hold on the boot that mattered, which is the only
+        #     test that counts. An ordering dependency you cannot verify at load
+        #     time is not a guarantee, and it was buying us nothing that
+        #     `oifname` does not buy outright — so the drop-in is gone too.
+        #
+        # Rule of thumb for this file: `iif`/`oif` ONLY for interfaces that exist
+        # before `network-pre.target` — lo and the WAN iface. Everything else is
+        # `iifname`/`oifname`, whatever its creator claims about ordering.
+        # VM health checks and host-local services guests may reach
+        # (nftables_guest_service_tcp_ports).
+        iifname "fc-bridge" ip saddr 172.20.1.0/24 tcp dport { 4000 } accept
+
+        # Hairpin: fc-bridge VMs reaching this host's OWN public IP on 80/443.
+        # Tenant apps bootstrap secrets from https://ops-center.example.com, whose
+        # DNS round-robins to both hosts' public IPs. When a VM is handed its
+        # own host's public IP, the SYN arrives on fc-bridge (not the WAN iface
+        # on line 23), matches no input rule, and hits `policy drop`. Because
+        # ops_center_runtime's :httpc bootstrap connects to the first resolved IP
+        # only (no happy-eyeballs fall-through), the app crash-loops whenever
+        # DNS orders the local IP first — heart kills the BEAM at 30s mid-retry.
+        # Without this, the public-URL design (env_builder platform_urls_map)
+        # only works by DNS luck via the *other* host. See incident 2026-06-03.
+        iifname "fc-bridge" ip saddr 172.20.1.0/24 tcp dport { 80, 443 } accept
+
+        # DNS from fc-bridge VMs (systemd-resolved stub listener on bridge gateway)
+        iifname "fc-bridge" ip saddr 172.20.1.0/24 udp dport 53 accept
+        iifname "fc-bridge" ip saddr 172.20.1.0/24 tcp dport 53 accept
+
+        # Syslog/UDP from fc-bridge VMs (rsyslog listener on bridge gateway)
+        iifname "fc-bridge" ip saddr 172.20.1.0/24 udp dport 514 accept
+
+        # Host Daemon (port 9090) — internal only
+        ip saddr { 172.20.1.0/24, 10.80.0.0/16, 127.0.0.1 } tcp dport 9090 accept
+
+        # VictoriaLogs HTTP API from fc-bridge VMs + WireGuard peers (cross-cluster).
+        # B-3079: :9428 is the insert-only frontend (every guest ships logs);
+        # :9429 is the store with the select API. Ordinary guests are dropped:
+        # only control-plane VMs (taps marked by `table bridge fusebox_rpc`, which
+        # a guest cannot forge) may read it, on top of the basic-auth password.
+        ip saddr { 10.80.0.0/16, 172.20.1.0/24 } tcp dport 9428 accept
+        ip saddr { 10.80.0.0/16 } tcp dport 9429 accept
+        iifname "fc-bridge" ip saddr 172.20.1.0/24 meta mark & 0x00001000 == 0x00001000 tcp dport 9429 counter accept comment "log-store-control-plane-only"
+
+        # VictoriaLogs syslog TCP ingest (:5140) from WireGuard-mesh hosts — lets
+        # a host with no local VL (db_voters, B-652) remote-forward its rsyslog
+        # here. Mesh-only, mirrors the :9428 rule above.
+        ip saddr { 10.80.0.0/16 } tcp dport 5140 accept
+
+        # PgBouncer from fc-bridge VMs. Fleet-aware (B-171): every server's
+        # fc-bridge subnet, so a VM placed on any host reaches its local
+        # PgBouncer. B-278: `firecracker_hosts` (= compute + build_hosts), not
+        # `compute` — a build host (server6) runs no PgBouncer but a local
+        # `build_host_proxy` HAProxy on :6432 forwarding to the Patroni leader,
+        # so its build VMs need the same fc-bridge→6432 accept. Was compute-only,
+        # which `flush ruleset` enforced on every nft refresh and silently broke
+        # server6 DB access for any FRESH build VM (established conns survived via
+        # ct state, masking it until the next VM swap). No server1/2 hardcode.
+        ip saddr { 172.20.1.0/24, 172.20.2.0/24 } tcp dport 6432 accept
+
+        # B-596: pg_replica_proxy read-replica Postgres endpoint from fc-bridge
+        # VMs. Same fleet-aware fc-bridge set as :6432 above — a example_app VM on
+        # any firecracker_host reaches its local :6433 (Patroni /replica-following
+        # HAProxy) for lag-tolerant analytical reads (REPLICA_DATABASE_URL).
+        ip saddr { 172.20.1.0/24, 172.20.2.0/24 } tcp dport 6433 accept
+
+        # Patroni raft between WireGuard peers (+ B-098 raft witness voters)
+        ip saddr { 10.80.1.1, 10.80.2.1, 10.80.3.1 } tcp dport 5010 accept
+
+        # ACME http-01 challenge forwarding: the peer's HAProxy forwards
+        # /.well-known/acme-challenge/ to the ACME authority's certbot standalone
+        # listener (haproxy_acme_http01_port) over WireGuard. Without this the
+        # peer's be_certbot backend can't reach the authority and Let's Encrypt
+        # multi-perspective validation fails on round-robin domains.
+        ip saddr { 10.80.1.1, 10.80.2.1 } tcp dport 8888 accept
+
+        # Patroni REST API — required for switchover/failover handshake between nodes
+        # (+ B-119 the 3rd-node members in patroni_witnesses, e.g. the server3 replica)
+        ip saddr { 10.80.1.1, 10.80.2.1, 10.80.3.1 } tcp dport 8008 accept
+
+        # B-2525: this host's own VMs may READ its Patroni REST API. A VM's traffic
+        # to ANOTHER host's :8008 leaves via WireGuard with the host's address and is
+        # already accepted above; traffic to its OWN host arrives from the fc-bridge
+        # subnet and was dropped (hairpin). So the ops_center VM on the leader's host
+        # never saw the leader's own view, and with a frozen member there was only one
+        # reachable view out of three: no majority, and the PatroniMember converger
+        # stood by while server5 was absent (2026-11-08 freeze test). This adds no new
+        # capability for control-plane VMs: the API's write endpoints need the
+        # restapi password (B-2030).
+        # Only control-plane VMs (marked taps) get this hairpin; ordinary guests
+        # are dropped so they cannot read cluster state.
+        iifname "fc-bridge" ip saddr 172.20.1.0/24 meta mark & 0x00001000 == 0x00001000 tcp dport 8008 counter accept comment "patroni-api-control-plane-only"
+
+        # PostgreSQL replication between WireGuard peers (+ B-119 server3 replica:
+        # the leader must accept its streaming/basebackup connection)
+        ip saddr { 10.80.1.1, 10.80.2.1, 10.80.3.1 } tcp dport 5432 accept
+
+        # BEAM distribution: the Fusebox cluster (host↔host over WG) and on-host
+        # VMs RPC'ing into the local fusebox@10.80.X.1. The port list is data
+        # (B-2722, group_vars/firewall.yml — the zone model).
+        ip saddr { 10.80.0.0/16, 127.0.0.1 } tcp dport { 4369, 9200-9210 } accept
+
+        # B-2714 (H2): only the VMs that need Fusebox RPC (ops_center, build_agent)
+        # may reach it from a guest. Fusebox is root-equivalent (B-1461), so this
+        # port IS host root. Identity is the host-owned TAP, never the guest's IP —
+        # a guest can claim any address on the shared bridge. `table bridge
+        # fusebox_rpc` (bottom of this file) marks frames entering from those taps.
+        iifname "fc-bridge" ip saddr 172.20.1.0/24 meta mark & 0x00001000 == 0x00001000 tcp dport { 4369, 9200-9210 } counter accept comment "b2714-rpc-guest-local"
+        iifname "fc-bridge" tcp dport { 4369, 9200-9210 } counter drop comment "b2714-other-guest-local"
+
+        # B-194: SSH between fleet hosts over WireGuard, for the fusebox meili
+        # ZFS-replication SSH-pipe (`zfs send | ssh peer zfs recv`). The default
+        # SSH accept is `iif <public-iface>` only, so wg-sourced SSH is otherwise
+        # dropped. Scoped to the fleet's own wg IPs; the replication key in root's
+        # authorized_keys is forced to a recv-only command + `from=<wg-cidr>`, so
+        # this widens reachability only for that locked-down key.
+        # B-279: `firecracker_hosts` (= compute + build_hosts) so the build host
+        # (server6, sole sharded indexer) can `zfs send` the per-tenant shard set
+        # to the serving pair — the build→serve transport. Was `compute` only,
+        # which forced a pull-based workaround during the 2026-06-19 cutover.
+        ip saddr { 10.80.1.1, 10.80.2.1 } tcp dport 22 accept
+
+        # Per-project VXLAN underlay (manifest §3.5 — BEAM distribution between a
+        # project's per-server VM replicas, e.g. ops_center 10.10.1.63 ↔ .113).
+        # The VXLAN encapsulates inner BEAM traffic into UDP/4789 between the two
+        # hosts' WireGuard IPs; decapsulated, it arrives on wg0 addressed to THIS
+        # host's 10.80.X.1 and so hits the input chain (not forward). The inner
+        # BEAM frames are pure L2-bridged on br-<slug> and never reach nft. Without
+        # this accept, policy=drop silently kills ALL cross-server per-project BEAM
+        # clustering — which is what left ops_center's two replicas un-clustered
+        # (Oban.Peers.Global split-brain) until 2026-06-06. Restricted to the peer
+        # WireGuard endpoints. Guest-sourced UDP/4789 is dropped at the TOP of
+        # this chain and of `forward` (B-2712) — before 2026-11 the forward drop
+        # sat after the fc-bridge→wg0 accept and never fired, so a guest could
+        # reach a PEER's underlay masqueraded as this host. Fleet-aware (B-171):
+        # every server's WireGuard endpoint, so per-project clustering spans any
+        # host pair (server1↔server4 etc.) — derived from groups['compute'].
+        ip saddr { 10.80.1.1, 10.80.2.1 } udp dport 4789 accept
+
+        # Meilisearch (HAProxy on port 7700 for VM access, direct on 7701 for peer health checks)
+        ip saddr { 10.80.0.0/16, 127.0.0.1, 172.20.1.0/24 } tcp dport 7700 accept
+        ip saddr { 10.80.0.0/16, 127.0.0.1, 172.20.1.0/24 } tcp dport 7701 accept
+
+        # MariaDB + Redis host services (B-4732): HAProxy frontends for VM
+        # access (:3306/:6379), container-direct ports for peer health.
+        ip saddr { 10.80.0.0/16, 127.0.0.1, 172.20.1.0/24 } tcp dport 3306 accept
+        ip saddr { 10.80.0.0/16, 127.0.0.1, 172.20.1.0/24 } tcp dport 3307 accept
+        ip saddr { 10.80.0.0/16, 127.0.0.1, 172.20.1.0/24 } tcp dport 6379 accept
+        ip saddr { 10.80.0.0/16, 127.0.0.1, 172.20.1.0/24 } tcp dport 6380 accept
+    }
+
+    chain forward {
+        type filter hook forward priority 0; policy drop;
+
+        # Established and related
+        ct state established,related accept
+
+        # B-2712 (H1a): block VXLAN injection from VMs. This MUST precede every
+        # fc-bridge accept below: nft stops at the first verdict, and until
+        # 2026-11 this drop sat after `iifname "fc-bridge" oifname "wg0" accept`,
+        # so a guest's UDP/4789 to a peer host was forwarded, masqueraded to this
+        # host's WG IP, and accepted by the peer's underlay rule. No legitimate
+        # guest sends 4789 (host-originated VXLAN uses OUTPUT, not FORWARD).
+        # This closes only that routed path — tenant isolation proper is B-1459.
+        iifname "fc-bridge" udp dport 4789 counter drop
+
+        # MSS clamp for cross-host VM traffic (B-655). A guest eth0 / fc-bridge is
+        # 1500 but cross-host traffic egresses wg0 (1420); a large DF-set TCP
+        # segment (Erlang distribution's single multiplexed channel carrying bulk
+        # index messages) that exceeds 1420 black-holes at the tunnel — PMTU never
+        # learned, the segment retransmits forever, and the tiny net_tick queued
+        # behind it is head-of-line-blocked → "node not responding" → cluster
+        # partition/heal flap (2026-07-20, server6 indexers). `rt mtu` reads wg0's
+        # LIVE MTU, so this needs no constant and tracks the tunnel automatically.
+        # Non-terminating (mangle only) — the packet falls through to the accepts.
+        oifname "wg0" tcp flags syn tcp option maxseg size set rt mtu
+
+        # B-2718 (H6): per-project guest egress policy. Rules keyed on the
+        # HOST-OWNED tap prefix (Fusebox tap_name/1 — a guest cannot choose its
+        # tap), rendered BEFORE the broad fc-bridge→WAN accept below so an
+        # allowlist decision is made before the unconditional accept. Internet
+        # egress only (oif WAN): guest↔guest via the mesh and guest→host
+        # services are governed by the other rules in this chain and the input
+        # chain. Policy data lives in group_vars/firewall.yml (zone model).
+        #
+        # LOG-ONLY first (enforce: false): non-allowed flows are logged with an
+        # `egress-*-would-drop` prefix and counted, then FALL THROUGH to the
+        # broad accept — no behaviour change anywhere while the allowlists are
+        # being built from a week of logs. Flip `enforce: true` per project in
+        # the zone model to make the same rule terminate with `drop`.
+        # t-exam-: allowlist (log-only — build the allowlist from these logs before enforcing)
+        iifname "t-exam-*" oif eth0 counter log prefix "egress-t-exam-would-drop "  comment "b2718-egress-t-exam-"
+
+        # Allow fc-bridge ↔ external (VM internet access)
+        iifname "fc-bridge" oif eth0 accept
+        iif eth0 oifname "fc-bridge" ct state established,related accept
+
+        # B-2714 (H2): a guest reaching ANOTHER host's Fusebox leaves via wg0
+        # masqueraded as this host, and the peer's input trusts 10.80.0.0/16 — so
+        # the guest-side filter has to live HERE, on the source host. Only marked
+        # (ops_center / build_agent tap) guests may reach a mesh host's dist ports.
+        # daddr 10.80.0.0/16 = host WG addresses only; guest↔guest cross-host
+        # traffic (172.20.N.x) is untouched.
+        iifname "fc-bridge" oifname "wg0" ip daddr 10.80.0.0/16 tcp dport { 4369, 9200-9210 } meta mark & 0x00001000 == 0x00001000 counter accept comment "b2714-rpc-guest-mesh"
+        iifname "fc-bridge" oifname "wg0" ip daddr 10.80.0.0/16 tcp dport { 4369, 9200-9210 } counter drop comment "b2714-other-guest-mesh"
+
+        # Allow WireGuard ↔ fc-bridge (cross-server VM traffic)
+        iifname "wg0" oifname "fc-bridge" accept
+        iifname "fc-bridge" oifname "wg0" accept
+
+        # Allow host → fc-bridge (host services reaching VMs)
+        oifname "fc-bridge" accept
+
+        # Podman containers used by the firecracker_image role (build-time
+        # only — Alpine image bake). 10.88.0.0/16 is Podman's default
+        # CNI subnet. Without this rule the build container can't reach
+        # the Alpine package mirror.
+        #
+        # iifname/oifname (not iif/oif) — podman0 is created on demand
+        # when the first container starts and may not exist at
+        # rule-load time. iifname matches by string and tolerates the
+        # interface being absent.
+        iifname "podman0" oifname "eth0" accept
+        iifname "eth0" oifname "podman0" ct state established,related accept
+
+        # Intra-bridge cluster traffic for br-ops-center (Erlang distribution over VXLAN)
+        iifname "br-ops-center" oifname "br-ops-center" accept
+    }
+
+    chain output {
+        type filter hook output priority 0; policy accept;
+    }
+}
+
+table ip nat {
+    chain postrouting {
+        type nat hook postrouting priority 100;
+
+        # VM internet access
+        oif eth0 masquerade
+
+        # VM-to-VM across WireGuard
+        oifname "wg0" masquerade
+    }
+}
+
+# B-2714 (H2): mark frames that enter fc-bridge from a TAP belonging to a VM that
+# needs Fusebox RPC. Tap names are created by Fusebox on the host
+# (`Fusebox.VM.Instance.tap_name/1`: "t-<first 4 chars of vm name>-<hash>"), so a
+# guest cannot choose its own — unlike its IP, which it can set to anything on
+# the shared bridge. The bridge family runs without br_netfilter; skb->mark
+# survives into the IP stack, where `input` and `forward` match it.
+table bridge fusebox_rpc {
+    chain prerouting {
+        type filter hook prerouting priority -200; policy accept;
+        iifname "t-ops-*" meta mark set meta mark | 0x00001000
+        iifname "t-buil-*" meta mark set meta mark | 0x00001000
+    }
+}
+
+# B-2715 (H3, part 4): same-host guest<->guest L2 policy on fc-bridge.
+# br_netfilter is off (R-21), so frames one VM sends straight to another VM's
+# MAC never reach the inet tables; until now ANY VM could talk to ANY other VM
+# on its host (B-1459 measured blog reaching third_app). The
+# bridge family's forward hook sees exactly those frames (host-bound traffic
+# uses input). Measured 2026-11-14 with a per-tap sniffer on every host: the
+# only legitimate same-host VM->VM traffic is
+#   * same-project clustering (example_app web <-> ingest, Erlang dist tcp/9100)
+#   * ops_center's HealthChecker -> each VM's app port (4000/4001) + ARP
+# Everything else is dropped (enforce) or counted + recorded (observe).
+table bridge guest_l2 {
+    # Tap pairs that WOULD be dropped, for the observe window.
+    set denied_pairs {
+        type ifname . ifname
+        flags dynamic,timeout
+        timeout 7d
+        size 4096
+    }
+
+    chain forward {
+        type filter hook forward priority 0; policy accept;
+
+        # Only the shared guest bridge. The per-project VXLAN bridges
+        # (br-<slug>) carry legitimate cluster traffic and stay untouched.
+        meta ibrname != "fc-bridge" accept
+
+        # No guest may claim the bridge gateway's IP to another guest
+        # (gateway-ARP spoof = MITM of a neighbour's host-bound traffic).
+        ether type arp arp saddr ip 172.20.1.1 counter drop comment "b2715-arp-gateway-spoof"
+
+        # Same project <-> same project (host-owned tap prefix).
+        iifname "t-buil-*" oifname "t-buil-*" accept
+        iifname "t-exam-*" oifname "t-exam-*" accept
+        iifname "t-ops--*" oifname "t-ops--*" accept
+
+        # ops_center HealthChecker -> app port, the replies, and the ARP both need.
+        iifname "t-ops-*" ether type arp accept
+        oifname "t-ops-*" ether type arp accept
+        iifname "t-ops-*" tcp dport { 4000, 4001 } accept
+        oifname "t-ops-*" tcp sport { 4000, 4001 } accept
+
+        # Broadcast/multicast a guest floods to its neighbours (mostly ARP who-has
+        # for the gateway, which the host answers via input anyway). Counted
+        # separately so @denied_pairs records real unicast flows only.
+        ether daddr & 01:00:00:00:00:00 == 01:00:00:00:00:00 counter drop comment "b2715-guest-l2-flood"
+
+        # Everything else guest <-> guest (unicast).
+        add @denied_pairs { iifname . oifname }
+        counter drop comment "b2715-guest-l2-other"
+    }
+}

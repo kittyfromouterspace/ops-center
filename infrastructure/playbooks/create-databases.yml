@@ -1,0 +1,331 @@
+---
+# Create PostgreSQL databases and users from the canonical definitions in group_vars.
+#
+# This playbook is idempotent — safe to re-run at any time.
+# It targets the Patroni leader (detected automatically), not a hardcoded host.
+#
+# Usage:
+#   ansible-playbook playbooks/create-databases.yml
+#
+# To target a specific host (e.g. when you know who the leader is):
+#   ansible-playbook playbooks/create-databases.yml -e db_target_host=server2
+
+- name: Create PostgreSQL databases and users
+  hosts: "{{ db_target_host | default('servers') }}"
+  become: true
+  serial: 1
+  pre_tasks:
+    - name: Load secrets
+      ansible.builtin.include_vars:
+        file: "{{ playbook_dir }}/../group_vars/vault.yml"
+      tags: [always]
+
+    - name: Load postgres group_vars
+      # Load into a NAMESPACE (pg.*) rather than the bare names. `postgresql_users`
+      # / `postgresql_databases` are *also* defined in group_vars/vault.yml and the
+      # top-level group_vars/all.yml (the B-241 parallel-sources-of-truth mess), so
+      # the bare-name include collided: under `become_user: postgres` a looped task
+      # resolved `postgresql_users` to an empty/stale list and silently skipped
+      # creating the user (example_app_build, 2026-06-19). A unique namespace has no
+      # collision and resolves correctly under become.
+      ansible.builtin.include_vars:
+        file: "{{ playbook_dir }}/../inventories/production/group_vars/postgres.yml"
+        name: pg
+
+    - name: Check if this host is the Patroni leader
+      ansible.builtin.uri:
+        # Patroni's REST API binds the WireGuard IP, not 127.0.0.1 (B-119 network
+        # model; roles/patroni restapi.listen = {{ wireguard_ip }}:8008). Hosts
+        # with no Patroni (e.g. build_hosts/server6) refuse the connection and are
+        # skipped by ignore_errors → the not-leader guard below.
+        url: "http://{{ wireguard_ip | default('127.0.0.1') }}:8008/leader"
+        status_code: [200, 503]
+      register: patroni_leader_check
+      ignore_errors: true
+      # A read-only GET: run it under --check too, or it is skipped, has no
+      # `.status`, and the guard below errors — making the play un-dry-runnable.
+      check_mode: false
+
+    - name: Skip if not the leader
+      ansible.builtin.meta: end_host
+      when: patroni_leader_check is failed or patroni_leader_check.status != 200
+
+  tasks:
+    - name: Display leader info
+      ansible.builtin.debug:
+        msg: "{{ inventory_hostname }} is the Patroni leader — creating databases and users here."
+
+    # Bake the vault-templated passwords into literals BEFORE the become'd loop.
+    # The user list's `password: "{{ vault_* }}"` jinja refs get re-templated when a
+    # task carries `become_user: postgres`, and that re-template silently empties the
+    # loop (the user is never created — example_app_build, 2026-06-19; the membership
+    # list has no templates and was unaffected, which masked the bug). Resolving here
+    # (no become) stores plain strings, so the become'd loop has nothing to re-template.
+    #
+    # `pg_password_managed_excludes`: roles whose LIVE password must NOT be reset
+    # from vault because the vault value is known-stale. ops_center is the control
+    # plane: its real DB password (in its DB_PASSWORD secret + the PgBouncer SCRAM
+    # userlist verifier) diverged from `vault_postgres_ops_center_password`, so a
+    # password-sync set Postgres to the stale vault value and broke all new
+    # ops_center DB logins (PgBouncer "server login has been failing" — control-plane
+    # DB-auth incident, 2026-06-19; recovered by restoring the password from the
+    # live env + re-syncing the userlist + restarting pgbouncer). Until the vault is
+    # reconciled to the live ops_center password, exclude it here so a re-run can't
+    # re-break the control plane. The DB-creation + membership tasks still cover it.
+    # PROPER FIX: reconcile vault_postgres_ops_center_password to the live value,
+    # then drop the exclusion. (A fresh-cluster DR bootstrap sets ops_center's
+    # password out-of-band — it is already a special control-plane procedure.)
+    - name: Resolve PG user passwords (avoids the become re-template emptying the loop)
+      ansible.builtin.set_fact:
+        pg_users_resolved: >-
+          {{ pg.postgresql_users
+             | rejectattr('name', 'in', pg_password_managed_excludes | default(['ops_center']))
+             | list }}
+
+    - name: Create PostgreSQL users
+      community.postgresql.postgresql_user:
+        name: "{{ item.name }}"
+        password: "{{ item.password }}"
+        role_attr_flags: "{{ item.role_attr_flags | default('') }}"
+        # `login_db` (canonical) — the legacy `db` alias was removed in
+        # community.postgresql 4.0.0 and fails on current controllers.
+        login_db: postgres
+        login_unix_socket: /var/run/postgresql
+      become_user: postgres
+      loop: "{{ pg_users_resolved }}"
+      loop_control:
+        label: "{{ item.name }}"
+      when: item.password is defined
+
+    - name: Grant PostgreSQL role memberships (B-198 — e.g. example_app_ingest ∈ example_app)
+      community.postgresql.postgresql_membership:
+        group: "{{ item.role }}"
+        target_role: "{{ item.member }}"
+        state: present
+        # `login_db` (canonical) — the legacy `db` alias was removed in
+        # community.postgresql 4.0.0.
+        login_db: postgres
+        login_unix_socket: /var/run/postgresql
+      become_user: postgres
+      loop: "{{ pg.postgresql_role_memberships | default([]) }}"
+      loop_control:
+        label: "{{ item.member }} ∈ {{ item.role }}"
+
+    # B-198 follow-up (2026-07-04): a worker login role (example_app_ingest/_build/
+    # _parse) that runs a migration OWNS the tables it creates. Membership is
+    # one-directional (worker ∈ owner), so the web role (example_app) inherits
+    # NOTHING back and gets 42501 on those tables (DpmaEnrichmentWorker on the web
+    # node could not read ingested_doc_ids/doc_enrichments). The reverse grant
+    # `GRANT example_app_build TO example_app` is illegal — it forms a membership loop.
+    # The correct fix is to make every worker session create objects AS the owner
+    # role, so ownership never splits regardless of which VM migrates first. Set as
+    # a per-role default (SET role), cluster-global, applied before any app migrates
+    # on a fresh cluster. Pool isolation is unaffected — PgBouncer keys pools on the
+    # LOGIN user, not the session role. (The `role` in each membership IS the shared
+    # owner role by construction; see group_vars/postgres.yml.) A one-time
+    # `REASSIGN OWNED BY <worker...> TO <owner>` per affected DB heals tables that
+    # were already mis-owned before this task existed — applied live to example_app on
+    # 2026-07-04; a fresh cluster never needs it because SET role precedes migrations.
+    - name: Default worker login roles to create objects as their owner role (B-198)
+      community.postgresql.postgresql_query:
+        login_db: postgres
+        login_unix_socket: /var/run/postgresql
+        query: "ALTER ROLE {{ item.member }} SET role = {{ item.role }}"
+      become_user: postgres
+      loop: "{{ pg.postgresql_role_memberships | default([]) }}"
+      loop_control:
+        label: "{{ item.member }} SET role = {{ item.role }}"
+
+    - name: Create PostgreSQL databases
+      community.postgresql.postgresql_db:
+        name: "{{ item.name }}"
+        owner: "{{ item.owner }}"
+        encoding: UTF8
+        login_unix_socket: /var/run/postgresql
+      become_user: postgres
+      loop: "{{ pg.postgresql_databases }}"
+      loop_control:
+        label: "{{ item.name }}"
+
+    - name: Create per-DB PostgreSQL extensions (e.g. pgvector for ops_center/app_c)
+      community.postgresql.postgresql_ext:
+        name: "{{ item.name }}"
+        login_db: "{{ item.db }}"
+        login_unix_socket: /var/run/postgresql
+      become_user: postgres
+      loop: "{{ pg.postgresql_extensions | default([]) }}"
+      loop_control:
+        label: "{{ item.name }} in {{ item.db }}"
+
+    # B-526: read-only login roles for the agent DB-query capability
+    # (docs/project-db-query.md §2). The role itself is created by the
+    # "Create PostgreSQL users" task above (it is an entry in postgresql_users
+    # with a LOGIN/NOSUPERUSER/... flag set). These tasks apply the grants that
+    # make it a strict read principal. Idempotent — GRANT/ALTER are safe to
+    # re-run, and re-running after the app has migrated picks up existing tables
+    # (the first run on a fresh cluster only sets ALTER DEFAULT PRIVILEGES, which
+    # covers tables the owner creates later).
+    - name: RO roles — CONNECT + read-only session defaults (in postgres db)
+      community.postgresql.postgresql_query:
+        login_db: postgres
+        login_unix_socket: /var/run/postgresql
+        # as_single_query keeps these together; all are idempotent.
+        query: >-
+          GRANT CONNECT ON DATABASE {{ item.db }} TO {{ item.name }};
+          ALTER ROLE {{ item.name }} SET default_transaction_read_only = on;
+          ALTER ROLE {{ item.name }} SET statement_timeout = '{{ item.statement_timeout | default('5s') }}';
+          ALTER ROLE {{ item.name }} SET idle_in_transaction_session_timeout = '{{ item.idle_timeout | default('10s') }}';
+      become_user: postgres
+      loop: "{{ pg.postgresql_ro_roles | default([]) }}"
+      loop_control:
+        label: "{{ item.name }} → CONNECT {{ item.db }}"
+
+    - name: RO roles — SELECT on schema public, existing + future tables (in target db)
+      community.postgresql.postgresql_query:
+        login_db: "{{ item.db }}"
+        login_unix_socket: /var/run/postgresql
+        # ADP is keyed by the CREATING role: the app's tables are created by the
+        # owner role (B-198 workers SET role = owner), so FOR ROLE {{ item.owner }}
+        # is what actually covers future tables. GRANT SELECT ON ALL TABLES covers
+        # what already exists on a re-run.
+        query: >-
+          GRANT USAGE ON SCHEMA public TO {{ item.name }};
+          GRANT SELECT ON ALL TABLES IN SCHEMA public TO {{ item.name }};
+          ALTER DEFAULT PRIVILEGES FOR ROLE {{ item.owner }} IN SCHEMA public GRANT SELECT ON TABLES TO {{ item.name }};
+      become_user: postgres
+      loop: "{{ pg.postgresql_ro_roles | default([]) }}"
+      loop_control:
+        label: "{{ item.name }} → SELECT public in {{ item.db }}"
+
+    - name: RO roles — REVOKE SELECT on denylisted tables (skips tables that don't exist)
+      community.postgresql.postgresql_query:
+        login_db: "{{ item.0.db }}"
+        login_unix_socket: /var/run/postgresql
+        # One guarded REVOKE per (ro_role, table) via subelements — no array
+        # construction. to_regclass returns NULL for a missing table, so a project
+        # that lacks some/all denylisted tables is handled without error. The table
+        # name comes from our own inventory (not user input); the DO block still
+        # uses %I quoting for the role.
+        query: >-
+          DO $$
+          BEGIN
+            IF to_regclass('public.{{ item.1 }}') IS NOT NULL THEN
+              EXECUTE format('REVOKE SELECT ON public.{{ item.1 }} FROM %I', '{{ item.0.name }}');
+            END IF;
+          END $$;
+      become_user: postgres
+      loop: "{{ pg.postgresql_ro_roles | default([]) | subelements('denylist', skip_missing=True) }}"
+      loop_control:
+        label: "{{ item.0.name }} → REVOKE public.{{ item.1 }} in {{ item.0.db }}"
+
+    # B-3142: column-level grants for tables that carry credential COLUMNS inside
+    # an otherwise-readable table (e.g. the blog's `blogs` settings row holds the
+    # storage/OAuth client secrets). A table denylist can't hide columns, so a
+    # column_grants entry REVOKEs table SELECT and grants SELECT on an explicit
+    # safe-column list instead — deliberately an ALLOWLIST, so a column added to
+    # the table later is NOT readable by the _ro role until it is listed here.
+    # Must run AFTER the SELECT-all-tables task above (that task re-grants table
+    # SELECT on every run; this one narrows it back down). Identifiers come from
+    # our own inventory (not user input) and are double-quoted by joining;
+    # %I quoting is reserved for the role, matching the denylist task above.
+    - name: RO roles — column-level grants (revoke table SELECT, grant explicit columns)
+      community.postgresql.postgresql_query:
+        login_db: "{{ item.0.db }}"
+        login_unix_socket: /var/run/postgresql
+        query: >-
+          DO $$
+          BEGIN
+            IF to_regclass('public.{{ item.1.table }}') IS NOT NULL THEN
+              EXECUTE format('REVOKE SELECT ON public.{{ item.1.table }} FROM %I', '{{ item.0.name }}');
+              EXECUTE format('GRANT SELECT ({{ '"' ~ (item.1.columns | join('", "')) ~ '"' }}) ON public.{{ item.1.table }} TO %I', '{{ item.0.name }}');
+            END IF;
+          END $$;
+      become_user: postgres
+      loop: "{{ pg.postgresql_ro_roles | default([]) | subelements('column_grants', skip_missing=True) }}"
+      loop_control:
+        label: "{{ item.0.name }} → column grants on public.{{ item.1.table }} in {{ item.0.db }}"
+
+    # B-2252: predefined-role memberships (pg_read_all_stats for ops_center) so
+    # the leader-side pg_stat_activity rules can see other databases' sessions.
+    # GRANT of an existing membership is a no-op notice, so this is idempotent.
+    - name: Monitor roles — predefined-role memberships (in postgres db)
+      community.postgresql.postgresql_query:
+        login_db: postgres
+        login_unix_socket: /var/run/postgresql
+        query: >-
+          GRANT {{ item.1 }} TO {{ item.0.name }};
+      become_user: postgres
+      loop: "{{ pg.postgresql_monitor_roles | default([]) | subelements('grants', skip_missing=True) }}"
+      loop_control:
+        label: "{{ item.0.name }} → member of {{ item.1 }}"
+
+    # B-718: grants for the build_agent direct-Postgres writer (B-022/B-041).
+    # Guarded by to_regclass because create-databases runs BEFORE the app has
+    # migrated on a fresh cluster — an unguarded GRANT on a not-yet-created table
+    # would fail the playbook. Re-running after migration picks the tables up,
+    # exactly like the RO-role tasks above.
+    - name: Writer roles — CONNECT (in postgres db)
+      community.postgresql.postgresql_query:
+        login_db: postgres
+        login_unix_socket: /var/run/postgresql
+        query: >-
+          GRANT CONNECT ON DATABASE {{ item.db }} TO {{ item.name }};
+      become_user: postgres
+      loop: "{{ pg.postgresql_writer_roles | default([]) }}"
+      loop_control:
+        label: "{{ item.name }} → CONNECT {{ item.db }}"
+
+    - name: Writer roles — USAGE on schema public (in target db)
+      community.postgresql.postgresql_query:
+        login_db: "{{ item.db }}"
+        login_unix_socket: /var/run/postgresql
+        query: >-
+          GRANT USAGE ON SCHEMA public TO {{ item.name }};
+      become_user: postgres
+      loop: "{{ pg.postgresql_writer_roles | default([]) }}"
+      loop_control:
+        label: "{{ item.name }} → USAGE public in {{ item.db }}"
+
+    # SELECT is not optional alongside INSERT/UPDATE: without it every qualified
+    # statement (WHERE / RETURNING / ON CONFLICT DO UPDATE) fails 42501.
+    - name: Writer roles — SELECT,INSERT,UPDATE on its own tables (in target db)
+      community.postgresql.postgresql_query:
+        login_db: "{{ item.0.db }}"
+        login_unix_socket: /var/run/postgresql
+        query: >-
+          DO $$
+          BEGIN
+            IF to_regclass('public.{{ item.1 }}') IS NOT NULL THEN
+              EXECUTE format('GRANT SELECT, INSERT, UPDATE ON public.{{ item.1 }} TO %I', '{{ item.0.name }}');
+            END IF;
+          END $$;
+      become_user: postgres
+      loop: "{{ pg.postgresql_writer_roles | default([]) | subelements('tables', skip_missing=True) }}"
+      loop_control:
+        label: "{{ item.0.name }} → RW public.{{ item.1 }} in {{ item.0.db }}"
+
+    - name: Writer roles — SELECT on read-only reference tables (in target db)
+      community.postgresql.postgresql_query:
+        login_db: "{{ item.0.db }}"
+        login_unix_socket: /var/run/postgresql
+        query: >-
+          DO $$
+          BEGIN
+            IF to_regclass('public.{{ item.1 }}') IS NOT NULL THEN
+              EXECUTE format('GRANT SELECT ON public.{{ item.1 }} TO %I', '{{ item.0.name }}');
+            END IF;
+          END $$;
+      become_user: postgres
+      loop: "{{ pg.postgresql_writer_roles | default([]) | subelements('read_tables', skip_missing=True) }}"
+      loop_control:
+        label: "{{ item.0.name }} → SELECT public.{{ item.1 }} in {{ item.0.db }}"
+
+    - name: Verify databases exist
+      ansible.builtin.shell: |
+        sudo -u postgres psql -tAc "SELECT datname FROM pg_database WHERE datistemplate = false ORDER BY datname"
+      register: db_list
+      changed_when: false
+
+    - name: Display databases
+      ansible.builtin.debug:
+        msg: "Databases on {{ inventory_hostname }}: {{ db_list.stdout_lines }}"

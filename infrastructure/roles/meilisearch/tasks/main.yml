@@ -1,0 +1,133 @@
+---
+# B-3118: a host with `meilisearch_enabled: false` only gets the retirement
+# tasks; `end_host` then skips the rest of THIS play for that host (the play in
+# site.yml runs this role alone, so nothing else is skipped).
+- name: Retire meilisearch on this host
+  ansible.builtin.include_tasks: retire.yml
+  when: not (meilisearch_enabled | bool)
+
+- name: Stop here on a host where meilisearch is retired
+  ansible.builtin.meta: end_host
+  when: not (meilisearch_enabled | bool)
+
+- name: Create meilisearch data directory
+  ansible.builtin.file:
+    path: "{{ meilisearch_data_dir }}"
+    state: directory
+    owner: root
+    group: root
+    mode: "0755"
+
+# B-094: host dir for on-demand snapshots. 0755 so the snapshot files Meilisearch
+# writes (0644) are readable by the fusebox process that content-addresses and
+# distributes them.
+- name: Create meilisearch snapshot directory
+  ansible.builtin.file:
+    path: "{{ meilisearch_snapshot_dir }}"
+    state: directory
+    owner: root
+    group: root
+    mode: "0755"
+
+# Meilisearch binds the fc-bridge IP (B-043), NOT the WireGuard IP. The peer
+# backend must target the peer's fc_bridge_ip (routed over wg0 per manifest
+# §3.5) — pointing it at wireguard_ip leaves meili-peer permanently DOWN
+# (nothing listens there), silently disabling failover and Phase 2 active/active.
+# Serving-only: the peer backend pairs the two serving (compute) Meili instances.
+# A build host (meilisearch_role: build, B-264) serves nothing and has no peer.
+- name: Set peer fc-bridge IP fact
+  ansible.builtin.set_fact:
+    meilisearch_peer_fc_ip: >-
+      {{ groups['compute']
+         | reject('equalto', inventory_hostname)
+         | map('extract', hostvars, 'fc_bridge_ip')
+         | first }}
+  when: meilisearch_role != 'build'
+
+- name: Pull meilisearch container image
+  containers.podman.podman_image:
+    name: "{{ meilisearch_image }}"
+
+- name: Create meilisearch systemd container unit
+  ansible.builtin.template:
+    src: meilisearch.container.j2
+    dest: "/etc/containers/systemd/{{ meilisearch_container_name }}.container"
+    owner: root
+    group: root
+    mode: "0644"
+  notify: Restart meilisearch container
+
+# Make the rendered quadlet above the SINGLE source of truth for the cgroup
+# ceilings (2026-07-27). The OOM guard was live-applied by hand on 2026-06-23 via
+# `systemctl set-property`, which writes drop-ins under /etc/systemd/system.control/.
+# A drop-in OVERRIDES the unit, so on every host that predates the vars those
+# files silently shadowed whatever this role declared, and no Ansible run could
+# see or correct them: server6 was running 46G/50G while build_hosts.yml said
+# 42G/48G. Removing them means the declared values are the effective values.
+- name: Remove hand-applied set-property memory drop-ins (superseded by the quadlet)
+  ansible.builtin.file:
+    path: "/etc/systemd/system.control/{{ meilisearch_container_name }}.service.d/{{ item }}"
+    state: absent
+  loop:
+    - 50-MemoryHigh.conf
+    - 50-MemoryMax.conf
+  notify: Restart meilisearch container
+
+- name: Create meilisearch env file
+  ansible.builtin.template:
+    src: meilisearch.env.j2
+    dest: "/etc/meilisearch.env"
+    owner: root
+    # B-297/B-302: group fusebox + 0640 so the fusebox daemon (user fusebox) can
+    # read MEILI_HTTP_ADDR + MEILI_MASTER_KEY for the build→serve transport gate's
+    # `meili_index_watermark` /tasks read. meili runs as root (still reads it).
+    # Was root:root 0600 → fusebox got :eacces → the gate returned :unknown.
+    group: fusebox
+    mode: "0640"
+  notify: Restart meilisearch container
+
+- name: Reload systemd and start meilisearch
+  ansible.builtin.systemd:
+    daemon_reload: true
+    name: "{{ meilisearch_container_name }}.service"
+    state: started
+    enabled: true
+
+# Serving-only (B-264): a build host runs no HAProxy and is in no search pool, so
+# it registers no Meili backend. Gated on meilisearch_role != 'build'.
+#
+# Tagged `meili-haproxy` (2026-07-27) so a container/cgroup-only change can be
+# rolled without touching edge routing: these two tasks notify an HAProxy reload,
+# and on this fleet an edge change on the serving pair is a much bigger deal than
+# a Meili restart (B-605/B-624). Run the rest with `--skip-tags meili-haproxy`
+# when you only mean to move the Meili unit.
+- name: Create HAProxy meilisearch config directory
+  ansible.builtin.file:
+    path: /etc/haproxy/services.d
+    state: directory
+    owner: fusebox
+    group: fusebox
+    mode: "0775"
+  when: meilisearch_role != 'build'
+  tags: [meili-haproxy]
+
+- name: Deploy HAProxy meilisearch backend config
+  ansible.builtin.template:
+    src: meilisearch-haproxy.cfg.j2
+    dest: /etc/haproxy/services.d/meilisearch.cfg
+    owner: fusebox
+    group: fusebox
+    mode: "0644"
+  notify: Reassemble and reload haproxy
+  when: meilisearch_role != 'build'
+  tags: [meili-haproxy]
+
+# B-094 Phase 3 (2026-06-07): the legacy standby-sync cron is gone for good.
+# Each node builds its own index from S3 parquet (per-node tail); the daily
+# content-addressed snapshot is the backup. This task only *removes* any
+# leftover cron on hosts that predate the cutover; it never creates one.
+- name: Ensure legacy meilisearch standby-sync cron is absent
+  ansible.builtin.cron:
+    name: "meilisearch-standby-sync"
+    user: root
+    state: absent

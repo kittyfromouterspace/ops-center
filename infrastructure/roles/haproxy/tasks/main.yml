@@ -1,0 +1,346 @@
+---
+- name: Install HAProxy
+  ansible.builtin.apt:
+    name: haproxy
+    state: present
+    update_cache: yes
+
+- name: Create HAProxy directories
+  ansible.builtin.file:
+    path: "{{ item }}"
+    state: directory
+    owner: root
+    group: root
+    mode: "0755"
+  with_items:
+    - /etc/haproxy
+    - /etc/haproxy/errors
+    - /var/log/haproxy
+
+# 2026-06-25: /var/lib/haproxy must be writable by the fusebox user — fusebox
+# dumps `show servers state` here (tmp→rename, so it needs dir write) before each
+# reload. Same group-fusebox pattern as the certs dir. owner stays root; group
+# fusebox + g+w lets the fusebox daemon write/rename without sudo.
+- name: Make /var/lib/haproxy fusebox-writable (server-state dump before reload)
+  ansible.builtin.file:
+    path: /var/lib/haproxy
+    state: directory
+    owner: root
+    group: fusebox
+    mode: "0775"
+
+# Pre-create the HAProxy server-state file so the base config's
+# `load-server-state-from-file global` has a file to read on the FIRST reload
+# (no startup [NOTICE] about a missing file). fusebox replaces it (tmp→rename)
+# with `show servers state` before each reload; force:false keeps an Ansible
+# re-run from clobbering a live dump. group fusebox + 0664 so fusebox can write
+# and HAProxy can read.
+- name: Ensure HAProxy server-state file exists
+  ansible.builtin.copy:
+    content: ""
+    dest: "{{ haproxy_server_state_file }}"
+    owner: root
+    group: fusebox
+    mode: "0664"
+    force: false
+
+# certs dir is fusebox-readable so the fusebox user can run
+# `haproxy -c -f haproxy.cfg.pending` for config validation. Without
+# this, Fusebox.HAProxy's pre-reload validation step fails with
+# `cannot open the file '/etc/haproxy/certs/<domain>.pem'` and the
+# whole apply_version returns :haproxy_reload_failed even though the
+# new VM is already healthy. Per 2026-04-30 fail-over recovery.
+- name: Create HAProxy certs directory (group-writable by fusebox)
+  # 0770 (was 0750): the fusebox user must WRITE here so it can land certs
+  # distributed from the ACME authority over the cluster
+  # (Fusebox.HAProxy.distribute_cert/1). Read-only (0750) caused
+  # {:remote_write_failed, :eacces} on the peer. Keys stay 0640 — not
+  # world-readable — and only root + the fusebox daemon are in scope.
+  ansible.builtin.file:
+    path: /etc/haproxy/certs
+    state: directory
+    owner: root
+    group: fusebox
+    mode: "0770"
+
+- name: Make existing cert files fusebox-readable
+  ansible.builtin.shell: |
+    if compgen -G '/etc/haproxy/certs/*.pem' >/dev/null; then
+      chgrp fusebox /etc/haproxy/certs/*.pem
+      chmod 640 /etc/haproxy/certs/*.pem
+      echo "rotated"
+    fi
+  args:
+    executable: /bin/bash
+  register: cert_perms
+  changed_when: "'rotated' in cert_perms.stdout"
+
+- name: Create HAProxy services directory (owned by Fusebox)
+  # Fusebox writes per-service config snippets here via Fusebox.HAProxy.
+  # The dir was 0777 root:root which let fusebox CREATE files but not
+  # OVERWRITE existing root-owned ones (EACCES on Fusebox.FS.write_file).
+  # Found 2026-04-27 during the first end-to-end deploy on the new
+  # control plane. fusebox:fusebox 0775 lets fusebox manage snippet
+  # lifecycle freely while keeping root the privileged user.
+  ansible.builtin.file:
+    path: /etc/haproxy/services.d
+    state: directory
+    owner: fusebox
+    group: fusebox
+    mode: "0775"
+    recurse: true
+
+# B-2176: the base config's `src -f` reads this file, and HAProxy refuses a
+# config whose list file is missing, so it is deployed BEFORE the base config.
+# B-2203: seed only (force: false). After the first run the file belongs to
+# OpsCenter.Jobs.CloudflareRangesRefresh, which rewrites it through fusebox
+# from Cloudflare's published list; a role re-run must not revert that.
+- name: Seed Cloudflare edge ranges (CF-Connecting-IP is trusted only from these)
+  ansible.builtin.copy:
+    content: "{{ haproxy_cloudflare_ranges | join('\n') }}\n"
+    dest: "{{ haproxy_cloudflare_ips_file }}"
+    owner: fusebox
+    group: fusebox
+    mode: "0644"
+    force: false
+  notify: Reload haproxy
+
+# copy with force: false leaves an existing file's owner alone, and the B-2176
+# file was created root-owned. fusebox must own it to rewrite it.
+- name: Make the Cloudflare edge ranges fusebox-writable
+  ansible.builtin.file:
+    path: "{{ haproxy_cloudflare_ips_file }}"
+    owner: fusebox
+    group: fusebox
+    mode: "0644"
+
+- name: Deploy HAProxy base config (fusebox-writable so it can re-assemble)
+  ansible.builtin.template:
+    src: haproxy-base.cfg.j2
+    dest: /etc/haproxy/haproxy-base.cfg
+    owner: fusebox
+    group: fusebox
+    mode: "0644"
+
+# ── B-602 static edge (DORMANT unless haproxy_static_edge) ────────────────────
+# Static tenant backends as server-template slot pools; fusebox fills the slots
+# over the Runtime API (B-603). Only when the toggle is on AND fusebox has
+# stopped writing per-tenant snippets on this host, else the assembled config
+# has a duplicate `backend be_*` and `haproxy -c` rejects it. The `00-` prefix
+# makes it assemble first and marks it as the Ansible-owned static block.
+- name: Deploy static tenant backends (server-template slots)
+  ansible.builtin.template:
+    src: haproxy-tenant-backends.cfg.j2
+    dest: /etc/haproxy/services.d/00-tenant-backends.cfg
+    owner: fusebox
+    group: fusebox
+    mode: "0644"
+  when: haproxy_static_edge | default(false) | bool
+  notify: Reload haproxy
+
+# Domain → backend routing map. Ansible seeds the file (header only) so the
+# static `map()` reference resolves; ops_center populates it at runtime over the
+# stats socket (B-604). Deployed only with the static edge.
+- name: Deploy domain routing maps (exact + wildcard, runtime-populated by ops_center)
+  ansible.builtin.template:
+    src: domains.map.j2
+    dest: "{{ item }}"
+    owner: fusebox
+    group: fusebox
+    mode: "0644"
+    force: false  # never clobber the runtime-populated map on a re-run
+  loop:
+    - "{{ haproxy_domains_map }}"
+    - "{{ haproxy_domains_wildcard_map }}"
+  when: haproxy_static_edge | default(false) | bool
+  notify: Reload haproxy
+
+# The assembled /etc/haproxy/haproxy.cfg + the staging haproxy.cfg.pending
+# are written by `Fusebox.HAProxy.assemble_and_reload` on every snippet
+# update. Both must be fusebox-writable. If they don't exist yet (fresh
+# server before the first deploy), `touch` so the first apply_version
+# doesn't trip on `:eacces`.
+- name: Ensure assembled haproxy.cfg is fusebox-writable
+  ansible.builtin.file:
+    path: "{{ item }}"
+    state: touch
+    owner: fusebox
+    group: fusebox
+    mode: "0644"
+    modification_time: preserve
+    access_time: preserve
+  loop:
+    - /etc/haproxy/haproxy.cfg
+    - /etc/haproxy/haproxy.cfg.pending
+
+- name: Create systemd override directory
+  ansible.builtin.file:
+    path: /etc/systemd/system/haproxy.service.d
+    state: directory
+    mode: "0755"
+
+- name: Deploy HAProxy systemd override
+  ansible.builtin.template:
+    src: haproxy.service.j2
+    dest: /etc/systemd/system/haproxy.service.d/override.conf
+    mode: "0644"
+  notify:
+    - Reload systemd
+
+- name: Enable and start HAProxy
+  ansible.builtin.systemd:
+    name: haproxy
+    enabled: yes
+
+# --- TLS via certbot (ACME mode) ---
+
+- name: Install certbot
+  ansible.builtin.apt:
+    name: certbot
+    state: present
+  when: haproxy_tls_mode == 'acme'
+
+- name: Deploy certbot deploy hook
+  ansible.builtin.template:
+    src: certbot-deploy-hook.sh.j2
+    dest: /usr/local/bin/certbot-haproxy-deploy
+    mode: "0755"
+  when: haproxy_tls_mode == 'acme'
+
+# Obtain (and keep current) a Let's Encrypt cert for every project's primary
+# domain. Runs ONLY on the ACME authority — the peer answers challenges by
+# forwarding to this host (be_certbot) and receives certs via Fusebox.
+# --keep-until-expiring makes this idempotent (no re-issue for valid certs).
+# Best-effort per domain: a Cloudflare-fronted domain that can't validate at
+# the origin must not fail the play (its origin cert is moot behind the CF edge).
+- name: Obtain Let's Encrypt certs for all project domains (authority only)
+  ansible.builtin.command:
+    cmd: >-
+      certbot certonly --standalone --http-01-port {{ haproxy_acme_http01_port }}
+      --non-interactive --agree-tos --keep-until-expiring --key-type ecdsa
+      --email {{ haproxy_acme_email }}
+      --deploy-hook /usr/local/bin/certbot-haproxy-deploy
+      -d {{ item }}
+  # B-1000: every declared name we terminate TLS for, NOT just the primary
+  # `domain`. This loop used to map `value.domain` alone, so a secondary entry in
+  # `domains` was declared, routed by HAProxy, and never issued a certificate —
+  # `example.com` (blog.domains) served an expired fallback cert for ~6 weeks, on both
+  # edges, failing TLS outright. `www.other.example.org` had the same gap.
+  # Wildcards and `_`-prefixed DNS helpers are rejected: http-01 cannot validate a
+  # literal `*.` name, and a TXT helper has no listener.
+  loop: >-
+    {{ ((projects | dict2items | map(attribute='value.domain') | list)
+        + (projects | dict2items | selectattr('value.domains', 'defined')
+           | map(attribute='value.domains') | flatten | list))
+       | reject('match', '^\*\.')
+       | reject('match', '^_')
+       | unique | list }}
+  register: certbot_obtain
+  changed_when: "'Successfully received certificate' in (certbot_obtain.stdout | default(''))"
+  failed_when: false
+  when:
+    - haproxy_tls_mode == 'acme'
+    - inventory_hostname == haproxy_acme_authority
+
+- name: Warn on certbot issuance failures (non-fatal)
+  ansible.builtin.debug:
+    msg: "certbot could not issue '{{ item.item }}' (rc={{ item.rc }}) — likely not origin-validatable (Cloudflare); leaving as-is"
+  loop: "{{ certbot_obtain.results | default([]) }}"
+  loop_control:
+    label: "{{ item.item }}"
+  when:
+    - haproxy_tls_mode == 'acme'
+    - inventory_hostname == haproxy_acme_authority
+    - item.rc is defined and item.rc != 0
+
+# Same flow for non-project service domains (B-517): the XMPP bus cert(s).
+# Single-domain, --keep-until-expiring (idempotent), same deploy-hook →
+# /etc/haproxy/certs/<domain>.pem + Fusebox fleet distribution.
+- name: Obtain Let's Encrypt certs for service domains (authority only)
+  ansible.builtin.command:
+    cmd: >-
+      certbot certonly --standalone --http-01-port {{ haproxy_acme_http01_port }}
+      --non-interactive --agree-tos --keep-until-expiring --key-type ecdsa
+      --email {{ haproxy_acme_email }}
+      --deploy-hook /usr/local/bin/certbot-haproxy-deploy
+      -d {{ item }}
+  loop: "{{ haproxy_service_domains | default([]) }}"
+  register: certbot_service_obtain
+  changed_when: "'Successfully received certificate' in (certbot_service_obtain.stdout | default(''))"
+  failed_when: false
+  when:
+    - haproxy_tls_mode == 'acme'
+    - inventory_hostname == haproxy_acme_authority
+
+- name: Warn on service-domain certbot failures (non-fatal)
+  ansible.builtin.debug:
+    msg: "certbot could not issue service domain '{{ item.item }}' (rc={{ item.rc }})"
+  loop: "{{ certbot_service_obtain.results | default([]) }}"
+  loop_control:
+    label: "{{ item.item }}"
+  when:
+    - haproxy_tls_mode == 'acme'
+    - inventory_hostname == haproxy_acme_authority
+    - item.rc is defined and item.rc != 0
+
+- name: Create certbot renewal cron (authority only)
+  ansible.builtin.cron:
+    name: "certbot-renew"
+    hour: "3"
+    minute: "30"
+    job: "certbot renew --deploy-hook /usr/local/bin/certbot-haproxy-deploy --quiet"
+    user: root
+  when:
+    - haproxy_tls_mode == 'acme'
+    - inventory_hostname == haproxy_acme_authority
+
+- name: Remove certbot renewal cron on non-authority hosts
+  ansible.builtin.cron:
+    name: "certbot-renew"
+    state: absent
+    user: root
+  when:
+    - haproxy_tls_mode == 'acme'
+    - inventory_hostname != haproxy_acme_authority
+
+# Retire the legacy inter-host rsync cert-sync. Fusebox now distributes certs
+# from the authority to peers over BEAM distribution (the certbot deploy hook
+# calls Fusebox.HAProxy.distribute_cert/1). The old path relied on root SSH
+# trust between hosts that silently rotted, leaving every cert stale.
+- name: Remove legacy haproxy-cert-sync script
+  ansible.builtin.file:
+    path: /usr/local/bin/haproxy-cert-sync
+    state: absent
+  when: haproxy_tls_mode == 'acme'
+
+- name: Remove legacy cert-sync crons
+  ansible.builtin.cron:
+    name: "{{ item }}"
+    state: absent
+    user: root
+  loop:
+    - haproxy-cert-sync
+    - acme-cert-sync
+  when: haproxy_tls_mode == 'acme'
+
+# --- Self-signed cert (default_cert mode) ---
+
+- name: Generate self-signed default certificate
+  ansible.builtin.command:
+    cmd: >
+      openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:prime256v1
+      -keyout /etc/haproxy/certs/default-key.pem
+      -out /etc/haproxy/certs/default-cert.pem
+      -days 365 -nodes -subj "/CN=haproxy-default"
+    creates: /etc/haproxy/certs/default-cert.pem
+  when: haproxy_tls_mode == 'default_cert'
+
+- name: Combine self-signed cert for HAProxy
+  ansible.builtin.shell: >
+    cat /etc/haproxy/certs/default-cert.pem /etc/haproxy/certs/default-key.pem
+    > /etc/haproxy/certs/default.pem
+  args:
+    creates: /etc/haproxy/certs/default.pem
+  when: haproxy_tls_mode == 'default_cert'
+  notify: Reload haproxy
+

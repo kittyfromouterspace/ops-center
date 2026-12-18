@@ -1,0 +1,35 @@
+---
+# B-2714 (H2): which guests may reach the host Fusebox's Erlang distribution.
+# Matched by the HOST-OWNED tap name (Fusebox.VM.Instance.tap_name/1 →
+# "t-<first 4 chars of the VM name>-<hash>"), never by the guest's IP.
+#   ops-center-<hash>  → t-ops--…   (control plane: reconciler, actuators)
+#   build-agent-<hash> → t-buil-…   (joins the Fusebox cluster to RPC bakes)
+# Measured 2026-11-14 (`ss` on every host): these are the ONLY guests with
+# established dist connections. A new project whose VM name starts with the same
+# four characters would match too — check before naming one "ops-…"/"buil…".
+nftables_fusebox_rpc_tap_prefixes:
+  - "t-ops-"
+  - "t-buil-"
+# One otherwise-unused skb mark bit (nothing else on the fleet sets fwmarks;
+# WireGuard fwmark is off — checked 2026-11-14).
+nftables_fusebox_rpc_mark: "0x00001000"
+# true = ENFORCE (since 2026-11-14): other guests are dropped. false = OBSERVE:
+# other guests are still accepted but counted
+# (`b2714-other-guest-*` counters). Flip to true only once those stay at 0.
+nftables_fusebox_dist_enforce: true
+
+# B-2715 (H3 part 4): same-host guest<->guest L2 policy (`table bridge guest_l2`).
+# One entry per project = "t-" + first 4 chars of its VM names + "-" (Fusebox
+# tap_name/1). A project missing here can still talk to the host, to ops_center
+# health checks and to other hosts, but NOT to its own same-host replicas, so
+# add it before it runs two VMs on one host.
+nftables_guest_l2_tap_prefixes:
+  - "t-buil-"   # build_agent
+  - "t-exam-"   # example_app
+  - "t-ops--"   # ops_center
+nftables_guest_l2_ops_tap_prefix: "t-ops-"
+# HealthChecker probes `project.port || 4000` (build_agent listens on 4001).
+nftables_guest_l2_app_ports: "4000, 4001"
+# true = ENFORCE (since 2026-11-14). false = OBSERVE: other guest<->guest frames are accepted, counted
+# (`b2715-guest-l2-other`) and their tap pair recorded in @denied_pairs.
+nftables_guest_l2_enforce: true

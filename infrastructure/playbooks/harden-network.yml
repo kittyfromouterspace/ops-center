@@ -1,0 +1,152 @@
+---
+# One-shot: apply the post-2026-05-22 network hardening to live servers.
+#
+# What this does, in order:
+#   1. Install the br_netfilter modprobe blacklist (zero impact while
+#      module is still loaded; takes effect on next attempted load and
+#      on reboot).
+#   2. Pin systemd-networkd against foreign-state reconciliation.
+#   3. Apply the new sysctl drop-in (via host-network-params role) and
+#      strip legacy bridge-nf-call entries from /etc/sysctl.conf.
+#   4. Refresh the .network files for fc-bridge + every per-project
+#      bridge so they declare RequiredForOnline=no.
+#   5. `networkctl reload` so the new networkd.conf.d drop-in takes effect
+#      — this re-reads config without restarting the daemon and without
+#      touching link state. Safe to run while VMs are live.
+#
+# No `modprobe -r br_netfilter` here. No `systemctl restart
+# systemd-networkd`. Both are the moves that triggered the 2026-05-22
+# outage and neither is needed.
+#
+# Run with:
+#   ansible-playbook playbooks/harden-network.yml
+
+- name: Apply br_netfilter blacklist + networkd pin + sysctl
+  hosts: compute
+  become: true
+  serial: 1
+  pre_tasks:
+    - name: Pre-flight — verify fc-bridge is UP before touching anything
+      ansible.builtin.shell: |
+        ip -4 addr show fc-bridge | grep -q "inet " || { echo "fc-bridge has no IP, refusing to proceed"; exit 1; }
+        ip -br link show fc-bridge | grep -q "UP\|LOWER_UP\|NO-CARRIER" || { echo "fc-bridge missing"; exit 1; }
+      changed_when: false
+
+    - name: Load vault
+      ansible.builtin.include_vars:
+        file: "{{ playbook_dir }}/../group_vars/vault.yml"
+
+  tasks:
+    # Step 1 — blacklist
+    - name: Install br_netfilter modprobe blacklist
+      ansible.builtin.copy:
+        src: "{{ playbook_dir }}/../roles/nftables/files/blacklist-br_netfilter.conf"
+        dest: /etc/modprobe.d/blacklist-br_netfilter.conf
+        owner: root
+        group: root
+        mode: "0644"
+
+    - name: Remove legacy br_netfilter modules-load.d entry
+      ansible.builtin.file:
+        path: /etc/modules-load.d/br_netfilter.conf
+        state: absent
+
+    # Step 2 — pin networkd
+    - name: Ensure /etc/systemd/networkd.conf.d exists
+      ansible.builtin.file:
+        path: /etc/systemd/networkd.conf.d
+        state: directory
+        owner: root
+        group: root
+        mode: "0755"
+
+    - name: Install systemd-networkd "keep bridges" drop-in
+      ansible.builtin.copy:
+        src: "{{ playbook_dir }}/../roles/nftables/files/networkd-keep-bridges.conf"
+        dest: /etc/systemd/networkd.conf.d/10-keep-bridges.conf
+        owner: root
+        group: root
+        mode: "0644"
+      register: networkd_drop_in
+
+    # Step 3 — sysctl
+    - name: Install sysctl drop-in (host-network-params)
+      ansible.builtin.template:
+        src: "{{ playbook_dir }}/../roles/host-network-params/templates/sysctl-network.conf.j2"
+        dest: /etc/sysctl.d/99-ops-center-network.conf
+        owner: root
+        group: root
+        mode: "0644"
+      register: sysctl_drop_in
+
+    - name: Strip legacy bridge-nf-call entries from /etc/sysctl.conf
+      ansible.builtin.lineinfile:
+        path: /etc/sysctl.conf
+        regexp: '^\s*net\.bridge\.bridge-nf-call-(iptables|ip6tables|arptables)\s*='
+        state: absent
+      register: legacy_sysctl_conf
+
+    - name: Apply sysctl if anything changed
+      ansible.builtin.command: sysctl --system
+      when: sysctl_drop_in.changed or legacy_sysctl_conf.changed
+      changed_when: true
+
+    # Step 4 — refresh .network files for fc-bridge + all per-project bridges
+    - name: Refresh fc-bridge .network with RequiredForOnline=no
+      ansible.builtin.template:
+        src: "{{ playbook_dir }}/../roles/firecracker/templates/fc-bridge.network.j2"
+        dest: /etc/systemd/network/20-fc-bridge.network
+        owner: root
+        group: root
+        mode: "0644"
+      register: fc_bridge_network
+      vars:
+        fc_bridge_ip: "{{ hostvars[inventory_hostname]['fc_bridge_ip'] }}"
+
+    - name: Find per-project bridge .network files
+      ansible.builtin.find:
+        paths: /etc/systemd/network
+        patterns: "20-br-*.network"
+      register: per_project_bridges
+
+    - name: Add RequiredForOnline=no to per-project bridge .network files
+      ansible.builtin.blockinfile:
+        path: "{{ item.path }}"
+        marker: "# {mark} ANSIBLE MANAGED — RequiredForOnline override (harden-network.yml)"
+        block: |
+          [Link]
+          RequiredForOnline=no
+      loop: "{{ per_project_bridges.files }}"
+      loop_control:
+        label: "{{ item.path }}"
+      register: per_project_bridge_changes
+
+    # Step 5 — networkctl reload (safe; no daemon restart, no link touch)
+    - name: Reload systemd-networkd so the new config drop-in + .network files take effect
+      ansible.builtin.command: networkctl reload
+      when: >
+        networkd_drop_in.changed or
+        fc_bridge_network.changed or
+        per_project_bridge_changes.changed
+      changed_when: true
+
+    - name: Verify fc-bridge still has its IP and is UP
+      ansible.builtin.shell: |
+        ip -4 addr show fc-bridge | grep -q "inet " || { echo "fc-bridge lost its IP"; exit 1; }
+      changed_when: false
+
+    - name: Show modprobe + networkd state
+      ansible.builtin.shell: |
+        echo "=== modules-load.d ==="
+        ls /etc/modules-load.d/ | grep -i br_netfilter || echo "(no br_netfilter loader, good)"
+        echo "=== modprobe.d blacklist ==="
+        ls /etc/modprobe.d/blacklist-br_netfilter.conf 2>&1
+        echo "=== networkd.conf.d ==="
+        ls /etc/systemd/networkd.conf.d/
+        echo "=== bridge-nf-call-iptables (only present if module loaded) ==="
+        sysctl -n net.bridge.bridge-nf-call-iptables 2>&1 || echo "(no such file — module unloaded or never loaded, good)"
+      register: state
+      changed_when: false
+
+    - ansible.builtin.debug:
+        msg: "{{ inventory_hostname }}\n{{ state.stdout }}"

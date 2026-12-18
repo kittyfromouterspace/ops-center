@@ -1,0 +1,29 @@
+---
+# B-098: apply peer/config changes WITHOUT tearing the interface down. A full
+# `wg-quick@wg0` restart drops every tunnel for a moment — on the core servers
+# that blips Patroni replication AND the raft heartbeat, which can itself trip
+# the leader self-demote we are trying to prevent. `wg syncconf` reconciles
+# peers against the rendered config while leaving established tunnels (and their
+# handshakes) intact. Falls back to starting the service when the interface is
+# down (first bring-up / reboot).
+- name: Restart wireguard
+  ansible.builtin.shell: |
+    if ip link show wg0 >/dev/null 2>&1; then
+      wg syncconf wg0 <(wg-quick strip wg0)
+      # B-400: `wg syncconf` updates cryptokey routing but installs NO kernel
+      # routes for a newly-added peer's AllowedIPs (only `wg-quick up` does).
+      # Without this, a peer added via a reload (e.g. server6 joining
+      # firecracker_hosts) gets its AllowedIPs but no `<subnet> dev wg0` route,
+      # so traffic to it follows the default route and blackholes (2026-06-24:
+      # server4/5 could not reach server6's 172.20.6.0/24). Reconcile the
+      # kernel routes to the peer subnets (idempotent; skip /32 host addrs,
+      # which the 10.80.0.0/16 overlay route already covers).
+      for cidr in $(wg show wg0 allowed-ips | grep -oE '[0-9.]+/[0-9]+'); do
+        [ "${cidr##*/}" = "32" ] && continue
+        ip route replace "$cidr" dev wg0
+      done
+    else
+      systemctl start wg-quick@wg0
+    fi
+  args:
+    executable: /bin/bash

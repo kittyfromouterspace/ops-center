@@ -1,0 +1,16 @@
+---
+- name: Reload systemd
+  ansible.builtin.systemd:
+    daemon_reload: true
+
+- name: Restart db-backup timer
+  ansible.builtin.systemd:
+    name: db-backup.timer
+    state: restarted
+    enabled: true
+
+- name: Restart tarsnap-archive-scan timer
+  ansible.builtin.systemd:
+    name: tarsnap-archive-scan.timer
+    state: restarted
+    enabled: true

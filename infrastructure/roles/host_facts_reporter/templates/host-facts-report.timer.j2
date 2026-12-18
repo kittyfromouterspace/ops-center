@@ -1,0 +1,16 @@
+# B-822: fusebox's HostFactsPump posts every ~60s; ControlPlaneUnitFailed ignores
+# rows older than 300s. Report every {{ host_facts_reporter_interval }} so this
+# host's rows are always inside that freshness window and cannot pin a stale
+# alert (the B-147 frozen-table lesson). Managed by Ansible.
+[Unit]
+Description=Periodic host-facts report to ops_center (B-822)
+
+[Timer]
+OnBootSec=1min
+OnUnitActiveSec={{ host_facts_reporter_interval }}
+RandomizedDelaySec=15
+AccuracySec=10s
+Unit=host-facts-report.service
+
+[Install]
+WantedBy=timers.target

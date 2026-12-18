@@ -1,0 +1,118 @@
+#!/bin/bash
+# B-852: snapshot a dataset and replicate it to another POOL on the same host.
+#
+# Why this exists: server5 has an idle 1.8 TB disk (`cold`, 5% used) and its
+# PostgreSQL lives on the NVMe mirror. A ZFS snapshot replicated across to the
+# other physical disk is a local recovery point that survives losing the source
+# pool — recoverable in minutes, where the offsite path (server3 pg_dump +
+# Tarsnap, B-821/B-840) is a download and a restore.
+#
+# It does NOT replace the offsite backup. Same-host copies die with the host.
+# This is the fast local undo; Tarsnap is the disaster copy.
+#
+# WHY A ZFS SNAPSHOT OF A LIVE POSTGRES IS SOUND HERE, having checked rather
+# than assumed (2026-07-30, server5):
+#
+#   * the data directory and `pg_wal` are in the SAME dataset, so one
+#     `zfs snapshot` is atomic across all of PostgreSQL's state;
+#   * there are ZERO non-default tablespaces, so nothing lives outside it.
+#
+# The result is a crash-consistent image: PostgreSQL recovers from it exactly as
+# it would from a power cut, by replaying WAL from the last checkpoint. If either
+# of those two facts ever stops being true — a tablespace is added, or pg_wal is
+# moved to its own dataset — this stops being atomic and the snapshot becomes
+# unrestorable. `preflight_postgres` below re-checks both on every run and
+# REFUSES rather than taking a snapshot that only looks like a backup.
+#
+# Managed by Ansible (role: zfs_replicate).
+set -euo pipefail
+
+CONF=${ZFS_REPLICATE_CONF:-/etc/zfs-replicate/pairs.conf}
+LABEL_PREFIX=${ZFS_REPLICATE_PREFIX:-zrep}
+
+log() { echo "[$(date -u +%Y-%m-%dT%H:%M:%SZ)] $*"; }
+die() { log "ERROR: $*" >&2; exit 1; }
+
+[ -r "$CONF" ] || die "no config at $CONF"
+
+# A PostgreSQL source must still satisfy the two atomicity facts above.
+preflight_postgres() {
+    local src="$1" mnt
+    mnt=$(zfs get -H -o value mountpoint "$src")
+    [ -d "$mnt" ] || return 0
+
+    # Find a datadir under this mountpoint; if none, it is not a PG dataset.
+    local datadir
+    datadir=$(find "$mnt" -maxdepth 3 -name PG_VERSION -printf '%h\n' 2>/dev/null | head -1)
+    [ -n "$datadir" ] || return 0
+
+    # pg_wal must be inside the same dataset, not a symlink elsewhere.
+    if [ -L "$datadir/pg_wal" ]; then
+        die "$src: pg_wal is a SYMLINK ($(readlink -f "$datadir/pg_wal")) — a snapshot of this dataset is NOT atomic across WAL. Refusing."
+    fi
+    local wal_ds ds_ds
+    wal_ds=$(findmnt -no SOURCE --target "$datadir/pg_wal" 2>/dev/null || echo "")
+    ds_ds=$(findmnt -no SOURCE --target "$datadir" 2>/dev/null || echo "")
+    if [ -n "$wal_ds" ] && [ "$wal_ds" != "$ds_ds" ]; then
+        die "$src: pg_wal is on $wal_ds but the datadir is on $ds_ds — snapshot is NOT atomic. Refusing."
+    fi
+}
+
+replicate() {
+    local src="$1" dst="$2" keep_src="$3" keep_dst="$4"
+    local snap="${LABEL_PREFIX}-$(date -u +%Y%m%dT%H%M%SZ)"
+
+    zfs list -H -o name "$src" >/dev/null 2>&1 || die "source dataset $src does not exist"
+
+    preflight_postgres "$src"
+
+    log "snapshotting ${src}@${snap}"
+    zfs snapshot "${src}@${snap}"
+
+    # Newest snapshot the DESTINATION already holds that the source still has:
+    # that is the incremental base. Absent -> first run, send everything.
+    local base=""
+    if zfs list -H -o name "$dst" >/dev/null 2>&1; then
+        local d
+        for d in $(zfs list -H -t snapshot -o name -s creation "$dst" 2>/dev/null | sed "s|^${dst}@||" | tac); do
+            if zfs list -H -o name "${src}@${d}" >/dev/null 2>&1; then base="$d"; break; fi
+        done
+    fi
+
+    if [ -n "$base" ]; then
+        log "incremental send ${src}@${base} -> ${src}@${snap} into ${dst}"
+        zfs send -I "${src}@${base}" "${src}@${snap}" | zfs recv -F "$dst"
+    else
+        log "FULL send ${src}@${snap} into ${dst} (no common snapshot)"
+        # -u: do not mount the received dataset. A second copy of a PostgreSQL
+        # datadir mounted live on the same host is asking for two postmasters or
+        # a confused operator; it is a restore SOURCE, not a running directory.
+        zfs send "${src}@${snap}" | zfs recv -u -F "$dst"
+        zfs set canmount=noauto "$dst" 2>/dev/null || true
+    fi
+
+    prune "$src" "$keep_src"
+    prune "$dst" "$keep_dst"
+    log "ok ${src} -> ${dst} (snapshot ${snap})"
+}
+
+# Keep the newest N of OUR snapshots. Deliberately scoped to the label prefix so
+# this can never destroy a snapshot some other mechanism owns — the meili
+# transport and the golden-image substrate both keep their own on these pools.
+prune() {
+    local ds="$1" keep="$2" old
+    old=$(zfs list -H -t snapshot -o name -s creation "$ds" 2>/dev/null \
+          | grep -E "@${LABEL_PREFIX}-" | head -n -"${keep}" || true)
+    for s in $old; do
+        log "pruning $s"
+        zfs destroy "$s"
+    done
+}
+
+rc=0
+while read -r src dst keep_src keep_dst; do
+    case "$src" in ''|\#*) continue ;; esac
+    replicate "$src" "$dst" "${keep_src:-7}" "${keep_dst:-14}" || { rc=1; log "FAILED pair $src -> $dst"; }
+done < "$CONF"
+
+exit "$rc"

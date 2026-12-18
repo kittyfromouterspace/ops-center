@@ -1,0 +1,32 @@
+---
+# B-2831 (H9-P1): named host-admin accounts on core hosts — the SSH BACKUP
+# path (B-2721/H9 design; agents use the ops-agent cert channel).
+#
+# ops_center is the SOURCE OF TRUTH for admin membership: the roster is fetched
+# LIVE from GET /api/internal/host-admins at play time (active platform admins
+# flagged ssh_host_admin with a github_username). No sync step to drift.
+#
+# What gets provisioned:
+#   * a per-human account (github_username = account name), shell bash, home
+#   * their github.com/<username>.keys in ~/.ssh/authorized_keys
+#   * membership of `ops-admin` → NOPASSWD sudo (sudoers.d drop-in, visudo-validated)
+#   * accounts that WERE host admins and dropped off the roster: locked + keys removed
+#   * the `ops-agent` service account (NOPASSWD sudo) — P2/P3 wire its cert channel;
+#     it intentionally holds NO authorized_keys
+#   * TrustedUserCAKeys /etc/ssh/user_ca.pub — the fleet SSH USER CA (P2 signs
+#     ops-agent certs with its private half, held only in ops_center's env)
+#
+# Root is NOT touched here: PermitRootLogin stays `without-password` until
+# H9-P4 (B-2830), which flips it under the B-119 transition discipline.
+
+host_admins_api_url: "https://ops-center.example.com/api/internal/host-admins"
+host_admins_group: "ops-admin"
+host_admins_agent_user: "ops-agent"
+host_admins_shell: "/bin/bash"
+host_admins_sudoers_file: "/etc/sudoers.d/ops-host-admins"
+host_admins_user_ca_file: "/etc/ssh/user_ca.pub"
+
+# Every CA public key sshd trusts for user certs (one per line in
+# host_admins_user_ca_file). A list so the CA can rotate with no lockout:
+# trust old + new, switch ops_center's signer, then drop the old key.
+host_admins_user_ca_public_keys: "{{ [vault_ssh_user_ca_public_key] }}"

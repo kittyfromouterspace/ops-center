@@ -1,0 +1,32 @@
+---
+# Retire MariaDB on a host (`mariadb_enabled: false`). Data NOT touched.
+- name: Check whether the mariadb unit exists
+  ansible.builtin.stat:
+    path: "/etc/containers/systemd/{{ mariadb_container_name }}.container"
+  register: mariadb_retire_quadlet
+
+- name: Stop mariadb
+  ansible.builtin.systemd:
+    name: "{{ mariadb_container_name }}.service"
+    state: stopped
+  when: mariadb_retire_quadlet.stat.exists
+
+- name: Remove the mariadb quadlet, env file and memory drop-ins
+  ansible.builtin.file:
+    path: "{{ item }}"
+    state: absent
+  loop:
+    - "/etc/containers/systemd/{{ mariadb_container_name }}.container"
+    - /etc/mariadb.env
+    - "/etc/systemd/system.control/{{ mariadb_container_name }}.service.d"
+  register: mariadb_retire_files
+
+- name: Reload systemd so the generated unit disappears
+  ansible.builtin.systemd:
+    daemon_reload: true
+  when: mariadb_retire_files.changed
+
+- name: Remove the mariadb container image
+  containers.podman.podman_image:
+    name: "{{ mariadb_image }}"
+    state: absent

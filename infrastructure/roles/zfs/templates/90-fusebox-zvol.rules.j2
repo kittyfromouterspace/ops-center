@@ -1,0 +1,11 @@
+# {{ ansible_managed }}
+# B-188 — let the fusebox daemon (non-root) e2fsck + attach its sidecar zvol(s).
+#
+# A zvol block device is root:disk 0660 by default; firecracker (root) opens it
+# fine, but fusebox's BEAM runs the e2fsck sidecar preflight as the `fusebox`
+# user (Fusebox.VM.Instance.check_sidecar_filesystem) and would otherwise hit
+# EACCES. Scoped by filesystem label so only the build cache (not every disk —
+# cf. B-045 keeping fusebox privilege tight) is handed over. Reboot-safe (udev).
+{% for label in zfs_fusebox_zvol_labels %}
+ENV{ID_FS_LABEL}=="{{ label }}", OWNER="fusebox", GROUP="fusebox", MODE="0660"
+{% endfor %}

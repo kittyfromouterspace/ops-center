@@ -1,0 +1,65 @@
+---
+# Hard reset for fusebox after a transient-unit-name pileup. After a
+# systemd-run failure leaves a unit in "failed" state without --collect,
+# subsequent attempts with the same unit name return
+#   "Unit X was already loaded or has a fragment file"
+# and the LockManager wedges. This playbook stops fusebox, removes the
+# stale tmp paths from any in-flight env-injection or image-bake, runs
+# daemon-reload so systemd forgets every transient name, and brings
+# fusebox back. Idempotent.
+
+- name: Hard-reset fusebox state
+  hosts: compute
+  become: true
+  serial: 1
+  tasks:
+    - name: Stop fusebox
+      ansible.builtin.systemd:
+        name: fusebox
+        state: stopped
+
+    - name: Lazy-unmount any /tmp/fusebox-env-* loop mounts
+      ansible.builtin.shell: |
+        set -u
+        for m in $(awk '$2 ~ "^/tmp/fusebox-env-" {print $2}' /proc/mounts); do
+          umount -l "$m" 2>/dev/null || true
+        done
+
+    - name: Lazy-unmount any /tmp/fusebox-mount-* loop mounts
+      ansible.builtin.shell: |
+        set -u
+        for m in $(awk '$2 ~ "^/tmp/fusebox-mount-" {print $2}' /proc/mounts); do
+          umount -l "$m" 2>/dev/null || true
+        done
+
+    - name: Remove stale /tmp/fusebox-env-* directories
+      ansible.builtin.shell: rm -rf /tmp/fusebox-env-*
+      changed_when: false
+
+    - name: Remove stale /tmp/fusebox-mount-* directories
+      ansible.builtin.shell: rm -rf /tmp/fusebox-mount-*
+      changed_when: false
+
+    - name: Reset any remaining failed fusebox-vm-* units
+      ansible.builtin.shell: |
+        names=$(systemctl list-units 'fusebox-vm-*' --all --no-legend --plain | awk '{print $1}')
+        for n in $names; do systemctl reset-failed "$n" 2>/dev/null || true; done
+      changed_when: false
+
+    - name: systemd daemon-reload to drop any registered transient names
+      ansible.builtin.systemd:
+        daemon_reload: true
+
+    - name: Start fusebox
+      ansible.builtin.systemd:
+        name: fusebox
+        state: started
+
+    - name: Wait for fusebox to be active
+      ansible.builtin.shell: |
+        for i in $(seq 1 60); do
+          systemctl is-active --quiet fusebox && exit 0
+          sleep 1
+        done
+        exit 1
+      changed_when: false

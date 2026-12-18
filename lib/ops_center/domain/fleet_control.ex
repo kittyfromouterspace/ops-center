@@ -1,0 +1,974 @@
+defmodule OpsCenter.Domain.FleetControl do
+  @moduledoc """
+  Operator control-plane WRITE surface over MCP (admin-gated). Sibling of
+  `OpsCenter.Domain.FleetStatus` (the read side).
+
+  These are the recurring manual control-plane operations that, until now, meant
+  dropping to raw SQL / `rpc` on the Patroni leader: re-pinning a project's
+  `desired_version` (the canonical "advance the example_app_ingest pin" move),
+  pausing/resuming the reconciler for a project, poking a global re-evaluation,
+  and recycling a stale VM (`fusebox-ctl stop` → reconciler self-heal). Codifying
+  them as tools removes the foot-guns of hand-written SQL (wrong table, leader vs
+  replica, forgetting the PubSub poke) and gives an audit trail.
+
+  Every action defers to the existing control plane — it never bypasses the
+  reconciler:
+
+    * `repin_project`  → `ProjectIntent` `:update` (fires `BroadcastIntentChange`,
+      the reconciler converges to the new `desired_version`). Manifest §2.5
+      operator lever.
+    * `pause_project` / `resume_project` → `ProjectIntent` `:pause` / `:resume`.
+    * `reevaluate`     → `Reconciler.Loop.reevaluate_all/0`.
+    * `recycle_vm`     → fusebox `stop_vm_for_version` for the observed hash on a
+      server, then `reevaluate_all/0` so the reconciler recreates the VM at
+      `desired_version`. This is the documented stale-VM / false-convergence
+      recovery, and the live replacement for the retired `start_vm`/`stop_vm`/
+      `restart_vm` tools (B-340), which acted on the dead consul `vms` table.
+
+  No data layer. Admin-only: the policy authorizes solely on
+  `platform_role == :admin`, so although these tools are exposed on `/mcp` (like
+  the planning-store writes), a non-admin key is rejected at the action.
+  """
+
+  use Ash.Resource,
+    otp_app: :ops_center,
+    domain: OpsCenter.Domain,
+    authorizers: [Ash.Policy.Authorizer]
+
+  alias OpsCenter.ControlPlane.Reconciler.Actuators.Fusebox, as: FuseboxActuator
+  alias OpsCenter.ControlPlane.Reconciler.Loop
+  alias OpsCenter.ControlPlane.SyncIntent
+  alias OpsCenter.Domain.BuildArtifact
+  alias OpsCenter.Domain.ContainerBinding
+  alias OpsCenter.Domain.Project
+  alias OpsCenter.Domain.ProjectIntent
+  alias OpsCenter.Domain.ReplicaState
+  alias OpsCenter.Domain.Secret
+  alias OpsCenter.Domain.SecretShape
+  alias OpsCenter.Domain.Server
+  alias OpsCenter.Domain.SwapAttempt
+  alias OpsCenter.Infrastructure.FirecrackerManager
+
+  require Ash.Query
+  require Logger
+
+  @stop_timeout 30_000
+  # A replica counts as serving only with a heartbeat this fresh (matches the
+  # B-1609 VmRecycle peer-freshness bound).
+  @serving_fresh_seconds 5 * 60
+
+  # B-389 — a config value is "secret-shaped" if its KEY name reads as a secret
+  # or its VALUE looks like a credential (OpsCenter.Domain.SecretShape). Tier-3
+  # `Project.config` is plaintext behaviour/roles/toggles ONLY; a secret-shaped
+  # value is refused → set_secret, and redacted wherever config is rendered.
+
+  actions do
+    action :repin_project, :string do
+      description "Advance a project's pinned deploy version: sets ProjectIntent.desired_version to a ready build artifact and lets the reconciler converge. The canonical 'advance the example_app_ingest pin' / manual-rollback move. `version` accepts a full artifact hash or a unique short prefix (e.g. the 12-char hash from deployment_status). Does NOT change the version_pinned flag."
+
+      argument :project, :string do
+        allow_nil? false
+        description "Project slug (e.g. \"example_app_ingest\")."
+      end
+
+      argument :version, :string do
+        allow_nil? false
+
+        description "Target artifact hash (full sha256, or a unique prefix) — must be a `ready` build artifact for this project."
+      end
+
+      run fn input, _context ->
+        repin_project(input.arguments.project, input.arguments.version)
+      end
+    end
+
+    action :pin_role, :string do
+      description "Pin or unpin ONE role (composition entry) of a project, so a long-running job on that VM survives deploys while the project's other roles keep tracking main. `repin_project` is project-WIDE and would freeze customer-facing roles too; this is the surgical version. Writes `version_pinned` on the named composition entry — the durable home, because the composition expander re-derives placements from the spec and would clobber a pin written straight onto a Placement row. Unpinning lets the role converge on the next reconcile."
+
+      argument :project, :string do
+        allow_nil? false
+        description "Project slug (e.g. \"example_app\")."
+      end
+
+      argument :role, :string do
+        allow_nil? false
+
+        description ~s{Composition entry NAME, not the role field — e.g. "compute", "ingest", "build", "parse", "default". example_app has two entries whose `role` is "parse" (parse on server7, compute on server6), so the name is what disambiguates.}
+      end
+
+      argument :pinned, :boolean do
+        allow_nil? false
+        description "true to freeze this role at its current artifact; false to resume tracking."
+      end
+
+      run fn input, _context ->
+        pin_role(input.arguments.project, input.arguments.role, input.arguments.pinned)
+      end
+    end
+
+    action :pause_project, :string do
+      description "Pause the reconciler for a project (ProjectIntent.paused = true): no swaps, no self-heal, until resumed. The operator escape hatch for actively-developed or wedged projects."
+
+      argument :project, :string do
+        allow_nil? false
+        description "Project slug."
+      end
+
+      run fn input, _context -> set_paused(input.arguments.project, true) end
+    end
+
+    action :resume_project, :string do
+      description "Resume the reconciler for a project (ProjectIntent.paused = false)."
+
+      argument :project, :string do
+        allow_nil? false
+        description "Project slug."
+      end
+
+      run fn input, _context -> set_paused(input.arguments.project, false) end
+    end
+
+    action :reevaluate, :string do
+      description "Force an immediate reconciler re-evaluation of every (project, server) pair, bypassing the debounce. Use after a manual control-plane change, or to nudge a project out of a stuck state. Idempotent."
+
+      run fn _input, _context ->
+        case dispatch_reevaluate() do
+          :ok ->
+            {:ok, "reconciler reevaluate_all dispatched"}
+
+          {:error, :reconciler_not_running} ->
+            {:error, "reconciler loop is not running on this node"}
+        end
+      end
+    end
+
+    action :recycle_vm, :string do
+      description "Recycle a project's VM on one server: stops the running VM via fusebox, then triggers a reconciler re-evaluation so it is recreated at desired_version. The documented recovery for a stale / false-converged / crash-looping VM (the live replacement for the retired stop_vm/restart_vm tools). Brief 503 risk on that server while it recreates."
+
+      argument :project, :string do
+        allow_nil? false
+        description "Project slug."
+      end
+
+      argument :server, :string do
+        allow_nil? false
+
+        description "Server name (e.g. \"server4\") — only this server's VM is recycled, to bound the blast radius."
+      end
+
+      argument :placement, :string do
+        allow_nil? true
+
+        description "Placement name (e.g. \"compute\") when the project has several placements on this server. Omit when there is exactly one — ambiguous calls refuse with the candidate list rather than guess (B-1870)."
+      end
+
+      argument :force, :boolean do
+        allow_nil? true
+        default false
+
+        description "Override the B-1883 serving-continuity fence. A HEALTHY VM is refused while the project has a swap in flight, or when no other server has a healthy replica of the placement — stopping it can strand the project (2026-10-10 other_app rollout deadlock). Unhealthy VMs are never fenced. Pass true only as a deliberate human decision."
+      end
+
+      run fn input, _context ->
+        recycle_vm(
+          input.arguments.project,
+          input.arguments.server,
+          input.arguments[:placement],
+          input.arguments[:force] == true
+        )
+      end
+    end
+
+    # --- B-389: env / config / secret-binding surface -----------------------
+    # Three tiers (moduledoc): Tier 3 = plaintext behaviour config (Project.config),
+    # Tier 2 = boot/run secret *mappings* (ContainerBinding — value stays encrypted,
+    # delivered via the token-gated sealed bundle), Tier 1 = the app's own cloaked
+    # API-key store (never ops_center). Security is NEVER a plaintext env var.
+
+    action :regen_env, :string do
+      description "Recompute a project's desired_config_hash (SyncIntent) so the reconciler runs a B-175-safe apply_config — the clean replacement for an SSH rpc of SyncIntent.sync_for_project. Omit `project` to regen every project. Reports the new hash + whether it changed; never writes an env file directly."
+
+      argument :project, :string do
+        allow_nil? true
+        description "Project slug. Omit to recompute every project."
+      end
+
+      run fn input, _context -> regen_env(input.arguments[:project]) end
+    end
+
+    action :set_config_key, :string do
+      description "Set ONE plaintext behaviour/role/toggle env var in Project.config (Tier 3 — e.g. APP_CAPS=parse) and fire the config-hash recompute. REFUSES a secret-shaped value (API key / password / token / salt / private key / credentialed URL): security never lives in a plaintext env var — use set_secret. Tier-3 values are safe in logs + git diffs by definition."
+
+      argument :project, :string do
+        allow_nil? false
+        description "Project slug."
+      end
+
+      argument :key, :string do
+        allow_nil? false
+        description "Env var name (a behaviour/role/toggle — NOT a secret)."
+      end
+
+      argument :value, :string do
+        allow_nil? false
+
+        description "Plaintext value. Must NOT be a secret; the action refuses secret-shaped values."
+      end
+
+      run fn input, _context ->
+        set_config_key(input.arguments.project, input.arguments.key, input.arguments.value)
+      end
+    end
+
+    action :delete_config_key, :string do
+      description "Remove a plaintext key from Project.config (Tier 3) and recompute the config hash."
+
+      argument :project, :string do
+        allow_nil? false
+        description "Project slug."
+      end
+
+      argument :key, :string do
+        allow_nil? false
+        description "Env var name to remove."
+      end
+
+      run fn input, _context ->
+        delete_config_key(input.arguments.project, input.arguments.key)
+      end
+    end
+
+    action :set_binding, :string do
+      description ~s{Map an env var to an ops_center-stored secret (Tier 2): env_key -> (secret_service, secret_key). Takes NO secret value — the value already lives encrypted; this only wires the mapping. via="bundle" (default) delivers it through the token-gated sealed bundle at boot (off disk); "env_file" writes it on disk. Bootstrap vars (OPS_CENTER_URL, RELEASE_NODE, ...) are validated to env_file. Fires the config-hash recompute.}
+
+      argument :project, :string do
+        allow_nil? false
+        description "Project slug."
+      end
+
+      argument :env_key, :string do
+        allow_nil? false
+        description "Env var name the app reads (e.g. POSTMARK_API_KEY)."
+      end
+
+      argument :secret_service, :string do
+        allow_nil? false
+        description "Secret store service namespace (e.g. \"email\")."
+      end
+
+      argument :secret_key, :string do
+        allow_nil? false
+        description "Secret store key within the service (e.g. \"postmark\")."
+      end
+
+      argument :via, :string do
+        allow_nil? false
+        default "bundle"
+
+        description ~s{Delivery: "bundle" (token-gated sealed bundle at boot, off disk — default, for secrets) or "env_file" (on disk).}
+      end
+
+      run fn input, _context ->
+        a = input.arguments
+        set_binding(a.project, a.env_key, a.secret_service, a.secret_key, a.via, true)
+      end
+    end
+
+    action :remove_binding, :string do
+      description "Remove the ContainerBinding for an env var on a project (Tier 2 mapping). The underlying secret value is untouched. Fires the config-hash recompute."
+
+      argument :project, :string do
+        allow_nil? false
+        description "Project slug."
+      end
+
+      argument :env_key, :string do
+        allow_nil? false
+        description "Env var name whose binding to remove."
+      end
+
+      run fn input, _context ->
+        remove_binding(input.arguments.project, input.arguments.env_key)
+      end
+    end
+
+    action :stage_secret, :string do
+      description "Provision a Tier-2 secret the RIGHT way. This tool has NO value parameter — a secret value can never pass through MCP or an agent transcript. It stages the env->secret binding as INACTIVE (no deploy, no broken boot) and returns step-by-step UI guidance for a human to set the value in ops-center (Settings -> Secrets), then activate. Reach for this whenever you are tempted to put a key/password/token/salt into env config."
+
+      argument :project, :string do
+        allow_nil? false
+        description "Project slug."
+      end
+
+      argument :env_key, :string do
+        allow_nil? false
+        description "Env var name the app will read (e.g. POSTMARK_API_KEY)."
+      end
+
+      argument :secret_service, :string do
+        allow_nil? false
+        description "Secret store service namespace to file the value under (e.g. \"email\")."
+      end
+
+      argument :secret_key, :string do
+        allow_nil? false
+        description "Secret store key within the service (e.g. \"postmark\")."
+      end
+
+      argument :via, :string do
+        allow_nil? false
+        default "bundle"
+
+        description ~s{Delivery path once the value is set: "bundle" (default, off-disk) or "env_file".}
+      end
+
+      argument :purpose, :string do
+        allow_nil? true
+
+        description "Optional note on what the secret is for (recorded on the binding description)."
+      end
+
+      run fn input, _context ->
+        a = input.arguments
+        stage_secret(a.project, a.env_key, a.secret_service, a.secret_key, a.via, a[:purpose])
+      end
+    end
+
+    action :get_env, :string do
+      description "Render a project's effective env surface to review before/after a change: Tier-3 plaintext Project.config (shown in full — not secret) + Tier-2 secret bindings (env_key -> service/key, via, active/staged) with secret values FINGERPRINTED, never decrypted. Read-only, admin-gated."
+
+      argument :project, :string do
+        allow_nil? false
+        description "Project slug."
+      end
+
+      argument :server, :string do
+        allow_nil? true
+
+        description "Optional server name (reserved; config + bindings are server-independent today)."
+      end
+
+      run fn input, _context ->
+        get_env(input.arguments.project, input.arguments[:server])
+      end
+    end
+  end
+
+  policies do
+    policy always() do
+      access_type :strict
+      authorize_if actor_attribute_equals(:platform_role, :admin)
+    end
+  end
+
+  # --- repin ----------------------------------------------------------------
+
+  defp repin_project(slug, version) do
+    with {:ok, project} <- fetch_project(slug),
+         {:ok, intent} <- fetch_intent(project),
+         {:ok, artifact} <- resolve_artifact(project, version) do
+      intent
+      |> Ash.Changeset.for_update(:update, %{
+        desired_version: artifact.artifact_hash,
+        source_ref: artifact.source_ref,
+        desired_version_set_at: DateTime.utc_now()
+      })
+      |> Ash.update(authorize?: false)
+      |> case do
+        {:ok, _updated} ->
+          Logger.info("FleetControl: repinned #{slug} → #{short(artifact.artifact_hash)}")
+
+          {:ok,
+           "repinned #{slug} desired_version → #{short(artifact.artifact_hash)} (source_ref #{short(artifact.source_ref)}); reconciler will converge"}
+
+        {:error, reason} ->
+          {:error, "failed to repin #{slug}: #{inspect(reason)}"}
+      end
+    end
+  end
+
+  defp resolve_artifact(project, version) do
+    version = String.trim(version)
+
+    ready =
+      BuildArtifact
+      |> Ash.Query.filter(project_id == ^project.id and status == :ready)
+      |> Ash.read!(authorize?: false)
+      |> Enum.filter(&String.starts_with?(&1.artifact_hash, version))
+
+    case ready do
+      [artifact] ->
+        {:ok, artifact}
+
+      [] ->
+        {:error,
+         "no ready build artifact for #{project.slug} matching version #{inspect(version)} (check active_builds / deployment_status)"}
+
+      many ->
+        {:error,
+         "version #{inspect(version)} is ambiguous for #{project.slug} — matches #{length(many)} artifacts; use a longer prefix"}
+    end
+  end
+
+  # --- pause / resume -------------------------------------------------------
+
+  # B-892. The pin lives on the COMPOSITION entry, not on the Placement row.
+  #
+  # `Composition.expand/1` re-derives every placement from the spec and upserts
+  # with `upsert_fields @override_fields`, and `override_value(spec,
+  # :version_pinned)` defaults to `false`. So a pin written directly onto a
+  # Placement survives only until the next expander pass silently reverts it —
+  # which is the worst kind of wrong, because the operator sees the write
+  # succeed and the role deploys anyway.
+  #
+  # Writing the spec is therefore the durable form: the expander propagates it
+  # to the placement, and `Placements.resolve/2` overlays the placement's
+  # `version_pinned` over the ProjectIntent's.
+  defp pin_role(slug, role_name, pinned) do
+    with {:ok, project} <- fetch_project(slug),
+         {:ok, composition} <- put_role_pin(project.composition || [], role_name, pinned) do
+      project
+      |> Ash.Changeset.for_update(:update, %{composition: composition}, authorize?: false)
+      |> Ash.update()
+      |> case do
+        {:ok, _} ->
+          {:ok,
+           "#{slug} role #{role_name} #{if pinned, do: "PINNED — it will not be recreated by a deploy until unpinned", else: "unpinned — it resumes tracking on the next reconcile"}"}
+
+        {:error, reason} ->
+          {:error, "failed to #{if pinned, do: "pin", else: "unpin"} #{slug}/#{role_name}: #{inspect(reason)}"}
+      end
+    end
+  end
+
+  # Refuse an unknown role rather than silently writing a pin nobody reads. A
+  # typo'd name would otherwise return success while the role kept deploying.
+  defp put_role_pin(composition, role_name, pinned) do
+    names = Enum.map(composition, &entry_name/1)
+
+    if role_name in names do
+      {:ok,
+       Enum.map(composition, fn entry ->
+         if entry_name(entry) == role_name, do: set_pin(entry, pinned), else: entry
+       end)}
+    else
+      {:error, "no composition entry named #{inspect(role_name)}; known: #{inspect(Enum.reject(names, &is_nil/1))}"}
+    end
+  end
+
+  # Composition entries survive a JSONB round-trip, so a key may be a string or
+  # an atom depending on whether the map was just built or just loaded. Same
+  # trap the ProbeIdempotency flags hit in example_app.
+  defp entry_name(entry), do: Map.get(entry, "name") || Map.get(entry, :name)
+
+  defp set_pin(entry, pinned) do
+    if Map.has_key?(entry, :name),
+      do: Map.put(entry, :version_pinned, pinned),
+      else: Map.put(entry, "version_pinned", pinned)
+  end
+
+  defp set_paused(slug, value) do
+    with {:ok, project} <- fetch_project(slug) do
+      action = if value, do: :pause, else: :resume
+
+      ProjectIntent
+      |> Ash.ActionInput.for_action(action, %{project_id: project.id})
+      |> Ash.run_action(authorize?: false)
+      |> case do
+        {:ok, _} ->
+          {:ok,
+           "#{slug} #{if value, do: "paused", else: "resumed"} (reconciler #{if value, do: "will not act", else: "active"})"}
+
+        {:error, reason} ->
+          {:error, "failed to #{action} #{slug}: #{inspect(reason)}"}
+      end
+    end
+  end
+
+  # Dispatch a reconciler re-evaluation ASYNCHRONOUSLY. `Loop.reevaluate_all/0`
+  # is a synchronous `GenServer.call` with a 5s timeout, and `do_reevaluate_all`
+  # (every project×server pair) routinely exceeds 5s in prod → the caller exits
+  # with `{:timeout, ...}`, which over MCP surfaces as a 500. We only need to
+  # *nudge* the loop, so we `send/2` the same `:reevaluate_all` message its
+  # periodic tick uses (handled by `Loop.handle_info/2`): fire-and-forget, no
+  # timeout. Returns `{:error, :reconciler_not_running}` if no loop is registered
+  # on this node (defensive — in prod every ops_center node runs one).
+  #
+  # B-3256: only the Oban peer leader's Loop evaluates (`Loop.actuating_node?/0`),
+  # so a nudge served by a follower is sent to the LEADER's Loop; nudging the
+  # local one would be a silent no-op. No resolvable leader (or this node is
+  # it) → the local Loop, as before.
+  defp dispatch_reevaluate do
+    case OpsCenter.Monitoring.LeaderElection.leader_node() do
+      leader when is_atom(leader) and leader not in [nil, node()] ->
+        send({Loop, leader}, :reevaluate_all)
+        :ok
+
+      _ ->
+        case Process.whereis(Loop) do
+          nil ->
+            {:error, :reconciler_not_running}
+
+          pid ->
+            send(pid, :reevaluate_all)
+            :ok
+        end
+    end
+  end
+
+  # --- recycle --------------------------------------------------------------
+
+  @doc """
+  B-1609: the recycle mechanism, callable from the fenced agent path
+  (`OpsCenter.Maintenance.VmRecycle`) without re-entering the admin-gated action.
+
+  B-1870: placement-aware. `placement` names WHICH of the project's placements
+  on the server to recycle. When omitted, exactly one replica may be present —
+  an ambiguous call refuses with the candidate list instead of guessing. (The
+  pre-fix path stopped the DEFAULT vm name regardless, which silently no-ops
+  for every named placement: fusebox resolves empty opts to `vm_name(slug,
+  hash, "default")`, misses the registry AND the kernel, and B-1057's
+  kernel-truth check then correctly reports that wrongly-named VM "gone" —
+  `example-app-compute` on a build host survived two "successful" recycles this way
+  on 2026-10-10.)
+  """
+  @spec recycle(String.t(), String.t(), String.t() | nil) :: {:ok, String.t()} | {:error, term()}
+  def recycle(slug, server_name, placement \\ nil), do: recycle_vm(slug, server_name, placement, false)
+
+  defp recycle_vm(slug, server_name, placement, force?) do
+    with {:ok, project} <- fetch_project(slug),
+         {:ok, server} <- fetch_server(server_name),
+         {:ok, {placement_name, hash}} <- resolve_recycle_target(project, server, placement),
+         :ok <- continuity_fence(project, server, placement_name, force?),
+         {:ok, node} <- FuseboxActuator.resolve_node(server) do
+      FirecrackerManager.ensure_fusebox_cookie(node)
+
+      case :rpc.call(
+             node,
+             Fusebox.ControlPlane,
+             :stop_vm_for_version,
+             # B-1870: scope the stop to THIS placement's VM (mirrors
+             # swap_reap's B-512 fix). fusebox's vm_name(_, _, "default") ==
+             # vm_name(_, _, nil), so this is byte-identical for un-composed
+             # projects and correct for named placements.
+             [slug, hash, [placement_name: placement_name]],
+             @stop_timeout
+           ) do
+        result when result in [:ok, {:error, :not_running}] ->
+          dispatch_reevaluate()
+
+          Logger.info(
+            "FleetControl: recycled #{slug}@#{server_name}/#{placement_name} (stopped #{short(hash)}, reconciler recreating)"
+          )
+
+          {:ok,
+           "recycled #{slug} on #{server_name} (placement #{placement_name}): stopped VM at #{short(hash)}, reconciler re-evaluation dispatched to recreate it at desired_version"}
+
+        {:badrpc, reason} ->
+          {:error, "fusebox node #{inspect(node)} unreachable: #{inspect(reason)}"}
+
+        {:error, reason} ->
+          {:error, "fusebox stop failed for #{slug}@#{server_name}: #{inspect(reason)}"}
+
+        other ->
+          {:error, "unexpected fusebox reply recycling #{slug}@#{server_name}: #{inspect(other)}"}
+      end
+    end
+  end
+
+  # B-1883: serving-continuity fence. On 2026-10-10 an MCP `recycle_vm` stopped
+  # other_app's only VM on a compute host — healthy, serving, held at the old
+  # version by the rolling gate while a compute host swapped. a compute host's swap then held
+  # at :await_peer_serving (B-359: no peer UP) while a compute host held at
+  # :await_rolling_peer (earlier server not converged): a circular wait that ran
+  # production on one VM until it was broken by hand. The fenced agent path
+  # (VmRecycle, B-1609) already refuses this; the operator path did not.
+  #
+  # Only a HEALTHY target is fenced — recycling a stale / crash-looping / down VM
+  # is this action's documented purpose and stays unconditional.
+  @doc false
+  def continuity_fence(project, server, placement_name, force?, now \\ DateTime.utc_now())
+
+  def continuity_fence(_project, _server, _placement_name, true, _now), do: :ok
+
+  def continuity_fence(project, server, placement_name, false, now) do
+    replicas = placement_replicas(project, placement_name)
+    {here, elsewhere} = Enum.split_with(replicas, &(&1.server_id == server.id))
+
+    cond do
+      not Enum.any?(here, &serving?(&1, now)) ->
+        :ok
+
+      (swaps = open_swaps(project)) != [] ->
+        {:error,
+         "refusing to recycle #{project.slug}@#{server.name}/#{placement_name}: the VM is healthy and " <>
+           "a swap is in flight (#{describe_swaps(swaps)}). Stopping a serving replica mid-rollout can " <>
+           "strand the project — the rolling and HAProxy-swing gates wait on each other (B-1883). Let " <>
+           "the rollout finish, or pass force: true as a deliberate decision."}
+
+      elsewhere != [] and not Enum.any?(elsewhere, &serving?(&1, now)) ->
+        {:error,
+         "refusing to recycle #{project.slug}@#{server.name}/#{placement_name}: it is the only healthy " <>
+           "replica — no other server is serving this placement, so the recycle takes #{project.slug} " <>
+           "fully down (B-1883). Pass force: true as a deliberate decision."}
+
+      true ->
+        :ok
+    end
+  end
+
+  defp placement_replicas(project, placement_name) do
+    ReplicaState
+    |> Ash.Query.filter(project_id == ^project.id)
+    |> Ash.read!(authorize?: false)
+    |> Enum.filter(&((&1.placement_name || "default") == placement_name))
+  end
+
+  defp serving?(%{health: :ok, last_heartbeat_at: %DateTime{} = at}, now),
+    do: DateTime.diff(now, at) <= @serving_fresh_seconds
+
+  defp serving?(_replica, _now), do: false
+
+  defp open_swaps(project) do
+    SwapAttempt
+    |> Ash.Query.filter(project_id == ^project.id and is_nil(ended_at))
+    |> Ash.Query.load(:server)
+    |> Ash.read!(authorize?: false)
+  end
+
+  defp describe_swaps(swaps) do
+    Enum.map_join(swaps, ", ", fn swap ->
+      server = (swap.server && swap.server.name) || "?"
+      "#{server} #{swap.phase} -> #{short(swap.target_version)}"
+    end)
+  end
+
+  # B-1870: WHICH (placement, hash) does a recycle target? Every ReplicaState
+  # row with an observed_version for (project, server) is a candidate. A nil
+  # `placement` resolves only when the candidate set is unambiguous — the old
+  # LIMIT 1 over this same set picked an arbitrary row and then dropped the
+  # placement on the floor anyway.
+  defp resolve_recycle_target(project, server, nil) do
+    case observed_vms(project, server) do
+      [] ->
+        {:error, no_vm_message(project, server)}
+
+      [{placement_name, hash}] ->
+        {:ok, {placement_name, hash}}
+
+      candidates ->
+        {:error, ambiguous_message(project, server, candidates)}
+    end
+  end
+
+  defp resolve_recycle_target(project, server, placement) do
+    candidates = observed_vms(project, server)
+
+    case List.keyfind(candidates, placement, 0) do
+      {^placement, hash} ->
+        {:ok, {placement, hash}}
+
+      nil ->
+        suffix = if candidates == [], do: "", else: " (have: #{placement_names(candidates)})"
+
+        {:error, "no placement #{inspect(placement)} of #{project.slug} on #{server.name} with a running VM#{suffix}"}
+    end
+  end
+
+  defp observed_vms(project, server) do
+    ReplicaState
+    |> Ash.Query.filter(project_id == ^project.id and server_id == ^server.id and not is_nil(observed_version))
+    |> Ash.read!(authorize?: false)
+    |> Enum.map(&{&1.placement_name || "default", &1.observed_version})
+  end
+
+  defp no_vm_message(project, server) do
+    "no running VM recorded for #{project.slug} on #{server.name} (nothing to recycle — check list_vms)"
+  end
+
+  defp ambiguous_message(project, server, candidates) do
+    "#{project.slug} has several placements on #{server.name} with running VMs " <>
+      "(#{placement_names(candidates)}) — pass `placement` to pick one"
+  end
+
+  defp placement_names(candidates) do
+    candidates |> Enum.map(&elem(&1, 0)) |> Enum.sort() |> Enum.join(", ")
+  end
+
+  # --- lookups --------------------------------------------------------------
+
+  defp fetch_project(slug) do
+    Project
+    |> Ash.Query.filter(slug == ^slug)
+    |> Ash.read_one(authorize?: false)
+    |> case do
+      {:ok, nil} -> {:error, "no project with slug #{inspect(slug)}"}
+      {:ok, project} -> {:ok, project}
+      {:error, reason} -> {:error, inspect(reason)}
+    end
+  end
+
+  defp fetch_intent(project) do
+    ProjectIntent
+    |> Ash.Query.filter(project_id == ^project.id)
+    |> Ash.read_one(authorize?: false)
+    |> case do
+      {:ok, nil} -> {:error, "no ProjectIntent row for #{project.slug}"}
+      {:ok, intent} -> {:ok, intent}
+      {:error, reason} -> {:error, inspect(reason)}
+    end
+  end
+
+  defp fetch_server(name) do
+    Server
+    |> Ash.Query.filter(name == ^name)
+    |> Ash.read_one(authorize?: false)
+    |> case do
+      {:ok, nil} -> {:error, "no server named #{inspect(name)}"}
+      {:ok, server} -> {:ok, server}
+      {:error, reason} -> {:error, inspect(reason)}
+    end
+  end
+
+  defp short(nil), do: "?"
+  defp short(hash) when is_binary(hash), do: String.slice(hash, 0, 12)
+
+  # === B-389: env / config / secret-binding helpers =========================
+
+  # --- regen_env ---
+
+  defp regen_env(nil) do
+    projects = Ash.read!(Project, authorize?: false)
+    Enum.each(projects, &SyncIntent.sync_for_project(&1.id))
+
+    {:ok, "Recomputed desired_config_hash for #{length(projects)} project(s); the reconciler converges any that changed."}
+  end
+
+  defp regen_env(slug) do
+    with {:ok, project} <- fetch_project(slug) do
+      before = current_config_hash(project)
+      SyncIntent.sync_for_project(project.id)
+      after_hash = current_config_hash(reload(project))
+
+      tail =
+        if before == after_hash,
+          do: " (unchanged)",
+          else: " (changed → reconciler will apply_config)"
+
+      {:ok, "regen #{slug}: config hash #{short(before)} → #{short(after_hash)}#{tail}"}
+    end
+  end
+
+  defp current_config_hash(project) do
+    case fetch_intent(project) do
+      {:ok, intent} -> intent.desired_config_hash
+      _ -> nil
+    end
+  end
+
+  defp reload(project), do: Ash.get!(Project, project.id, authorize?: false)
+
+  # --- Tier 3: plaintext config (with the secret-shaped guard) ---
+
+  defp set_config_key(slug, key, value) do
+    case secret_shaped(key, value) do
+      false ->
+        with {:ok, project} <- fetch_project(slug) do
+          config = Map.put(project.config || %{}, key, value)
+          update_project_config(project, config, "set #{key}")
+        end
+
+      {kind, detail} ->
+        {:error,
+         "Refused: #{key} looks like a SECRET (#{kind}: #{detail}). Security never lives in a plaintext env var. " <>
+           "Use set_secret(project: \"#{slug}\", env_key: \"#{key}\", secret_service: …, secret_key: …) to stage a binding " <>
+           "and set the value in the ops-center UI — the value never passes through this channel."}
+    end
+  end
+
+  defp delete_config_key(slug, key) do
+    with {:ok, project} <- fetch_project(slug) do
+      config = Map.delete(project.config || %{}, key)
+      update_project_config(project, config, "delete #{key}")
+    end
+  end
+
+  defp update_project_config(project, config, label) do
+    project
+    |> Ash.Changeset.for_update(:update, %{config: config})
+    |> Ash.update(authorize?: false)
+    |> case do
+      {:ok, _} ->
+        {:ok, "#{project.slug}: config #{label}; config-hash recompute fired (SyncIntentAfterProject)."}
+
+      {:error, e} ->
+        {:error, "config update failed: #{Exception.message(to_ash_error(e))}"}
+    end
+  end
+
+  # B-389: refuse a secret-shaped value; the rule lives in SecretShape so the
+  # renderers (get_env, Project.mcp_config) redact with the same one (B-2018).
+  defp secret_shaped(key, value), do: SecretShape.secret_shaped(key, value)
+
+  # --- Tier 2: secret bindings (mapping only, never a value) ---
+
+  defp set_binding(slug, env_key, service, key, via, active?) do
+    with {:ok, _project} <- fetch_project(slug) do
+      ContainerBinding
+      |> Ash.Changeset.for_create(:create, %{
+        project_slug: slug,
+        env_var_name: env_key,
+        secret_service: service,
+        secret_key: key,
+        via: parse_via(via),
+        is_active: active?
+      })
+      |> Ash.create(authorize?: false)
+      |> case do
+        {:ok, _} ->
+          staged = if active?, do: "", else: ", staged inactive"
+
+          {:ok, "#{slug}: bound #{env_key} → #{service}/#{key} (via #{via}#{staged}); config-hash recompute fired."}
+
+        {:error, e} ->
+          {:error, "binding create failed: #{Exception.message(to_ash_error(e))}"}
+      end
+    end
+  end
+
+  defp remove_binding(slug, env_key) do
+    case find_binding(slug, env_key) do
+      nil ->
+        {:error, "no binding for #{env_key} on #{slug}"}
+
+      binding ->
+        binding |> Ash.Changeset.for_destroy(:destroy, %{}) |> Ash.destroy!(authorize?: false)
+
+        {:ok, "#{slug}: removed binding #{env_key} (secret value untouched); config-hash recompute fired."}
+    end
+  end
+
+  # --- set_secret: stage the wiring + return UI guidance (NO value ever) ---
+
+  defp stage_secret(slug, env_key, service, key, via, purpose) do
+    with {:ok, _project} <- fetch_project(slug) do
+      value_set? = secret_value_fingerprint(service, key) != nil
+      _ = maybe_stage_binding(slug, env_key, service, key, via, purpose)
+      {:ok, secret_guidance(slug, env_key, service, key, via, value_set?)}
+    end
+  end
+
+  defp maybe_stage_binding(slug, env_key, service, key, via, purpose) do
+    case find_binding(slug, env_key) do
+      nil ->
+        ContainerBinding
+        |> Ash.Changeset.for_create(:create, %{
+          project_slug: slug,
+          env_var_name: env_key,
+          secret_service: service,
+          secret_key: key,
+          via: parse_via(via),
+          is_active: false,
+          description: purpose || "staged via set_secret (B-389) — value pending"
+        })
+        |> Ash.create(authorize?: false)
+
+      _existing ->
+        :exists
+    end
+  end
+
+  defp secret_guidance(slug, env_key, service, key, via, value_set?) do
+    note =
+      if value_set?,
+        do: " — NOTE: a value already exists for #{service}/#{key}; you may only need to activate the binding.",
+        else: "."
+
+    String.trim("""
+    🔐 Secrets are never set over MCP — this tool has no value parameter.
+    Staged binding: #{env_key} → #{service}/#{key} (via #{via}) as INACTIVE (no deploy, no boot impact).
+
+    To set the value (human, in the ops-center UI):
+      1. Settings → Secrets → add service "#{service}", key "#{key}", paste the value#{note}
+      2. Activate the binding for #{env_key} on #{slug} (or set_binding to (re)create it active).
+      3. Run regen_env("#{slug}") to converge.
+
+    The value never passes through this agent or the MCP channel.
+    """)
+  end
+
+  # --- get_env: render the effective surface (secrets fingerprinted) ---
+
+  defp get_env(slug, _server) do
+    with {:ok, project} <- fetch_project(slug) do
+      # B-2018: Tier 3 is plaintext by contract, but a secret misfiled there
+      # before the set_config_key guard must still never reach a transcript.
+      config = SecretShape.redact_config(project.config)
+      bindings = list_bindings(slug)
+
+      config_lines =
+        config
+        |> Enum.sort_by(fn {k, _} -> k end)
+        |> Enum.map(fn {k, v} -> "  #{k}=#{v}" end)
+
+      binding_lines =
+        Enum.map(bindings, fn b ->
+          state = if b.is_active, do: "active", else: "STAGED (inactive / value pending)"
+
+          "  #{b.env_var_name} → #{b.secret_service}/#{b.secret_key} [via #{b.via}, #{state}, fp #{binding_fingerprint(b)}]"
+        end)
+
+      {:ok,
+       String.trim("""
+       env surface for #{slug}:
+
+       Tier 3 — plaintext config (#{map_size(config)}):
+       #{render_lines(config_lines)}
+
+       Tier 2 — secret bindings (#{length(bindings)}, values fingerprinted, never decrypted):
+       #{render_lines(binding_lines)}
+       """)}
+    end
+  end
+
+  defp render_lines([]), do: "  (none)"
+  defp render_lines(lines), do: Enum.join(lines, "\n")
+
+  defp binding_fingerprint(b) do
+    case secret_value_fingerprint(b.secret_service, b.secret_key) do
+      nil -> "VALUE NOT SET"
+      fp -> fp
+    end
+  end
+
+  # --- shared ---
+
+  defp parse_via("env_file"), do: :env_file
+  defp parse_via(_), do: :bundle
+
+  defp find_binding(slug, env_key) do
+    ContainerBinding
+    |> Ash.Query.filter(project_slug == ^slug and env_var_name == ^env_key)
+    |> Ash.read!(authorize?: false)
+    |> List.first()
+  end
+
+  defp list_bindings(slug) do
+    ContainerBinding
+    |> Ash.Query.filter(project_slug == ^slug)
+    |> Ash.Query.sort(:env_var_name)
+    |> Ash.read!(authorize?: false)
+  end
+
+  # Mirror ConfigHash: a secret's content fingerprint is id + updated_at (never
+  # the value). nil when no Secret row exists yet (value not set).
+  defp secret_value_fingerprint(service, key) do
+    case Secret.get_by_service_and_key(service, key, authorize?: false, not_found_error?: false) do
+      {:ok, %{id: id, updated_at: ts}} -> "#{short(id)}@#{ts && DateTime.to_iso8601(ts)}"
+      _ -> nil
+    end
+  end
+
+  defp to_ash_error(%{__exception__: true} = e), do: e
+  defp to_ash_error(e), do: Ash.Error.to_error_class(e)
+end

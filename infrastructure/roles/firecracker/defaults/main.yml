@@ -1,0 +1,119 @@
+---
+# Fleet default. B-2274 rolled 1.17.0 out host by host via host_vars
+# (`firecracker_version`), completed 2026-10-29 — all four hosts run this.
+firecracker_version: "1.17.0"
+# sha256 of firecracker-v<version>-x86_64.tgz, from upstream's
+# <tgz>.sha256.txt. A version with no entry here fails the download.
+firecracker_release_sha256s:
+  "1.8.0": "bc899bdaef8d0aa7b0fafbf49a2bf647e0298558f4faee44970d87a1c6d1ae2d"
+  "1.17.0": "06094a1108ae9e82aa4c23a775aa92758f53f1175d422270d9d6162cb9ade558"
+firecracker_release_url: "https://github.com/firecracker-microvm/firecracker/releases/download/v{{ firecracker_version }}/firecracker-v{{ firecracker_version }}-x86_64.tgz"
+
+# Kernel settings. B-2371: the guest kernel is a versioned, sha256-pinned pin
+# like the binary above. It runs the Firecracker project's own CI reference
+# builds (firecracker-ci/<prefix>) so device/panic behaviour matches what the
+# VMM is tested against. .version sidecar written by download-kernel.yml keeps
+# re-runs idempotent; older versions stay pinned for host_var rollbacks.
+#
+# B-2421: 6.18.56 carries the CVE-2026-98432 fix (upstream e3f33b0a1d89, see
+# kernel.org ChangeLog-6.18.56). The 6.1 line was still at 6.1.188 in every
+# Firecracker CI prefix on 2026-11-05 (fix needs 6.1.190), so we moved to the
+# 6.18 LTS, officially supported as a guest since Firecracker v1.16. Config
+# diffed against 6.1.155: nothing we rely on was dropped.
+#
+# The CI prefix is per version: Firecracker publishes newer kernels under dated
+# prefixes (firecracker-ci/YYYYMMDD-<sha>-0/), not only under vX.Y. With one
+# global prefix, a host_var rollback to an older version would fetch from the
+# wrong path.
+firecracker_kernel_version: "6.18.56"
+firecracker_kernel_ci_prefixes:
+  "5.10.225": "v1.15"
+  "6.1.155": "v1.15"
+  "6.18.56": "20261105-6ea6634994fa-0"
+firecracker_kernel_sha256s:
+  "5.10.225": "23b3047df7dada3500d06c8012cc030b921da01e213735f7717d2166cfcf5f06"
+  "6.1.155": "e20e46d0c36c55c0d1014eb20576171b3f3d922260d9f792017aeff53af3d4f2"
+  "6.18.56": "af348226aa2a25b846156150d5cdb5dae3bf2a022f1db176e3a2b9a3249817bf"
+firecracker_kernel_url: "https://s3.amazonaws.com/spec.ccfc.min/firecracker-ci/{{ firecracker_kernel_ci_prefixes[firecracker_kernel_version] }}/x86_64/vmlinux-{{ firecracker_kernel_version }}"
+firecracker_kernel_path: "/var/lib/firecracker/images/vmlinux"
+
+# Directory settings
+firecracker_image_dir: "/var/lib/firecracker/images"
+firecracker_release_dir: "/var/lib/firecracker/releases"
+firecracker_snapshot_dir: "/var/lib/firecracker/snapshots"
+firecracker_rootfs_dir: "/var/lib/firecracker/rootfs"
+
+# SSH key paths (on target host)
+firecracker_ssh_dir: "/var/lib/firecracker/ssh"
+firecracker_ssh_key: "{{ firecracker_ssh_dir }}/exec_key"
+
+# Rootfs settings
+firecracker_rootfs_template: "{{ firecracker_rootfs_dir }}/base.ext4"
+firecracker_rootfs_size_mb: 512
+firecracker_alpine_version: "3.21"
+
+# Per-project prebake base sizes (MB). The daily prebake bakes a project's
+# system packages into a copy of the 512 MB runtime-base. Toolchain-heavy
+# projects whose package set does not fit 512 MB MUST grow the base before
+# apk add, or the prebake ENOSPCs: apk records the package in its DB but the
+# files never land ("apk info git" present, /usr/bin/git gone), producing a
+# useless base. build_agent bakes gcc + rust + erlang + elixir — size it to
+# its disk_size_mb. The prebake sparsifies after the grow, so a large size is
+# cheap on local disk. Projects not listed here prebake at the base size (no
+# resize). See B-124.
+firecracker_prebake_sizes:
+  build_agent: 8192
+
+# Backend release
+firecracker_backend_tar: "{{ clone_dir }}/priv/backend-release.tar.gz"
+firecracker_backend_install_path: "/opt/app"
+
+# Default microVM resources
+firecracker_default_memory_mb: 512
+firecracker_default_vcpus: 1
+
+# Network settings.
+# Per-host fc-bridge IPs live in inventories/production/hosts.yml as
+# `fc_bridge_ip`. The default below only applies in molecule/unit tests
+# where inventory isn't loaded — production always overrides.
+firecracker_bridge_name: "fc-bridge"
+firecracker_bridge_ip: "{{ fc_bridge_ip | default('172.20.1.1') }}/24"
+firecracker_tap_prefix: "tap"
+firecracker_max_tap_devices: 100
+
+# DNS resolvers for VMs
+dns_resolvers:
+  - "1.1.1.1"
+  - "8.8.8.8"
+
+# User settings (for socket directory)
+app_user: "ops"
+app_group: "ops"
+
+# Instance directory (per-VM rootfs + config)
+firecracker_instance_dir: "/var/lib/firecracker/instances"
+
+# Socket directory
+firecracker_socket_dir: "/var/run/firecracker"
+
+# --- Sandbox guard (B-2753) -------------------------------------------------
+# Verifies every running firecracker VMM against the posture declared in the
+# fusebox env (B-2716 sandbox + B-2753 uid drop) and pages on any regression.
+# Runs as its own unprivileged user: it needs only /proc read, the fusebox env
+# file read (0400 root — the guard env carries the internal API token instead)
+# and an outbound HTTPS POST. Guard user/dir/bin are separate from the
+# `firecracker` runtime user on purpose: the guard must stay INDEPENDENT of the
+# process it is policing.
+firecracker_guard_user: "fcguard"
+firecracker_guard_group: "fcguard"
+firecracker_guard_dir: "/etc/fc-sandbox-guard"
+firecracker_guard_bin: "/usr/local/sbin/fc-sandbox-guard"
+firecracker_guard_interval: "2m"
+# Where violations report. The public HAProxy edge (same path the external
+# prober uses — external_monitor defaults), bearer-token protected.
+firecracker_guard_report_urls:
+  - "https://ops-center.example.com"
+
+# Public keys to remove from root authorized_keys on hosts (e.g. keys retired
+# after moving to SSH certificates). Example: ["ssh-ed25519 AAAA... old-laptop"]
+firecracker_retired_root_keys: []

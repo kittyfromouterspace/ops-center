@@ -1,0 +1,28 @@
+[Unit]
+# Wait for Patroni to be ready before starting PgBouncer,
+# so the leader-update script can query the correct primary.
+After=patroni.service
+Wants=patroni.service
+
+[Service]
+# Update databases.ini to point at the current Patroni leader before PgBouncer starts.
+# --wait retries the Patroni API query so we survive slow boots where Patroni
+# hasn't fully initialized when PgBouncer's ExecStart fires.
+# Uses -/... prefix so PgBouncer still starts if the script fails (stale config is better than no config).
+ExecStartPre=-/usr/local/bin/pgbouncer-leader-update --wait
+
+# Raise FD limit — each client + server connection consumes one FD.
+# 6 DBs × 50 server conns + 1000 client conns ≈ 1300 FDs, so 8192 gives
+# comfortable headroom for burst restarts (the ops_center 2026-05-12
+# incident hit the old 1024 soft limit from heart-loop FD leakage).
+LimitNOFILE=8192
+
+# B-666: /run is tmpfs and is wiped on every reboot. Without RuntimeDirectory
+# the pidfile dir (/run/pgbouncer, referenced by pgbouncer.ini's pidfile) is
+# gone after a reboot and PgBouncer dies with "could not open pidfile … No such
+# file or directory". The role also `file:`-creates /var/run/pgbouncer, but that
+# only lasts until the next reboot. systemd recreates RuntimeDirectory on each
+# start, so this is the reboot-durable fix. (server7 build host hit this on the
+# 2026-07-22 OOM reboot — every build VM lost its DB path for ~8h.)
+RuntimeDirectory=pgbouncer
+RuntimeDirectoryMode=0755

@@ -1,0 +1,178 @@
+# HAProxy base configuration — managed by Ansible
+# Service-specific backends are appended by Fusebox.HAProxy
+
+global
+    log /dev/log local0
+    log /dev/log local1 notice
+{% if haproxy_victorialogs_log | default(true) %}
+    {# B-318: ship HAProxy logs (request lines via `option httplog` + server
+       UP/DOWN transitions) straight to this host's VictoriaLogs over TCP. The VL
+       syslog ingest is TCP-only (`-syslog.listenAddr.tcp`, {{ wireguard_ip }}:5140),
+       and `/dev/log` → journald does NOT reach the rsyslog→VL path, so HAProxy —
+       the component that decides 200-vs-503 — was invisible in VL (0 lines/6h;
+       B-229 #2 dive). `tcp@` is async (ring-buffered): an unreachable VL drops
+       logs, it never blocks request processing. #}
+    log tcp@{{ wireguard_ip }}:5140 len 8192 local0
+{% endif %}
+    maxconn {{ haproxy_maxconn }}
+    ssl-default-bind-ciphersuites TLS_AES_128_GCM_SHA256:TLS_AES_256_GCM_SHA384:TLS_CHACHA20_POLY1305_SHA256
+    ssl-default-bind-options prefer-client-ciphers no-sslv3 no-tlsv10 no-tlsv11
+    {# B-280/B-303: group fusebox so the fusebox daemon (user fusebox) can use the
+       HAProxy Runtime API (meili_pool_out/in/state for the rolling activation).
+       Without a group the socket is root:root 0660 → fusebox connect fails. The
+       socket is recreated only on a full HAProxy restart, so a live `chgrp fusebox`
+       + reload covers running hosts; this makes it durable. #}
+    stats socket {{ haproxy_stats_socket }} mode 660 group fusebox level admin
+    stats timeout 30s
+    {# 2026-06-25: preserve server check-state across reloads. fusebox dumps the
+       live state to this file before each reload (`show servers state`); the
+       `load-server-state-from-file global` in defaults makes the reloaded process
+       inherit it, so a config change (adding/removing one backend) no longer
+       resets every healthy server to "down until rise 2" — the reload-churn that
+       knocked the good exampleapp VM out of rotation during the outage. Safe before
+       the dump exists: an absent/empty file just means a normal fresh-check start. #}
+    server-state-file {{ haproxy_server_state_file }}
+
+defaults
+    log     global
+    mode    http
+    load-server-state-from-file global
+    option  httplog
+{% if not haproxy_access_log | default(true) %}
+    no log
+{% endif %}
+    option  dontlognull
+{% if haproxy_forwarded_headers | default(true) %}
+    option  forwardfor
+{% endif %}
+    timeout connect {{ haproxy_timeout_connect }}
+    timeout client  {{ haproxy_timeout_client }}
+    timeout server  {{ haproxy_timeout_server }}
+    timeout tunnel  {{ haproxy_timeout_tunnel }}
+    timeout http-keep-alive {{ haproxy_timeout_http_keep_alive }}
+    timeout http-request {{ haproxy_timeout_http_request }}
+    retries 3
+    option redispatch
+
+frontend ft_http
+    bind *:80
+{# No log-format here: B-3225's `… %ST %tsc "%HM %HU" cf=…` line drops the
+   httplog byte count, so OpsCenter.Traffic.LogLine could not parse a single
+   port-80 line (traffic analytics and EdgeSignals would lose them). It was
+   never applied to an edge; B-3235's captures on ft_https carry the client IP.
+   Keep plain `option httplog` (from defaults) so every line parses. #}
+{% if haproxy_tls_mode | default('acme') == 'acme' %}
+    acl is_acme path_beg /.well-known/acme-challenge/
+{% if haproxy_www_to_apex | default(true) %}
+    # www.<domain> is never served: one hop straight to https://<domain> (see ft_https).
+    http-request redirect prefix https://%[req.hdr(host),regsub(^www\.,,i)] code 301 if { req.hdr(host) -m beg -i www. } !is_acme
+{% endif %}
+    http-request redirect scheme https code 301 unless { ssl_fc } or is_acme
+    use_backend be_certbot if is_acme
+{% else %}
+    http-request redirect scheme https code 301 unless { ssl_fc }
+{% endif %}
+
+{% if haproxy_tls_mode | default('acme') == 'acme' %}
+backend be_certbot
+{% if inventory_hostname == haproxy_acme_authority %}
+    server certbot 127.0.0.1:{{ haproxy_acme_http01_port }}
+{% else %}
+    # Non-authority host: forward ACME challenges to the authority over
+    # WireGuard so Let's Encrypt validation succeeds regardless of which
+    # server round-robin DNS sends a given validation perspective to.
+    server certbot {{ hostvars[haproxy_acme_authority].wireguard_ip }}:{{ haproxy_acme_http01_port }}
+{% endif %}
+{% endif %}
+
+frontend ft_https
+{% if haproxy_default_cert %}
+    # B-338: the FIRST `crt` is HAProxy's default for unmatched SNI; load the
+    # control-plane cert explicitly so an unknown/misconfigured host gets a
+    # known-good operator cert (not whatever sorts first in the dir). The dir is
+    # still loaded after it for per-domain SNI matching (the default cert is also
+    # in the dir; HAProxy dedups by SNI and keeps the explicit one as default).
+    bind *:443 ssl crt /etc/haproxy/certs/{{ haproxy_default_cert }} crt /etc/haproxy/certs/ alpn http/1.1
+{% else %}
+    bind *:443 ssl crt /etc/haproxy/certs/ alpn http/1.1
+{% endif %}
+    http-request set-header X-Forwarded-Proto https
+    http-request set-header X-Forwarded-Port 443
+
+    # B-2176: CF-Connecting-IP is a CLAIM about the client, and only Cloudflare
+    # may make it. :443 is public on every HAProxy host, so a client that
+    # reaches the origin directly could set it and choose the address a tenant
+    # reads as `remote_ip` (example_app trusts it), stepping around every IP-based
+    # rate limit. Deleted unless the TCP peer is a Cloudflare edge.
+    http-request del-header CF-Connecting-IP unless { src -f {{ haproxy_cloudflare_ips_file }} }
+{% for denied in haproxy_edge_denied_paths | default(['/metrics']) %}
+
+    # Internal-only path {{ denied }}: never served through the public edge.
+    # 2026-11-29 every app mounting OpsCenter.Runtime.MetricsPlug answered /metrics to
+    # the internet (BEAM stats, Erlang node name, internal VM IP). 404, not 403,
+    # so the edge does not confirm the path exists. Internal readers never pass
+    # through ft_https, so this blocks nothing legitimate.
+    http-request deny deny_status 404 if { path {{ denied }} } || { path_beg {{ denied }}/ }
+{% endfor %}
+{% if haproxy_traffic_captures | default(true) %}
+
+    # B-3235: traffic analytics. Capture five request headers into the httplog
+    # line; HAProxy appends them as `{host|client|country|referer|user-agent}`
+    # just before the quoted request, escaping `|`, `{`, `}`, `"` and `#` as
+    # `#XX`, so the fields always split cleanly. The prefix of the line is
+    # unchanged, so EdgeSignals and every older line keep parsing.
+    #
+    # ORDER MATTERS: these must stay AFTER the del-header above. Rules run in
+    # order, so the CF-Connecting-IP captured here is the sanitised one — a
+    # client that reaches the origin directly and sets the header logs an empty
+    # field, never its claim (verified against haproxy 2.8, 2026-11-29).
+    # The parser is OpsCenter.Traffic.LogLine; keep the five in this order.
+    http-request capture req.hdr(host) len 96
+    http-request capture req.hdr(CF-Connecting-IP) len 46
+    http-request capture req.hdr(CF-IPCountry) len 4
+    http-request capture req.hdr(Referer) len 192
+    http-request capture req.hdr(User-Agent) len 192
+{% endif %}
+{% if haproxy_www_to_apex | default(true) %}
+
+    # www.<domain> is never served: 301 to the bare domain, path and query kept,
+    # for every project (other.example.org strips www. in-app; this makes it the
+    # fleet rule). Apps never see a www. Host, so neither their tenant lookup nor
+    # LiveView's check_origin has to know about it, and a project's domain list
+    # stays apex-only. Both names must resolve (DNS) to the edge. After the
+    # captures so the redirected request is still logged with its Host.
+    http-request redirect prefix https://%[req.hdr(host),regsub(^www\.,,i)] code 301 if { req.hdr(host) -m beg -i www. }
+{% endif %}
+{# B-3225 is served by the B-3235 capture above: the sanitised CF-Connecting-IP
+   is the second captured field, and EdgeSignals keys on it via Traffic.LogLine.
+   A custom log-format here would override the capture block and break traffic
+   analytics, so deliberately no log-format directive. #}
+{% if haproxy_quiet_internal | default(true) %}
+
+    # B-1740: VM heartbeats, telemetry, host facts and health probes are ~80% of
+    # access-log volume (8k heartbeat lines / 10 min on server5). Log them only
+    # when they FAIL — a non-2xx/3xx is still logged, as is all user traffic.
+    acl quiet_internal path_beg /api/internal/heartbeat /api/internal/telemetry /api/internal/host_facts /health
+    http-request set-var(txn.quiet) bool(true) if quiet_internal
+    http-response set-log-level silent if { var(txn.quiet) -m bool } { status 200:399 }
+{% endif %}
+
+    # Preserve WebSocket upgrade headers for Phoenix LiveView
+    # HAProxy strips Connection (hop-by-hop) but backends need it for WebSocket handshake
+    acl is_websocket hdr(Upgrade) -i websocket
+    http-request set-header Connection Upgrade if is_websocket
+{% if haproxy_static_edge | default(false) | bool %}
+
+    # B-602 static edge: route domain → backend via the RUNTIME maps (ops_center
+    # fills them over the stats socket, B-604) instead of assembled per-domain
+    # ACLs. Adding/removing a domain is then a socket op, not a reload; a domainless
+    # project has no entry (fixes the B-600 phantom be_fusebox ACL). Two-tier:
+    # EXACT map first, then a WILDCARD suffix map (`map_end` matches the longest
+    # key that is a suffix of the host) so `*.llf.sh` / `*.other.example.org`
+    # subdomains route like the file model's `-m end .x`. `use_backend` fires only
+    # when a lookup resolved a backend; otherwise it falls through (certbot/ACME,
+    # any fusebox-authored non-tenant backend).
+    http-request set-var(txn.tenant_be) req.hdr(host),lower,map({{ haproxy_domains_map }})
+    http-request set-var(txn.tenant_be) req.hdr(host),lower,map_end({{ haproxy_domains_wildcard_map }}) if !{ var(txn.tenant_be) -m found }
+    use_backend %[var(txn.tenant_be)] if { var(txn.tenant_be) -m found }
+{% endif %}

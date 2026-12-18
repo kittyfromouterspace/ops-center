@@ -1,0 +1,13 @@
+[DEFAULT]
+bantime = {{ fail2ban_bantime }}
+findtime = {{ fail2ban_findtime }}
+maxretry = {{ fail2ban_max_retry }}
+backend = systemd
+logtarget = /var/log/fail2ban.log
+
+[sshd]
+enabled = true
+port = {{ fail2ban_ssh_port }}
+filter = sshd
+journalmatch = _SYSTEMD_UNIT=ssh.service + _COMM=sshd
+action = iptables-allports[name=sshd, protocol=all]

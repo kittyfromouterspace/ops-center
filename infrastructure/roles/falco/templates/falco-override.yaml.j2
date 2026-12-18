@@ -1,0 +1,63 @@
+# HTTP output to Fusebox
+http_output:
+  enabled: true
+  url: "{{ falco_http_output_url }}"
+  insecure: true
+  keep_alive: true
+
+# B-043: bind embedded webserver to loopback only. The metrics/k8s-style
+# health endpoint is only consumed by local monitoring (node_exporter or
+# Fusebox via localhost). No external consumer needs this.
+webserver:
+  enabled: true
+  listen_address: 127.0.0.1
+  listen_port: 8765
+
+# Use modern eBPF driver
+driver:
+  kind: modern_ebpf
+
+# JSON output for Fusebox parsing
+json_output: true
+json_include_output_property: true
+time_format_iso_8601: true
+
+# File logging
+logger:
+  enabled: true
+  level: info
+  severity: info
+
+# Minimal syscall set for our rules
+base_syscalls:
+  custom_set:
+    - open
+    - openat
+    - openat2
+    - close
+    - execve
+    - execveat
+    - clone
+    - fork
+    - vfork
+    - connect
+    - accept
+    - accept4
+    - bind
+    - listen
+    - setuid
+    - setgid
+    - setreuid
+    - setregid
+    - setresuid
+    - setresgid
+    - capset
+    - init_module
+    - finit_module
+    - bpf
+    - rename
+    - renameat
+    - renameat2
+    - unlink
+    - unlinkat
+  repair: false

@@ -1,0 +1,91 @@
+---
+# Restore the build-agent VM after the network outage / restart cycle.
+#
+# The deployed /etc/systemd/system/build-agent.service still has the
+# pre-migration `--ip 172.20.0.11` hardcoded; rendered Ansible left
+# behind from before the network migration. Restore the freshly
+# templated unit and restart the VM cleanly.
+
+- name: Restore build-agent VM on server1
+  hosts: server1
+  become: true
+  vars:
+    enable_static_build_agent_fallback: false
+  # build_vm_ip / build_vm_memory / build_vm_cpus come from
+  # group_vars/all.yml — referenced directly by the template, no need
+  # to re-bind them here.
+  pre_tasks:
+    - name: Require explicit static build-agent fallback opt-in
+      ansible.builtin.assert:
+        that:
+          - enable_static_build_agent_fallback | bool
+        fail_msg: >
+          restore-build-agent.yml targets the retired static build-agent VM.
+          Use the reconciler-managed build_agent path normally; rerun with
+          -e enable_static_build_agent_fallback=true only for cold-start fallback.
+
+    - name: Load secrets
+      ansible.builtin.include_vars:
+        file: "{{ playbook_dir }}/../group_vars/vault.yml"
+      tags: [always]
+
+  tasks:
+    - name: Stop fusebox-vm-build-agent transient unit if running
+      ansible.builtin.systemd:
+        name: fusebox-vm-build-agent.service
+        state: stopped
+      failed_when: false
+
+    - name: Stop top-level build-agent oneshot
+      ansible.builtin.systemd:
+        name: build-agent.service
+        state: stopped
+      failed_when: false
+
+    - name: Reset failed state on transient unit
+      ansible.builtin.command: systemctl reset-failed fusebox-vm-build-agent.service
+      failed_when: false
+      changed_when: false
+
+    - name: Remove stale firecracker.sock
+      ansible.builtin.file:
+        path: /var/lib/firecracker/instances/build-agent/firecracker.sock
+        state: absent
+
+    - name: Re-render build-agent.service unit
+      ansible.builtin.template:
+        src: "{{ playbook_dir }}/../roles/build_container/templates/build-agent.service.j2"
+        dest: /etc/systemd/system/build-agent.service
+        owner: root
+        group: root
+        mode: "0644"
+      register: unit_render
+
+    - name: Reload systemd if unit changed
+      ansible.builtin.systemd:
+        daemon_reload: true
+      when: unit_render.changed
+
+    - name: Start build-agent oneshot (which calls fusebox-ctl start build-agent)
+      ansible.builtin.systemd:
+        name: build-agent.service
+        state: started
+
+    - name: Wait for build-agent VM to become reachable
+      ansible.builtin.wait_for:
+        host: "{{ build_vm_ip }}"
+        port: 22
+        timeout: 60
+        delay: 5
+
+    - name: Verify build_agent OTP service is up inside the VM
+      ansible.builtin.shell: |
+        ssh -o StrictHostKeyChecking=no -o ConnectTimeout=5 \
+            -i /var/lib/firecracker/ssh/exec_key root@{{ build_vm_ip }} \
+            "systemctl is-active build_agent || pgrep -fa build_agent | head -3"
+      register: build_agent_status
+      changed_when: false
+      failed_when: false
+
+    - ansible.builtin.debug:
+        msg: "{{ inventory_hostname }}: build_agent inner status = {{ build_agent_status.stdout }}"

@@ -1,0 +1,165 @@
+---
+# Provision the RUNNING build VM's interior, wherever it currently lives.
+#
+# Why this exists (2026-08-21, B-1189): build_agent moved from server4 to
+# server6 and every build in the fleet failed with
+#
+#     asdf not installed and setup-toolchain.sh not found.
+#     Re-provision the build VM via Ansible.
+#
+# ...and there was no playbook that could. `roles/build_container` bakes the
+# toolchain installer into the IMAGE, and its only playbook
+# (`setup-build-vms.yml`) targets server1 — decommissioned 2026-06-17. The build
+# VM on server4 worked because it had been provisioned long ago and its sidecar
+# carried /root/.asdf forward; nothing re-created that on a new host.
+#
+# The other half of the trap: the toolchain lives on the SIDECAR (/root/.asdf is
+# bind-mounted from /build), so a fresh sidecar is a fresh toolchain. "Cold
+# sidecar" is not a no-op — it is a full Erlang compile, and it needs this
+# script present to even start.
+#
+# Deliberately NOT parameterised by `build_vm_ip`. That variable is how this
+# broke: `group_vars/all.yml` still carries 172.20.1.11 and
+# `roles/build_container/defaults` 172.20.1.17 — both server1-era addresses
+# that have been wrong for months while nothing noticed, because nothing ran.
+# A build VM's address is assigned from a `ServerNetworkPool` at placement time
+# and changes on every swap, so the only durable answer is to ASK the host that
+# is running it. §1.4 — reality reports itself.
+#
+# Usage:
+#   ansible-playbook playbooks/provision-build-vm.yml                # find + provision
+#   ansible-playbook playbooks/provision-build-vm.yml --check        # report only
+#   ansible-playbook playbooks/provision-build-vm.yml -e run_toolchain=true
+#
+# `run_toolchain=true` additionally kicks the ~10 min Erlang compile now instead
+# of leaving it to the first build. Idempotent: setup-toolchain.sh skips a
+# version asdf already has.
+
+- name: Provision the running build VM wherever it lives
+  # compute + build_hosts — a build VM may be placed on any Firecracker host.
+  hosts: firecracker_hosts
+  become: true
+  gather_facts: false
+
+  vars:
+    build_container_files: "{{ playbook_dir }}/../roles/build_container/files"
+    fc_ssh_key: /var/lib/firecracker/ssh/exec_key
+    run_toolchain: false
+    # Where build_agent's bootstrap_asdf/1 looks, in its preference order. The
+    # image bakes /usr/local/sbin; /root is the hand-provisioned fallback. Both
+    # are written so a VM works whichever build_agent version is running — the
+    # two disagreed until B-1189 and that mismatch is what hid this for months.
+    toolchain_dests:
+      - /usr/local/sbin/setup-toolchain.sh
+      - /root/setup-toolchain.sh
+
+  tasks:
+    - name: Find a build VM on this host (fusebox is the source of truth)
+      ansible.builtin.shell: |
+        set -o pipefail
+        fusebox-ctl list 2>/dev/null | awk '$1 ~ /^build-agent-/ && $2 == "running" {print $3; exit}'
+      args:
+        executable: /bin/bash
+      register: build_vm
+      changed_when: false
+      failed_when: false
+      check_mode: false
+
+    - name: Report what was found
+      ansible.builtin.debug:
+        msg: >-
+          {{ 'build VM ' ~ build_vm.stdout ~ ' on ' ~ inventory_hostname
+             if build_vm.stdout | default('') | length > 0
+             else 'no build VM on ' ~ inventory_hostname ~ ' (skipping)' }}
+
+    # Everything below is a no-op on a host with no build VM, so this playbook is
+    # safe to run against the whole fleet — which is the point: you should not
+    # have to know where the build VM is in order to fix it.
+    - name: Provision the build VM interior
+      when: build_vm.stdout | default('') | length > 0
+      vars:
+        vm_ip: "{{ build_vm.stdout | trim }}"
+      block:
+        - name: Stage build-VM files on the host
+          ansible.builtin.copy:
+            src: "{{ item.src }}"
+            dest: "/tmp/bvm-{{ item.name }}"
+            mode: "0755"
+          loop:
+            - { name: setup-toolchain.sh, src: "{{ build_container_files }}/setup-toolchain.sh" }
+            - { name: init-extra.sh, src: "{{ build_container_files }}/init-extra.sh" }
+            - { name: git-ssh-wrapper.sh, src: "{{ build_container_files }}/git-ssh-wrapper.sh" }
+
+        - name: Ensure target directories exist inside the VM
+          ansible.builtin.shell: |
+            ssh -i {{ fc_ssh_key }} -o StrictHostKeyChecking=no \
+                -o UserKnownHostsFile=/dev/null -o LogLevel=ERROR \
+                root@{{ vm_ip }} 'mkdir -p /usr/local/sbin /usr/local/bin'
+          changed_when: true
+
+        - name: Install the toolchain installer at every path build_agent looks in
+          ansible.builtin.shell: |
+            scp -i {{ fc_ssh_key }} -o StrictHostKeyChecking=no \
+                -o UserKnownHostsFile=/dev/null -o LogLevel=ERROR \
+                /tmp/bvm-setup-toolchain.sh root@{{ vm_ip }}:{{ item }}
+            ssh -i {{ fc_ssh_key }} -o StrictHostKeyChecking=no \
+                -o UserKnownHostsFile=/dev/null -o LogLevel=ERROR \
+                root@{{ vm_ip }} 'chmod 0755 {{ item }}'
+          loop: "{{ toolchain_dests }}"
+          changed_when: true
+
+        - name: Install the boot hook + git ssh wrapper
+          ansible.builtin.shell: |
+            scp -i {{ fc_ssh_key }} -o StrictHostKeyChecking=no \
+                -o UserKnownHostsFile=/dev/null -o LogLevel=ERROR \
+                /tmp/bvm-{{ item.src }} root@{{ vm_ip }}:{{ item.dest }}
+            ssh -i {{ fc_ssh_key }} -o StrictHostKeyChecking=no \
+                -o UserKnownHostsFile=/dev/null -o LogLevel=ERROR \
+                root@{{ vm_ip }} 'chmod 0755 {{ item.dest }}'
+          loop:
+            - { src: init-extra.sh, dest: /etc/init-extra.sh }
+            - { src: git-ssh-wrapper.sh, dest: /usr/local/bin/git-ssh-wrapper.sh }
+          changed_when: true
+
+        - name: Report the toolchain state inside the VM
+          ansible.builtin.shell: |
+            ssh -i {{ fc_ssh_key }} -o StrictHostKeyChecking=no \
+                -o UserKnownHostsFile=/dev/null -o LogLevel=ERROR \
+                root@{{ vm_ip }} '
+              if [ -x /root/.asdf/bin/asdf ]; then
+                echo "asdf present: $(ls /root/.asdf/installs/erlang 2>/dev/null | tr "\n" " ")"
+              else
+                echo "asdf ABSENT — first build will bootstrap it (~10 min Erlang compile)"
+              fi'
+          register: toolchain_state
+          changed_when: false
+
+        - name: Show toolchain state
+          ansible.builtin.debug:
+            msg: "{{ vm_ip }}: {{ toolchain_state.stdout | default('') | trim }}"
+
+        # Opt-in: pay the Erlang compile now rather than inside the first build,
+        # where it shows up as a mysteriously slow deploy.
+        - name: Bootstrap the toolchain now (run_toolchain=true)
+          when: run_toolchain | bool
+          ansible.builtin.shell: |
+            ssh -i {{ fc_ssh_key }} -o StrictHostKeyChecking=no \
+                -o UserKnownHostsFile=/dev/null -o LogLevel=ERROR \
+                root@{{ vm_ip }} 'set -a; . /etc/app.env 2>/dev/null; set +a;
+                  /usr/local/sbin/setup-toolchain.sh \
+                    "${BUILD_ERLANG_VERSION:-28.5.0.8}" \
+                    "${BUILD_ELIXIR_VERSION:-1.20.5-otp-28}" \
+                    "${BUILD_NODEJS_VERSION:-22.23.2}"'
+          async: 2400
+          poll: 30
+          changed_when: true
+
+      always:
+        - name: Remove staged files from the host
+          ansible.builtin.file:
+            path: "/tmp/bvm-{{ item }}"
+            state: absent
+          loop:
+            - setup-toolchain.sh
+            - init-extra.sh
+            - git-ssh-wrapper.sh

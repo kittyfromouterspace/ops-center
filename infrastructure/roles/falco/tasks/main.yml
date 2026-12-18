@@ -1,0 +1,265 @@
+---
+- name: Download and dearmor Falco GPG key
+  ansible.builtin.shell: |
+    curl -fsSL https://falco.org/repo/falcosecurity-packages.asc | \
+    gpg --dearmor -o /usr/share/keyrings/falco-archive-keyring.gpg
+  args:
+    creates: /usr/share/keyrings/falco-archive-keyring.gpg
+
+- name: Add Falco apt repository
+  ansible.builtin.deb822_repository:
+    name: falco
+    types: [deb]
+    uris:
+      - https://download.falco.org/packages/deb
+    suites:
+      - stable
+    components:
+      - main
+    signed_by: /usr/share/keyrings/falco-archive-keyring.gpg
+    state: present
+    enabled: true
+
+# B-1071: `falco_version` empty (the default) installs and KEEPS the newest
+# available; set it to hold a specific version. `state: latest` when unpinned is
+# deliberate — an unpinned `state: present` would install once and then never
+# move again, which is the stale-by-accident case this change exists to remove.
+- name: Install Falco
+  ansible.builtin.apt:
+    name: "{{ 'falco' if (falco_version | length == 0) else 'falco=' ~ falco_version }}"
+    state: "{{ 'latest' if (falco_version | length == 0) else 'present' }}"
+    update_cache: true
+  environment:
+    FALCO_FRONTEND: noninteractive
+    FALCO_DRIVER_CHOICE: modern_ebpf
+  notify: Restart falco
+
+- name: Create Falco directories
+  ansible.builtin.file:
+    path: "{{ item }}"
+    state: directory
+    owner: root
+    group: root
+    mode: "0755"
+  loop:
+    - "{{ falco_config_dir }}"
+    - "{{ falco_config_dir }}/config.d"
+    - "{{ falco_rules_dir }}"
+    - "{{ falco_log_dir }}"
+
+# B-851: the STOCK ruleset, vendored and pinned.
+#
+# Nothing managed this file. falcoctl did — unattended, on a schedule nobody
+# chose — until B-836 stopped it, and by then it had mutated the ruleset on
+# three of four hosts: server4/5/6 carried a falcoctl-pulled version while
+# server7 still had the one the package shipped. Four hosts, and the security
+# layer whose job is noticing anomalies was quietly inconsistent about what
+# counts as one.
+#
+# Today's diff is benign — upstream allowlist additions for software we do not
+# run (k8s-sidecar, velero, metallb, CNPG, prometheus), same
+# required_engine_version. That is luck, not design: nothing would have told us
+# if it had been otherwise.
+#
+# The vendored copy is server4/5/6's, deliberately: it is a strict superset of
+# the packaged one, and reverting to the package would REMOVE exceptions and make
+# Falco noisier for no gain. The additions are conditioned on container images we
+# do not run, so they cannot weaken detection here.
+#
+# Updating this is now a PR with a reviewable rule diff — which is the whole
+# point, and precisely what an auto-updater denied us. Do not reintroduce one.
+# ORDERING IS LOAD-BEARING: this MUST run after "Install Falco" above.
+#
+# The falco package OWNS /etc/falco/falco_rules.yaml and it is NOT a conffile
+# (only falco_rules.local.yaml is), so dpkg replaces it silently on every
+# upgrade — no prompt, no .dpkg-dist file, no trace. Verified on the 0.44.1
+# .deb: it bundles a 63,642-byte ruleset, byte-identical to upstream 5.1.0,
+# which would have rolled our vendored 5.2.0 BACKWARDS.
+#
+# The package's bundle is Falco's release-time SNAPSHOT of the rules, not the
+# current ruleset: rules ship on their own cadence as a separate OCI artifact
+# with their own version, so the bundle lags. It is never the thing to keep.
+#
+# A role run therefore repairs the clobber by construction. A bare `apt upgrade`
+# does not — B-1444's FalcoCurrencyCheck is what now catches that, because it
+# compares against ghcr rather than against whatever the package happened to
+# carry.
+- name: Deploy the pinned stock Falco ruleset
+  ansible.builtin.copy:
+    src: falco_rules.yaml
+    dest: /etc/falco/falco_rules.yaml
+    owner: root
+    group: root
+    mode: "0644"
+  notify: Restart falco
+
+# B-1441: record WHICH upstream release the ruleset above is. The vendored file
+# is kept byte-identical to falcosecurity/rules so a refresh is a clean diff,
+# which means the version is not discoverable from its contents — pinning down
+# that we were on 5.1.0 took diffing three upstream releases. Writing it beside
+# the rules makes staleness a lookup: compare against `falcoctl artifact info
+# falco-rules`, which reaches ghcr.io from these hosts without re-enabling the
+# masked falcoctl-artifact-follow.service.
+- name: Record the stock ruleset's upstream version
+  ansible.builtin.copy:
+    content: "{{ falco_rules_version }}\n"
+    dest: /etc/falco/falco_rules.version
+    owner: root
+    group: root
+    mode: "0644"
+
+- name: Remove default rules that conflict with custom rules
+  ansible.builtin.file:
+    path: "{{ falco_rules_dir }}/{{ item }}"
+    state: absent
+  loop:
+    - falco_rules.local.yaml
+  notify: Restart falco
+
+# B-873: the FIRECRACKER-ONLY half. Every task below either renders
+# `fc_bridge_ip` or writes under /etc/fusebox, so none of it means anything on a
+# host that runs Falco without Fusebox.
+#
+# This guard is why the play above it can now target `core` instead of
+# `firecracker_hosts`. That scope was chosen to avoid exactly these six tasks —
+# and it silently took the BASELINE out of scope with it, on the one host it was
+# never reconsidered for. Consequence, found 2026-08-02: falcoctl-artifact-follow
+# ran unmasked on server3 for six weeks, free to pull and swap detection rules
+# from the network, while B-836 and B-851 both believed they had stopped it
+# fleet-wide. A host-class exclusion expressed as play scope excludes everything
+# in the role, including the parts that were universal.
+#
+# Note the ordering: the pinned ruleset is deployed ABOVE this block, so the
+# declared-state reference copied inside it still reflects the repo's content.
+- name: Firecracker-host Falco configuration
+  when: falco_firecracker_host | bool
+  block:
+    - name: Deploy Falco config overrides
+      ansible.builtin.template:
+        src: falco-override.yaml.j2
+        dest: "{{ falco_config_dir }}/config.d/override.yaml"
+        owner: root
+        group: root
+        mode: "0644"
+      notify: Restart falco
+
+    - name: Deploy custom Firecracker host rules
+      ansible.builtin.template:
+        src: firecracker-host.yaml.j2
+        dest: "{{ falco_rules_dir }}/firecracker-host.yaml"
+        owner: root
+        group: root
+        mode: "0644"
+      notify: Restart falco
+
+    - name: Create Fusebox security directories
+      ansible.builtin.file:
+        path: "{{ item }}"
+        state: directory
+        owner: fusebox
+        group: fusebox
+        mode: "0755"
+      loop:
+        - "{{ fusebox_security_dir }}"
+        - "{{ fusebox_security_data_dir }}"
+        - "{{ fusebox_declared_state_dir }}"
+
+    - name: Deploy process whitelist for Fusebox
+      ansible.builtin.copy:
+        content: "{{ host_allowed_binaries | to_nice_json }}"
+        dest: "{{ fusebox_security_dir }}/process_whitelist.json"
+        owner: fusebox
+        group: fusebox
+        mode: "0644"
+
+    - name: Deploy reference config files for drift detection
+      ansible.builtin.copy:
+        src: "{{ item.live }}"
+        dest: "{{ fusebox_declared_state_dir }}/{{ item.name }}"
+        owner: fusebox
+        group: fusebox
+        mode: "0644"
+        remote_src: true
+      loop:
+        - { name: "nftables.conf", live: "/etc/nftables.conf" }
+        - { name: "sshd_config", live: "/etc/ssh/sshd_config" }
+        - { name: "wg0.conf", live: "/etc/wireguard/wg0.conf" }
+        # B-851: both Falco rule files. Unlike the three above — whose declared
+        # reference is a snapshot of whatever was live at the last Ansible run —
+        # these two are deployed BY this role, so the reference is the repo's own
+        # content. That makes drift here mean "somebody or something changed the
+        # detection rules outside Ansible", which is exactly the event falcoctl
+        # was generating unnoticed for five weeks.
+        - { name: "falco_rules.yaml", live: "/etc/falco/falco_rules.yaml" }
+        - { name: "falco-firecracker-host.yaml", live: "{{ falco_rules_dir }}/firecracker-host.yaml" }
+      failed_when: false
+
+    - name: Write FIM baseline version stamp
+      ansible.builtin.copy:
+        content: "{{ ansible_facts.date_time.epoch }}"
+        dest: "{{ fusebox_security_dir }}/baseline_version"
+        owner: fusebox
+        group: fusebox
+        mode: "0644"
+
+# Validate the FULL merged ruleset (stock + config.d + rules.d), not the overlay
+# in isolation. `-r firecracker-host.yaml` alone can't resolve an `append: true`
+# rule/macro that extends a stock definition (B-369) — it fails "macro not found"
+# even when the rule is valid in the real loaded config. `falco --dry-run` loads
+# what the service actually loads, so it catches genuine errors and passes valid
+# overlays. (rc is 0 on the pre-existing override.yaml schema warning.)
+- name: Validate Falco rules syntax
+  ansible.builtin.command: "falco --dry-run"
+  register: falco_validate
+  changed_when: false
+  failed_when: falco_validate.rc != 0
+
+# B-836: `masked` prevents a unit from STARTING; it does not stop one already
+# running. This task has masked falcoctl since the role was written and the
+# service was nonetheless active on server4 and server5 continuously since
+# 2026-06-23 — five weeks of an auto-updater we had explicitly decided to
+# disable, free to pull and swap Falco rule artifacts from the network, with
+# nothing able to notice. Found by default-deny for units, which is the whole
+# argument for that rule.
+#
+# `state: stopped` is the actual intent. Keep both: stopped without masked comes
+# back on the next boot or dependency pull.
+- name: Disable falcoctl auto-update service
+  ansible.builtin.systemd:
+    name: falcoctl-artifact-follow.service
+    masked: true
+    state: stopped
+
+# B-1541: the task above is not durable on its own, and that is not a property of
+# Ansible — the falco package's postinst runs an UNCONDITIONAL
+# `systemctl --system unmask falcoctl-artifact-follow.service` on every install
+# and upgrade. Masking it here holds only until the next falco release, and
+# B-1071 unpinned falco so those now arrive unattended. That is how it came back
+# on all five core hosts and ran ~9 hours on 2026-09-12 — the third recurrence
+# after B-836 (server4/5, five weeks) and B-873 (server3, six weeks).
+#
+# Each previous fix widened what Ansible ASSERTS, and each held until the next
+# upgrade. This one runs downstream of the thing removing the mask instead.
+- name: Keep falcoctl masked across package upgrades
+  ansible.builtin.template:
+    src: apt-keep-falcoctl-masked.conf.j2
+    dest: /etc/apt/apt.conf.d/99-falcoctl-keep-masked
+    owner: root
+    group: root
+    mode: "0644"
+
+# B-851: `stop` does not clear a unit that is already `failed` — server6's
+# falcoctl was still reporting `failed` after B-836 stopped it fleet-wide, which
+# leaks into host_facts.failed_units and would keep ControlPlaneUnitFailed lit
+# about a service we deliberately turned off.
+- name: Clear any leftover falcoctl failed state
+  ansible.builtin.command: systemctl reset-failed falcoctl-artifact-follow.service
+  register: falcoctl_reset
+  changed_when: falcoctl_reset.rc == 0
+  failed_when: false
+
+- name: Enable and start Falco modern eBPF service
+  ansible.builtin.systemd:
+    name: falco-modern-bpf.service
+    enabled: true
+    state: started

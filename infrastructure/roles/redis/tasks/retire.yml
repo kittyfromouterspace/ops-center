@@ -1,0 +1,31 @@
+---
+# Retire Redis on a host (`redis_enabled: false`). Data NOT touched.
+- name: Check whether the redis unit exists
+  ansible.builtin.stat:
+    path: "/etc/containers/systemd/{{ redis_container_name }}.container"
+  register: redis_retire_quadlet
+
+- name: Stop redis
+  ansible.builtin.systemd:
+    name: "{{ redis_container_name }}.service"
+    state: stopped
+  when: redis_retire_quadlet.stat.exists
+
+- name: Remove the redis quadlet and memory drop-ins
+  ansible.builtin.file:
+    path: "{{ item }}"
+    state: absent
+  loop:
+    - "/etc/containers/systemd/{{ redis_container_name }}.container"
+    - "/etc/systemd/system.control/{{ redis_container_name }}.service.d"
+  register: redis_retire_files
+
+- name: Reload systemd so the generated unit disappears
+  ansible.builtin.systemd:
+    daemon_reload: true
+  when: redis_retire_files.changed
+
+- name: Remove the redis container image
+  containers.podman.podman_image:
+    name: "{{ redis_image }}"
+    state: absent

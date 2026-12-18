@@ -1,0 +1,3 @@
+---
+# Number of image/release versions to keep per project (in addition to running VMs)
+image_cleanup_keep_versions: 2

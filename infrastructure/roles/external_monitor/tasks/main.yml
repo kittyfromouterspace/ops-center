@@ -1,0 +1,155 @@
+---
+# External public-endpoint prober for the server3 witness (B-118).
+
+- name: Create external_monitor group
+  group:
+    name: "{{ external_monitor_group }}"
+    system: yes
+
+- name: Create external_monitor user
+  user:
+    name: "{{ external_monitor_user }}"
+    group: "{{ external_monitor_group }}"
+    shell: /usr/sbin/nologin
+    system: yes
+    create_home: no
+    home: "{{ external_monitor_dir }}"
+
+- name: Create config directory
+  file:
+    path: "{{ external_monitor_dir }}"
+    state: directory
+    owner: "{{ external_monitor_user }}"
+    group: "{{ external_monitor_group }}"
+    mode: "0750"
+
+- name: Create deadman state directory
+  file:
+    path: "{{ external_monitor_state_dir }}"
+    state: directory
+    owner: "{{ external_monitor_user }}"
+    group: "{{ external_monitor_group }}"
+    mode: "0750"
+
+- name: Install prober script
+  template:
+    src: external-monitor.sh.j2
+    dest: "{{ external_monitor_bin }}"
+    owner: root
+    group: root
+    mode: "0755"
+
+- name: Install domains list
+  template:
+    src: domains.tsv.j2
+    dest: "{{ external_monitor_dir }}/domains.tsv"
+    owner: "{{ external_monitor_user }}"
+    group: "{{ external_monitor_group }}"
+    mode: "0444"
+
+- name: Install environment file (holds the internal API token)
+  template:
+    src: external-monitor.env.j2
+    dest: "{{ external_monitor_dir }}/external-monitor.env"
+    owner: "{{ external_monitor_user }}"
+    group: "{{ external_monitor_group }}"
+    mode: "0400"
+
+- name: Install systemd service
+  template:
+    src: external-monitor.service.j2
+    dest: /etc/systemd/system/external-monitor.service
+    owner: root
+    group: root
+    mode: "0644"
+  notify: Reload systemd
+
+- name: Install systemd timer
+  template:
+    src: external-monitor.timer.j2
+    dest: /etc/systemd/system/external-monitor.timer
+    owner: root
+    group: root
+    mode: "0644"
+  notify: Reload systemd
+
+- name: Flush handlers so the unit files are loaded before we enable the timer
+  meta: flush_handlers
+
+- name: Enable and start the external-monitor timer
+  systemd:
+    name: external-monitor.timer
+    enabled: yes
+    state: started
+    daemon_reload: yes
+
+# ── B-2723 (H11) step 2: recurring external port scan ───────────────────────
+# SECURITY_AUDIT.md audited hosts that were decommissioned in June 2026, and
+# nothing re-checked public exposure afterwards. This scans every host's
+# public + floating IPs across the full TCP range from this independent
+# vantage and pages on anything outside the per-host allowlist. When:
+# false disables the scan (units stay installed but the timer is stopped).
+- name: Install nmap for the external port scan
+  ansible.builtin.apt:
+    name: nmap
+    state: present
+  when: external_portscan_enabled | bool
+
+- name: Install the port-scan targets list
+  template:
+    src: portscan-targets.tsv.j2
+    dest: "{{ external_monitor_dir }}/portscan-targets.tsv"
+    owner: "{{ external_monitor_user }}"
+    group: "{{ external_monitor_group }}"
+    mode: "0444"
+  when: external_portscan_enabled | bool
+
+- name: Install the port-scan prober script
+  template:
+    src: external-portscan.sh.j2
+    dest: "{{ external_portscan_bin }}"
+    owner: root
+    group: root
+    mode: "0755"
+  when: external_portscan_enabled | bool
+
+- name: Install the port-scan environment file
+  template:
+    src: external-portscan.env.j2
+    dest: "{{ external_monitor_dir }}/external-portscan.env"
+    owner: "{{ external_monitor_user }}"
+    group: "{{ external_monitor_group }}"
+    mode: "0400"
+  when: external_portscan_enabled | bool
+
+- name: Install the port-scan systemd service
+  template:
+    src: external-portscan.service.j2
+    dest: /etc/systemd/system/external-portscan.service
+    owner: root
+    group: root
+    mode: "0644"
+  notify: Reload systemd
+  when: external_portscan_enabled | bool
+
+- name: Install the port-scan systemd timer
+  template:
+    src: external-portscan.timer.j2
+    dest: /etc/systemd/system/external-portscan.timer
+    owner: root
+    group: root
+    mode: "0644"
+  notify: Reload systemd
+  when: external_portscan_enabled | bool
+
+- name: Flush handlers so the port-scan units are loaded before we enable the timer
+  meta: flush_handlers
+  when: external_portscan_enabled | bool
+
+- name: Enable and start the external port-scan timer
+  systemd:
+    name: external-portscan.timer
+    enabled: yes
+    state: started
+    daemon_reload: yes
+  when: external_portscan_enabled | bool

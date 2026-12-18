@@ -1,0 +1,49 @@
+{
+  "description": "Declared host-input flow matrix for the nftables role, checked by `mix opscenter.firewall_check`. Each zone is a representative source; every (protocol, port) in the checked universe that is not listed under the zone's `allow` must be dropped. Changing this file changes the firewall contract: review it like code. Addresses follow the example inventory (host server1, mesh 10.80.0.0/16, guest bridges 172.20.N.0/24).",
+  "policy": {"input": "drop"},
+  "zones": {
+    "internet": {"iifname": "@wan", "saddr": "198.51.100.10"},
+    "mesh_host": {"iifname": "wg0", "saddr": "10.80.2.1"},
+    "mesh_other": {"iifname": "wg0", "saddr": "10.80.200.9"},
+    "guest": {"iifname": "fc-bridge", "saddr": "172.20.1.50"},
+    "guest_rpc": {"iifname": "fc-bridge", "saddr": "172.20.1.50", "mark": 4096},
+    "remote_guest": {"iifname": "wg0", "saddr": "172.20.2.50"}
+  },
+  "allow": {
+    "internet": ["tcp/22", "tcp/80", "tcp/443", "udp/51820"],
+    "mesh_host": [
+      "tcp/22", "udp/4789", "tcp/4369", "tcp/9200-9210", "tcp/9090",
+      "tcp/5010", "tcp/5432", "tcp/8008", "tcp/8888", "tcp/5140",
+      "tcp/9428", "tcp/9429", "tcp/7700", "tcp/7701",
+      "tcp/3306", "tcp/3307", "tcp/6379", "tcp/6380"
+    ],
+    "mesh_other": [
+      "tcp/4369", "tcp/9200-9210", "tcp/9090", "tcp/5140",
+      "tcp/9428", "tcp/9429", "tcp/7700", "tcp/7701",
+      "tcp/3306", "tcp/3307", "tcp/6379", "tcp/6380"
+    ],
+    "guest": [
+      "udp/53", "tcp/53", "udp/514", "tcp/80", "tcp/443", "tcp/4000",
+      "tcp/9090", "tcp/9428", "tcp/6432", "tcp/6433",
+      "tcp/7700", "tcp/7701", "tcp/3306", "tcp/3307", "tcp/6379", "tcp/6380"
+    ],
+    "guest_rpc": [
+      "udp/53", "tcp/53", "udp/514", "tcp/80", "tcp/443", "tcp/4000",
+      "tcp/9090", "tcp/9428", "tcp/9429", "tcp/6432", "tcp/6433", "tcp/8008",
+      "tcp/7700", "tcp/7701", "tcp/3306", "tcp/3307", "tcp/6379", "tcp/6380",
+      "tcp/4369", "tcp/9200-9210"
+    ],
+    "remote_guest": ["tcp/6432", "tcp/6433"]
+  },
+  "notes": {
+    "guest_rpc tcp/9429, tcp/8008": "log store reads and the consensus REST API hairpin are for control-plane VMs only (marked taps); ordinary guests are dropped",
+    "guest_rpc tcp/4369, tcp/9200-9210": "only guests whose traffic the bridge table marks as control-plane RPC; unmarked guests are dropped",
+    "mesh_other": "any mesh address (e.g. an operator workstation): host-agent distribution and HTTP are reachable mesh-wide until routed guest subnets (docs/design/routed-guest-subnets.md) narrow it",
+    "remote_guest": "today remote guests reach this host masqueraded as their host's mesh address (= mesh_host); this zone is the routed-subnet future"
+  },
+  "probe": [
+    "tcp/22", "tcp/111", "tcp/2049", "tcp/3000", "tcp/4369", "tcp/5010", "tcp/5140",
+    "tcp/5432", "tcp/6443", "tcp/8008", "tcp/8080", "tcp/9100", "tcp/9200-9210",
+    "tcp/9300-9310", "tcp/9429", "tcp/10250", "udp/4789", "udp/5140", "udp/123"
+  ]
+}

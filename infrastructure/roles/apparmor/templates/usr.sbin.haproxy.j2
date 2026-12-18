@@ -1,0 +1,51 @@
+# Managed by Ansible (roles/apparmor, B-2720). Do not edit on the host.
+#
+# Mode: {{ apparmor_profiles.haproxy.mode }}. In complain mode every access
+# outside this profile is logged ("apparmor=ALLOWED"), not denied. Review the
+# denials before switching apparmor_profiles.haproxy.mode to enforce.
+abi <abi/3.0>,
+
+include <tunables/global>
+
+profile haproxy /usr/sbin/haproxy{% if apparmor_profiles.haproxy.mode == 'complain' %} flags=(complain){% endif %} {
+  include <abstractions/base>
+  include <abstractions/nameservice>
+  include <abstractions/openssl>
+
+  capability net_bind_service,
+  capability setuid,
+  capability setgid,
+  capability sys_chroot,
+  capability sys_resource,
+  capability chown,
+  capability fowner,
+  capability kill,
+
+  network inet stream,
+  network inet6 stream,
+  network inet dgram,
+  network inet6 dgram,
+  network unix stream,
+  network unix dgram,
+
+  # master-worker mode re-executes the binary on reload
+  /usr/sbin/haproxy mrix,
+
+  /etc/haproxy/ r,
+  /etc/haproxy/** r,
+  /etc/ssl/** r,
+
+  # stats/admin socket, pid file, server-state dump (fusebox writes it too)
+  /run/haproxy/ rw,
+  /run/haproxy/** rwk,
+  /run/haproxy*.pid rwk,
+  /var/lib/haproxy/ rw,
+  /var/lib/haproxy/** rwk,
+
+  /dev/log w,
+  @{PROC}/@{pid}/** r,
+  @{PROC}/sys/net/** r,
+  @{PROC}/sys/kernel/random/uuid r,
+
+  include if exists <local/usr.sbin.haproxy>
+}

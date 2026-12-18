@@ -1,0 +1,353 @@
+---
+- name: Set timezone to UTC
+  community.general.timezone:
+    name: UTC
+
+- name: Update apt cache
+  ansible.builtin.apt:
+    update_cache: yes
+    cache_valid_time: 86400
+  register: apt_update
+  retries: 3
+  delay: 10
+  until: apt_update is succeeded
+
+- name: Install base packages
+  ansible.builtin.apt:
+    name:
+      - curl
+      - wget
+      - gnupg2
+      - software-properties-common
+      - apt-transport-https
+      - ca-certificates
+      - lsb-release
+      - musl
+      # Required by the deb822_repository module (postgresql role's PGDG repo);
+      # absent on a minimal debootstrap base (B-162 new boxes).
+      - python3-debian
+      # PostgreSQL config (basebackup'd from the primary) sets lc_* to
+      # en_US.UTF-8; an ungenerated locale makes postgres refuse to start
+      # (B-164, minimal debootstrap base).
+      - locales
+      # Resumable, incremental file transfer. Used by hosts to pull data off
+      # project nodes and during drains; minimal debootstrap bases lack it.
+      - rsync
+    state: present
+  retries: 3
+  delay: 10
+  register: apt_install
+  until: apt_install is succeeded
+
+- name: Ensure en_US.UTF-8 locale is generated
+  community.general.locale_gen:
+    name: en_US.UTF-8
+    state: present
+
+# Ubuntu 26.04 ships sudo-rs as the default `sudo`/`visudo`, which REJECTS
+# wildcards in sudoers command args — but the fusebox sudoers policy is built on
+# them (fusebox-vm-*, /tmp/fusebox-mount-*, …). Install classic sudo and point
+# the alternatives at it. No-op on 24.04 and on Debian (B-2727), where classic
+# sudo is the default and there is no sudo.ws alternative to select.
+- name: Ensure classic sudo is installed
+  ansible.builtin.apt:
+    name: sudo
+    state: present
+
+- name: Point sudo/visudo alternatives at classic sudo (26.04+ ships sudo-rs)
+  community.general.alternatives:
+    name: "{{ item.name }}"
+    path: "{{ item.path }}"
+  loop:
+    - { name: sudo, path: /usr/bin/sudo.ws }
+    - { name: visudo, path: /usr/sbin/visudo.ws }
+  when:
+    - ansible_facts.distribution == 'Ubuntu'
+    - ansible_facts.distribution_version is version('26.04', '>=')
+  failed_when: false
+
+- name: Install Erlang and Elixir from distro packages
+  ansible.builtin.apt:
+    name:
+      - erlang
+      - elixir
+    state: present
+    update_cache: yes
+    # B-119: skip the BEAM toolchain on hosts that don't run it (the sentinel /
+    # witness, server3). On Ubuntu 26.04 `erlang` pulls erlang-wx → GTK/X11/mesa
+    # + openjdk (256 pkgs) — pointless bloat on the 3.7 GB witness, which runs
+    # only Patroni (Python) + node_exporter (Go).
+    install_recommends: no
+  when: common_install_beam | default(true)
+  ignore_errors: yes
+
+- name: Create ops user
+  ansible.builtin.user:
+    name: ops
+    shell: /bin/bash
+    groups: sudo
+    append: yes
+
+- name: Set up ops user SSH authorized keys
+  ansible.posix.authorized_key:
+    user: ops
+    key: "{{ item }}"
+  with_items: "{{ admin_ssh_keys | default([]) }}"
+  ignore_errors: yes
+
+- name: Allow ops user passwordless sudo
+  community.general.sudoers:
+    name: ops-passwordless
+    state: present
+    user: ops
+    runas: root
+    commands: ALL
+    nopassword: true
+  ignore_errors: yes
+
+# Kernel networking parameters (ip_forward, bridge-nf-call-*, rp_filter, …)
+# are owned by the nftables role — see infrastructure/roles/nftables and
+# docs/network-perfect-world.md. The legacy block here loaded br_netfilter
+# and set bridge-nf-call-iptables=1, which directly contradicts the
+# perfect-world design (bridge frames must NOT traverse iptables). The
+# nftables role now unloads br_netfilter and removes the modules-load.d
+# entry; this role no longer touches sysctl.
+
+# Journald disk cap (small-disk hosts; see common_journald_system_max_use).
+# Restarting systemd-journald is safe — it reopens its sockets without losing
+# the runtime journal.
+- name: Create journald drop-in directory
+  ansible.builtin.file:
+    path: /etc/systemd/journald.conf.d
+    state: directory
+    owner: root
+    group: root
+    mode: "0755"
+  when: common_journald_system_max_use | length > 0
+
+- name: Cap journald disk usage
+  ansible.builtin.copy:
+    content: |
+      [Journal]
+      SystemMaxUse={{ common_journald_system_max_use }}
+    dest: /etc/systemd/journald.conf.d/ops-center.conf
+    owner: root
+    group: root
+    mode: "0644"
+  when: common_journald_system_max_use | length > 0
+  register: journald_conf
+
+- name: Apply journald cap now
+  ansible.builtin.systemd:
+    name: systemd-journald
+    state: restarted
+  when:
+    - common_journald_system_max_use | length > 0
+    - journald_conf is changed
+
+# B-022 follow-up: ensure /dev/shm is world-writable so PostgreSQL can
+# create POSIX shared memory segments (used for dynamic shared memory).
+# Without this, `postmaster` fails with "Permission denied" on shm_open.
+# The tmpfs defaults to mode=1777 on some kernels but not all; make it
+# explicit via tmpfiles.d so it survives every reboot.
+- name: Ensure /dev/shm is world-writable for PostgreSQL shared memory
+  ansible.builtin.copy:
+    content: |
+      d /dev/shm 1777 root root -
+    dest: /etc/tmpfiles.d/dev-shm.conf
+    owner: root
+    group: root
+    mode: "0644"
+
+- name: Apply /dev/shm permissions now
+  ansible.builtin.command: systemd-tmpfiles --create /etc/tmpfiles.d/dev-shm.conf
+  changed_when: false
+
+# OOM safety valve (2026-06-23): these hosts run swapless, so an anonymous-memory
+# spike (a Meili indexing burst + a Firecracker build VM peaking together) has no
+# relief and goes straight to the OOM-killer. zram is compressed in-RAM swap (zstd
+# ~3-4x) — fast enough to absorb spikes without the latency of disk swap, and it
+# costs only the compressed footprint. Sized at quarter-RAM capped at
+# `common_zram_max_mb` (harmless on the small witness: min() keeps it
+# proportional). Pairs with the Meili MemoryHigh/Max cgroup ceilings
+# (meilisearch role).
+#
+# 2026-07-27 (server7): the 8 GiB default cap was chosen for the 62 GiB compute
+# hosts. On a 128 GiB build host it is ~6% of RAM, so the valve saturates and
+# stops absorbing anything — server7 sat at 100% swap with 77 GiB of RAM free,
+# 6.1 GiB of it Firecracker *guest* memory being needlessly compressed. Hosts
+# well above 32 GiB RAM should raise `common_zram_max_mb` in host_vars.
+- name: Install systemd-zram-generator
+  ansible.builtin.apt:
+    name: systemd-zram-generator
+    state: present
+  when: common_zram_enabled | default(true)
+
+- name: Configure zram swap device
+  ansible.builtin.copy:
+    content: |
+      [zram0]
+      zram-size = min(ram / 4, {{ common_zram_max_mb | default(8192) }})
+      compression-algorithm = zstd
+    dest: /etc/systemd/zram-generator.conf
+    owner: root
+    group: root
+    mode: "0644"
+  when: common_zram_enabled | default(true)
+  register: zram_conf
+
+- name: Start zram swap now (and on every boot via the generator)
+  ansible.builtin.systemd:
+    name: systemd-zram-setup@zram0.service
+    state: started
+    daemon_reload: true
+  when: common_zram_enabled | default(true) and zram_conf is changed
+  failed_when: false
+
+# `state: started` above is a no-op on a device that is ALREADY set up, so a
+# changed `zram-size` silently did not take effect until the next reboot — the
+# config said one thing and /proc/swaps another. Resizing means resetting the
+# device, which requires swapoff first, and swapoff faults every parked page
+# back into RAM. So this only runs when RAM can absorb the entire current swap
+# footprint with a 4 GiB cushion; otherwise it is skipped (and reported) rather
+# than risking an OOM to fix a memory-headroom problem.
+- name: Check whether RAM can absorb a zram swapoff
+  ansible.builtin.set_fact:
+    zram_swapoff_safe: >-
+      {{ (ansible_facts.memfree_mb | int)
+         > ((ansible_facts.swaptotal_mb | int) - (ansible_facts.swapfree_mb | int)) + 4096 }}
+  when: common_zram_enabled | default(true) and zram_conf is changed
+
+- name: Recreate the zram device so the new size takes effect now
+  ansible.builtin.shell: |
+    set -euo pipefail
+    systemctl stop dev-zram0.swap
+    systemctl restart systemd-zram-setup@zram0.service
+    systemctl start dev-zram0.swap
+  args:
+    executable: /bin/bash
+  when:
+    - common_zram_enabled | default(true)
+    - zram_conf is changed
+    - zram_swapoff_safe | default(false) | bool
+  changed_when: true
+
+- name: Warn when the zram resize was deferred to the next reboot
+  ansible.builtin.debug:
+    msg: >-
+      zram-generator.conf changed but in-use swap ({{ (ansible_facts.swaptotal_mb | int)
+      - (ansible_facts.swapfree_mb | int) }} MB) does not fit in free RAM
+      ({{ ansible_facts.memfree_mb }} MB) with a 4 GiB cushion. The device was NOT
+      resized; the new size applies at the next reboot.
+  when:
+    - common_zram_enabled | default(true)
+    - zram_conf is changed
+    - not (zram_swapoff_safe | default(false) | bool)
+
+# Companion to the zram sizing (2026-07-27). The kernel default swappiness of 60
+# evicts anonymous pages fairly eagerly; on a build host that anonymous memory is
+# mostly *Firecracker guest RAM*, so the host ends up zstd-compressing a VM's
+# working set while tens of GiB of RAM sit free — pure loss on exactly the VMs the
+# box exists to run. Lowering it keeps zram as a spike valve instead of a routine
+# eviction target. Default keeps the kernel value so unset hosts are untouched.
+- name: Set vm.swappiness
+  ansible.posix.sysctl:
+    name: vm.swappiness
+    value: "{{ common_vm_swappiness | default(60) }}"
+    sysctl_file: /etc/sysctl.d/60-swappiness.conf
+    sysctl_set: true
+    state: present
+    reload: true
+
+# Ubuntu 24.04 systemd mounts devpts at boot with ptmxmode=000 (kept on Debian
+# until a minbase install proves it unnecessary — B-2727), which prevents
+# glibc posix_openpt() from creating /dev/pts/ptmx, breaking all PTY allocation
+# (interactive SSH, script, tmux, etc.). This service overmounts devpts with
+# ptmxmode=0666 early in boot, before sshd starts.
+- name: Install fix-devpts-ptmxmode systemd service
+  ansible.builtin.copy:
+    content: |
+      [Unit]
+      Description=Fix devpts ptmxmode for PTY allocation (SSH interactive sessions)
+      DefaultDependencies=no
+      After=dev-pts.mount local-fs.target
+      Before=sshd.service
+
+      [Service]
+      Type=oneshot
+      RemainAfterExit=yes
+      ExecStart=/bin/mount -t devpts devpts /dev/pts -o rw,nosuid,noexec,relatime,gid=5,mode=620,ptmxmode=0666
+
+      [Install]
+      WantedBy=sysinit.target
+    dest: /etc/systemd/system/fix-devpts-ptmxmode.service
+    owner: root
+    group: root
+    mode: "0644"
+
+- name: Enable and start fix-devpts-ptmxmode service
+  ansible.builtin.systemd:
+    name: fix-devpts-ptmxmode.service
+    enabled: yes
+    state: started
+    daemon_reload: yes
+
+# B-836: node_exporter was retired by B-170 — the VictoriaMetrics/Prometheus
+# query path it fed is gone, and `playbooks/sentinel.yml` records the retirement.
+# The retirement was never made reproducible, so the exporter was still RUNNING
+# and listening on :9100 on server5 and server3 on 2026-07-30 with nothing
+# scraping it: an open listener serving host metrics to no consumer.
+#
+# Found by default-deny for units (B-836). Removing it here is the R2 answer —
+# fix the automation, not the symptom — and makes B-170's decision hold on a
+# rebuilt host instead of depending on nobody having installed it.
+#
+# Idempotent and safe on a host that never had it: `systemd` with `failed_when`
+# guarded by the unit-file check, then the file removal.
+- name: Check whether the retired node_exporter unit exists (B-170/B-836)
+  tags: [node_exporter_removal]
+  ansible.builtin.stat:
+    path: /etc/systemd/system/node_exporter.service
+  register: common_node_exporter_unit
+
+- name: Stop and disable the retired node_exporter (B-170/B-836)
+  tags: [node_exporter_removal]
+  ansible.builtin.systemd:
+    name: node_exporter.service
+    state: stopped
+    enabled: false
+  when: common_node_exporter_unit.stat.exists
+
+- name: Remove the retired node_exporter unit file (B-170/B-836)
+  tags: [node_exporter_removal]
+  ansible.builtin.file:
+    path: /etc/systemd/system/node_exporter.service
+    state: absent
+  when: common_node_exporter_unit.stat.exists
+
+# Inline rather than a handler: this role has none, and a removed unit that
+# systemd still has loaded would keep reporting in the running inventory until
+# the next reload — which would read as "the removal did not take".
+- name: Reload systemd after removing node_exporter (B-170/B-836)
+  tags: [node_exporter_removal]
+  ansible.builtin.systemd:
+    daemon_reload: true
+  when: common_node_exporter_unit.stat.exists
+
+
+# Boot recoverability (B-1063) lives in its own file so it can be applied WITHOUT
+# the rest of this role — `project_nodes` get rebooted too, and vm2 was still
+# carrying both original traps because `common` had never run there (B-1482).
+# `import_tasks` is static, so tags and behaviour are identical to the inline
+# block it replaces.
+- name: Boot recoverability (GRUB escape hatch, cloud-init containment)
+  ansible.builtin.import_tasks: boot_safety.yml
+
+
+
+# Patch policy (B-1071) lives in its own file so it can be applied WITHOUT the
+# rest of this role — `project_nodes` need the policy but must not get the zram
+# / sysctl / locale tasks above (B-1482). `import_tasks` is static, so tags and
+# behaviour are identical to the inline block it replaces.
+- name: Package policy (unattended-upgrades, needrestart, package scan)
+  ansible.builtin.import_tasks: package_policy.yml

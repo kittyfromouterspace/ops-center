@@ -1,0 +1,30 @@
+# Managed by Ansible — role external_monitor (B-2723, H11 step 2).
+# One target per line: <ip> <host> <allowed_tcp_ports>
+# NB: the allowlist field MUST be space-free — the prober reads it as the third
+# `read` field, and a space would silently truncate it (that bug flagged 80/443
+# as unexpected on the first live run, 2026-11-15).
+#
+# Every core host (compute + build_hosts + db_voters) is scanned on BOTH its
+# primary public address and its the hosting provider floating IP — either can be the
+# address a service accidentally binds to. Floating IPs are deliberately
+# included: they are what DNS points at, so a stray listener on a floating IP
+# is the one users reach. Project nodes (vm2) are scanned with their own
+# allowlist: they run UFW/nft baselines with SSH on 22 only.
+#
+# A target missing here is a hole in the audit — add it to core/project_nodes
+# in the inventory and it appears automatically. EXCEPT the witness itself:
+# nmap -sS of the scanning host's own public IP wedges (SYNs to its own
+# address loop back and the raw-socket scan never completes — observed live
+# 2026-11-15, >20 min on one target), so self-targets are not rendered. The
+# witness's own surface is Ansible-enforced (sentinel template) and would be
+# re-audited by any future second vantage (e.g. a vm2-side scanner).
+{% for h in (((groups['core'] | default([])) + (groups['project_nodes'] | default([]))) | unique) %}
+{% if h != inventory_hostname %}
+{% set hv = hostvars[h] %}
+{% set allow = (hv.external_portscan_allowed_tcp_ports | default(external_portscan_allowed_tcp_ports)) | replace(' ', '') %}
+{% if hv.floating_ip is defined %}
+{{ hv.floating_ip }} {{ h }} {{ allow }}
+{% endif %}
+{{ hv.ansible_host }} {{ h }} {{ allow }}
+{% endif %}
+{% endfor %}

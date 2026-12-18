@@ -1,0 +1,40 @@
+// Managed by Ansible (role: falco) — do not edit manually
+//
+// B-1541: the falco package UNMASKS falcoctl-artifact-follow on every install
+// and every upgrade, deliberately. From /var/lib/dpkg/info/falco.postinst:
+//
+//     systemctl --system stop    'falcoctl-artifact-follow.service' || true
+//     systemctl --system disable 'falcoctl-artifact-follow.service' || true
+//     # unmask falcoctl if it was masked
+//     systemctl --system unmask  falcoctl-artifact-follow.service   || true
+//
+// That unmask is unconditional. The package re-masks only inside a later
+// conditional branch that does not take on this fleet's configuration.
+//
+// So the `masked: true` this role applies is not durable, and re-running the
+// role is a reset rather than a fix: it holds until the next falco release.
+// B-1071 unpinned falco, so those arrive unattended — which is how the updater
+// came back on all five core hosts and ran for ~9 hours on 2026-09-12, the
+// third recurrence after B-836 and B-873.
+//
+// A systemd drop-in cannot help: the mask IS the unit-level symlink in
+// /etc/systemd/system, and that symlink is exactly what the postinst removes.
+// There is no lower layer to hide it in. The fix has to run AFTER dpkg, which
+// is what this hook is.
+//
+// Idempotent and cheap: it acts only when the mask is actually missing, so a
+// normal apt run does nothing at all. Deliberately does NOT reinstall the mask
+// if a human removed it *and* removed the unit — if the package is gone, there
+// is nothing to mask.
+// NOTE ON QUOTING: APT's config parser does NOT accept backslash-escaped double
+// quotes inside a value — a `\"` here fails with `Syntax error: Extra junk after
+// value` and, because this lives in apt.conf.d, that breaks EVERY apt operation
+// on the host, including the unattended-upgrades run that would otherwise be
+// installing security updates. So the test below uses the `x$(...)` idiom rather
+// than quoting the command substitution. Validate any edit with:
+//
+//     apt-config dump -c <file>        # must exit 0 and print the hook
+//
+DPkg::Post-Invoke {
+    "if [ -e /usr/lib/systemd/system/falcoctl-artifact-follow.service ] && [ x$(readlink /etc/systemd/system/falcoctl-artifact-follow.service 2>/dev/null) != x/dev/null ]; then echo 'B-1541: re-masking falcoctl-artifact-follow (falco postinst unmasked it)' >&2; systemctl stop falcoctl-artifact-follow.service >/dev/null 2>&1 || true; systemctl mask falcoctl-artifact-follow.service >/dev/null 2>&1 || true; fi";
+};

@@ -1,0 +1,171 @@
+---
+# ── package policy (B-1071) ─────────────────────────────────────────────────
+# Three separate gaps, one mechanism:
+#   1. the patch policy itself was unmanaged and had drifted between hosts;
+#   2. `/var/run/reboot-required` misses library upgrades entirely — libssl,
+#      libgcrypt and zlib all rolled on 2026-09-01/02 and set no marker, while
+#      haproxy/postgres/meili kept the old mapping until the next reboot;
+#   3. nothing reported the standing 30-57 package backlog, or that a newer
+#      Postgres major exists.
+#
+# ── extracted from tasks/main.yml (B-1482) ──────────────────────────────────
+#
+# WHY THIS IS ITS OWN FILE: the policy has to reach hosts that must NOT get the
+# rest of `common`. `project_nodes` (the scraper boxes) are off-mesh, run no
+# fusebox, and are sized differently — applying all of `common` to them would
+# push zram/sysctl/locale changes onto a box nobody asked to change. But they
+# are still Ubuntu hosts on the public internet driving a headed browser
+# against hostile sites, and leaving them on whatever the installer wrote is
+# exactly how vm2 ended up on the stock file with `-updates` disabled while the
+# rest of the fleet had moved on.
+#
+# Import it from a play that wants the policy and nothing else:
+#
+#   - hosts: project_nodes
+#     tasks:
+#       - ansible.builtin.include_role:
+#           name: common
+#           tasks_from: package_policy
+#         vars:
+#           common_package_scan: false
+#
+# `common_package_scan: false` is the correct override for a host with no
+# fusebox to read /var/lib/fusebox/package-status.json — the scan would run
+# hourly and be read by nobody.
+#
+# main.yml imports this file, so `--tags package_policy` and a full `common`
+# run both behave exactly as they did before the split.
+- name: Manage unattended-upgrades policy
+  when: common_manage_unattended_upgrades | bool
+  tags: [package_policy]
+  block:
+    - name: Install unattended-upgrades
+      ansible.builtin.apt:
+        name: unattended-upgrades
+        state: present
+
+    - name: Declare the auto-upgrade cadence
+      ansible.builtin.template:
+        src: 20auto-upgrades.j2
+        dest: /etc/apt/apt.conf.d/20auto-upgrades
+        owner: root
+        group: root
+        mode: "0644"
+
+    - name: Declare which pockets may install unattended
+      ansible.builtin.template:
+        src: 50unattended-upgrades.j2
+        dest: /etc/apt/apt.conf.d/50unattended-upgrades
+        owner: root
+        group: root
+        mode: "0644"
+        # A malformed apt.conf breaks EVERY apt invocation on the host,
+        # including the one that would fix it. Refuse to install a file apt
+        # cannot parse.
+        validate: "apt-config --config-file %s dump"
+
+- name: Install needrestart as a sensor (never as an actor)
+  when: common_install_needrestart | bool
+  tags: [package_policy]
+  block:
+    - name: Install needrestart
+      ansible.builtin.apt:
+        name: needrestart
+        state: present
+
+    # Ordered AFTER install deliberately: the package ships an interactive
+    # default, and on a host where apt runs unattended that default is what
+    # decides whether postgres gets restarted at 06:00 without a switchover.
+    - name: Pin needrestart to list-only
+      ansible.builtin.template:
+        src: needrestart-ops.conf.j2
+        dest: /etc/needrestart/conf.d/00-ops-center.conf
+        owner: root
+        group: root
+        mode: "0644"
+
+- name: Out-of-band package scan feeding the host fact
+  when: common_package_scan | bool
+  tags: [package_policy]
+  block:
+    # NO owner/group/mode here, deliberately. /var/lib/fusebox belongs to the
+    # `fusebox` role and is fusebox:fusebox 0750; an earlier version of this task
+    # declared root:root 0755 and CHMOD'd/CHOWN'd it out from under the daemon on
+    # 2026-09-06. `state: directory` with no permission attributes creates it when
+    # absent (a db_voter runs no fusebox) and leaves an existing one alone.
+    #
+    # The scan file itself is written 0644 by root, which the fusebox user can
+    # read through a 0750 fusebox-owned parent.
+    - name: Ensure the fusebox state dir exists (without claiming ownership of it)
+      ansible.builtin.file:
+        path: /var/lib/fusebox
+        state: directory
+
+    - name: Ensure the apt-daily-upgrade drop-in dir exists
+      ansible.builtin.file:
+        path: /etc/systemd/system/apt-daily-upgrade.service.d
+        state: directory
+        owner: root
+        group: root
+        mode: "0755"
+
+    - name: Install the package scan script
+      ansible.builtin.copy:
+        src: fleet-package-scan
+        dest: /usr/local/sbin/fleet-package-scan
+        owner: root
+        group: root
+        mode: "0755"
+
+    - name: Install the package scan units
+      ansible.builtin.template:
+        src: "{{ item }}.j2"
+        dest: "/etc/systemd/system/{{ item }}"
+        owner: root
+        group: root
+        mode: "0644"
+      loop:
+        - fleet-package-scan.service
+        - fleet-package-scan.timer
+      # No notify: the next task does an explicit daemon_reload, and the
+      # `common` role has no handlers file — a notify here would fail the play
+      # on a missing handler rather than reload anything.
+
+    # `not ansible_check_mode` on both of these: in check mode the unit file was
+    # never actually written, so systemd cannot find it and the task fails —
+    # which would make every --check run of this role report a false failure and
+    # train people to skip the dry run. The dry run is the one thing standing
+    # between this role and an unattended-upgrades policy change nobody read.
+    - name: Enable the package scan timer
+      ansible.builtin.systemd:
+        name: fleet-package-scan.timer
+        enabled: true
+        state: started
+        daemon_reload: true
+      when: not ansible_check_mode
+
+    # Close the post-upgrade blind window: without this the hourly timer can
+    # leave `services_need_restart` reading `[]` for up to an hour after an
+    # upgrade that genuinely needs restarts. See the drop-in for the observed
+    # case on server6.
+    - name: Re-scan immediately after an unattended upgrade
+      ansible.builtin.template:
+        src: apt-daily-upgrade-scan.conf.j2
+        dest: /etc/systemd/system/apt-daily-upgrade.service.d/10-fleet-package-scan.conf
+        owner: root
+        group: root
+        mode: "0644"
+      register: common_scan_dropin
+
+    - name: Reload systemd for the apt-daily-upgrade drop-in
+      ansible.builtin.systemd:
+        daemon_reload: true
+      when: common_scan_dropin.changed and not ansible_check_mode
+
+    # Seed the file immediately so the host fact has something to read rather
+    # than reporting "unknown" until the timer's first fire.
+    - name: Prime the package status file
+      ansible.builtin.command:
+        cmd: /usr/local/sbin/fleet-package-scan
+        creates: /var/lib/fusebox/package-status.json
+      when: not ansible_check_mode

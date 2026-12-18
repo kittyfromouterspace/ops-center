@@ -1,0 +1,199 @@
+---
+# Access baseline for project nodes. See defaults/main.yml for why this
+# is not `ssh_hardening`. Lockout safety: sshd is only ever RELOADED (live
+# sessions and pull tunnels survive), the config is validated with
+# `sshd -t` before the reload and rolled back if invalid, and the firewall
+# accepts established connections first.
+
+# ── sshd ────────────────────────────────────────────────────────────────────
+- name: Apply and validate the sshd baseline
+  block:
+    - name: Install the key-only sshd drop-in (00- wins over 50-cloud-init.conf)
+      ansible.builtin.template:
+        src: 00-project-node-baseline.conf.j2
+        dest: /etc/ssh/sshd_config.d/00-project-node-baseline.conf
+        owner: root
+        group: root
+        mode: "0644"
+        backup: true
+      register: project_node_sshd_dropin
+      notify: reload sshd
+
+    # Match blocks must come last in the MAIN file: a Match inside an included
+    # drop-in would swallow the main file's global lines that follow the
+    # Include. A Match value overrides the global `AllowTcpForwarding no` for
+    # that user only.
+    - name: Install the per-user forwarding exceptions at the end of sshd_config
+      ansible.builtin.blockinfile:
+        path: /etc/ssh/sshd_config
+        marker: "# {mark} ANSIBLE MANAGED — project_node_baseline forwarding exceptions (B-1450)"
+        insertafter: EOF
+        backup: true
+        block: |
+          {% for ex in project_node_forwarding_exceptions %}
+          Match User {{ ex.user }}
+              AllowTcpForwarding local
+              PermitOpen {{ ex.permit_open | join(' ') }}
+          {% endfor %}
+      register: project_node_sshd_match
+      notify: reload sshd
+
+    - name: Validate the full sshd configuration
+      ansible.builtin.command: sshd -t
+      changed_when: false
+      check_mode: false
+  rescue:
+    - name: Roll back the drop-in after a failed validation
+      ansible.builtin.file:
+        path: /etc/ssh/sshd_config.d/00-project-node-baseline.conf
+        state: absent
+      when: project_node_sshd_dropin is changed
+
+    - name: Roll back sshd_config after a failed validation
+      ansible.builtin.copy:
+        src: "{{ project_node_sshd_match.backup_file }}"
+        dest: /etc/ssh/sshd_config
+        remote_src: true
+        mode: "0644"
+      when: project_node_sshd_match.backup_file is defined
+
+    - name: Stop here — sshd config was invalid and has been rolled back
+      ansible.builtin.fail:
+        msg: "sshd -t rejected the project_node_baseline config; nothing was reloaded."
+
+- name: Reload sshd now, before checking the effective config
+  ansible.builtin.meta: flush_handlers
+
+# ── root password ───────────────────────────────────────────────────────────
+# Cloud images may ship with an unlocked root password (passwd -S: P). Locking it only
+# prefixes the hash with `!`; key logins keep working because sshd skips its own
+# locked-account check under UsePAM yes (Ubuntu's default, asserted below).
+- name: Read root's password status
+  ansible.builtin.command: passwd -S root
+  register: project_node_root_pw
+  changed_when: false
+  check_mode: false
+
+- name: Lock root's password
+  ansible.builtin.command: passwd -l root
+  when: (project_node_root_pw.stdout.split() + ['', ''])[1] == 'P'
+  changed_when: true
+
+# ── effective config asserts ────────────────────────────────────────────────
+- name: Read the effective sshd config per user
+  ansible.builtin.command: >-
+    sshd -T -C user={{ item }},host=probe.invalid,addr=192.0.2.1
+  loop: "{{ ['nobody'] + (project_node_forwarding_exceptions | map(attribute='user') | list) }}"
+  register: project_node_sshd_effective
+  changed_when: false
+  when: not ansible_check_mode
+
+- name: Assert key-only, locked-down sshd for every user
+  ansible.builtin.assert:
+    that:
+      - "'passwordauthentication no' in item.stdout_lines"
+      - "'kbdinteractiveauthentication no' in item.stdout_lines"
+      # OpenSSH >= 7 prints the canonical `prohibit-password`; older builds
+      # print the `without-password` alias for the same setting.
+      - >-
+        'permitrootlogin prohibit-password' in item.stdout_lines
+        or 'permitrootlogin without-password' in item.stdout_lines
+      - "'x11forwarding no' in item.stdout_lines"
+      - "'maxauthtries 3' in item.stdout_lines"
+      - "'usepam yes' in item.stdout_lines"
+    fail_msg: "sshd effective config for {{ item.item }} is not the baseline"
+    quiet: true
+  loop: "{{ project_node_sshd_effective.results }}"
+  loop_control:
+    label: "{{ item.item }}"
+  when: not ansible_check_mode
+
+- name: Assert forwarding is off by default and scoped per exception
+  ansible.builtin.assert:
+    that:
+      - >-
+        (item.item == 'nobody' and 'allowtcpforwarding no' in item.stdout_lines)
+        or (item.item != 'nobody' and 'allowtcpforwarding local' in item.stdout_lines)
+    fail_msg: "forwarding for {{ item.item }} is not what project_node_forwarding_exceptions says"
+    quiet: true
+  loop: "{{ project_node_sshd_effective.results }}"
+  loop_control:
+    label: "{{ item.item }}"
+
+# ── firewall ────────────────────────────────────────────────────────────────
+  when: not ansible_check_mode
+
+- name: Install the inbound firewall ruleset
+  ansible.builtin.template:
+    src: project-node-firewall.nft.j2
+    dest: /etc/nftables-project-node-baseline.nft
+    owner: root
+    group: root
+    mode: "0644"
+    validate: nft -c -f %s
+  notify: reload project node firewall
+
+- name: Install the boot-time firewall loader unit
+  ansible.builtin.copy:
+    src: project-node-firewall.service
+    dest: /etc/systemd/system/project-node-firewall.service
+    owner: root
+    group: root
+    mode: "0644"
+  notify: reload project node firewall
+
+- name: Enable and start the firewall loader unit
+  ansible.builtin.systemd:
+    name: project-node-firewall.service
+    enabled: true
+    state: started
+    daemon_reload: true
+
+- name: Apply firewall changes now
+  ansible.builtin.meta: flush_handlers
+
+- name: Assert the firewall table is loaded and SSH is still listening
+  ansible.builtin.command: nft list table inet project_node_baseline
+  register: project_node_fw
+  changed_when: false
+  failed_when: >-
+    project_node_fw.rc != 0
+    or 'policy drop' not in project_node_fw.stdout
+    or ('tcp dport ' ~ project_node_ssh_port ~ ' accept') not in project_node_fw.stdout
+  when: not ansible_check_mode
+
+# The baseline table can be deleted out-of-band while the unit still reports
+# active (RemainAfterExit means systemd never re-runs ExecStart). The Ansible
+# assert above only runs when someone re-runs the play, so a silent flush
+# between runs would be invisible — and inbound default-deny is the contract.
+#
+# Fix: re-apply the ruleset on a short cadence. The ruleset file is built as one
+# idempotent nft transaction (`table … delete table … table …`), so the reapply
+# is atomic — no window without the table — and ExecStartPost fails the unit if
+# the table did not land, making a persistent flush visible in `systemctl
+# list-timers`/failed units instead of nowhere.
+- name: Install the firewall re-assert timer unit 
+  ansible.builtin.copy:
+    src: project-node-firewall-reassert.service
+    dest: /etc/systemd/system/project-node-firewall-reassert.service
+    owner: root
+    group: root
+    mode: "0644"
+  notify: reload systemd
+
+- name: Install the firewall re-assert timer 
+  ansible.builtin.template:
+    src: project-node-firewall-reassert.timer.j2
+    dest: /etc/systemd/system/project-node-firewall-reassert.timer
+    owner: root
+    group: root
+    mode: "0644"
+  notify: reload systemd
+
+- name: Enable and start the firewall re-assert timer
+  ansible.builtin.systemd:
+    name: project-node-firewall-reassert.timer
+    enabled: true
+    state: started
+    daemon_reload: true
+

@@ -1,0 +1,15 @@
+# Managed by Ansible — roles/project_node_baseline (B-1450).
+[Unit]
+Description=Project node inbound firewall (default-deny, SSH allowed)
+DefaultDependencies=no
+Before=network-pre.target
+Wants=network-pre.target
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/sbin/nft -f /etc/nftables-project-node-baseline.nft
+ExecStop=/usr/sbin/nft delete table inet project_node_baseline
+
+[Install]
+WantedBy=multi-user.target

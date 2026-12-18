@@ -1,0 +1,87 @@
+---
+# VM substrate host-prep on the new boxes.
+# firecracker (KVM, firecracker binary, fc-bridge, kernel, exec_key), podman
+# (meili container runtime), and the fusebox role (user/dirs/config/env/systemd
+# + musl libs). The fusebox role deliberately does NOT start fusebox when no
+# release is deployed yet — so this is all host-prep, no VMs, no cluster join.
+#
+# GATED separately (mutate the live control-plane): deploy the fusebox release +
+# register the new `servers` rows in OpsCenter → reconciler places project VMs.
+#
+#   cd infrastructure
+#   ansible-playbook playbooks/bringup-new-server-vm.yml -l new_servers
+- name: New-server VM substrate (B-165 host-prep)
+  hosts: compute
+  become: true
+  vars_files:
+    - ../group_vars/all.yml
+    - ../group_vars/vault.yml
+  vars:
+    # The build VM is still on server1 during the migration — the new boxes have
+    # no local build VM, so pull musl libs from server1 over WireGuard (empty
+    # fusebox_build_vm_ip selects the WG-fallback path in the fusebox role).
+    fusebox_build_vm_ip: ""
+  pre_tasks:
+    # The firecracker role chowns /var/lib/firecracker dirs to the fusebox user,
+    # which the fusebox role (run after it) normally creates. On a fresh box that
+    # ordering fails — pre-create the user/group here (matches the fusebox role).
+    - name: Ensure fusebox group exists
+      ansible.builtin.group:
+        name: fusebox
+        system: true
+    - name: Ensure fusebox user exists
+      ansible.builtin.user:
+        name: fusebox
+        group: fusebox
+        system: true
+        home: "{{ fusebox_install_dir | default('/opt/fusebox') }}"
+        shell: /usr/sbin/nologin
+        create_home: false
+  roles:
+    - firecracker
+    - podman
+    - fusebox
+  post_tasks:
+    # Make sure the host bridge (fc-bridge) exists for VMs + victorialogs.
+    - name: Deploy fc-bridge netdev
+      ansible.builtin.template:
+        src: ../roles/firecracker/templates/fc-bridge.netdev.j2
+        dest: /etc/systemd/network/20-fc-bridge.netdev
+        mode: "0644"
+    - name: Deploy fc-bridge network
+      ansible.builtin.template:
+        src: ../roles/firecracker/templates/fc-bridge.network.j2
+        dest: /etc/systemd/network/20-fc-bridge.network
+        mode: "0644"
+      register: fcb_net
+    - name: Reload systemd-networkd to create fc-bridge
+      ansible.builtin.systemd:
+        name: systemd-networkd
+        state: restarted
+      when: fcb_net is changed
+    - name: Wait for fc-bridge to appear
+      ansible.builtin.command: ip -o -4 addr show fc-bridge
+      register: fcb_check
+      until: fcb_check.rc == 0 and (fc_bridge_ip in fcb_check.stdout)
+      retries: 6
+      delay: 3
+      changed_when: false
+    # B-174: VictoriaLogs binds the fc-bridge IP (HTTP ingest) + the WG IP
+    # (syslog 5140) and owns the rsyslog wiring (VM UDP ingest + forward).
+    # It was deferred from bringup-new-server-services.yml because the
+    # fc-bridge doesn't exist until the firecracker role above has run —
+    # so it lives here, after the fc-bridge wait. Without it fusebox + VM
+    # logs on the new box go nowhere (the 2026-06-12 canary failure was
+    # invisible locally for exactly this reason).
+    - name: Apply victorialogs (needs fc-bridge, hence post_tasks)
+      ansible.builtin.include_role:
+        name: victorialogs
+    # B-174: pgbouncer (bringup-new-server-services.yml) is configured to
+    # listen on the fc-bridge IP, but on a fresh box it starts BEFORE the
+    # bridge exists, so only the loopback bind takes — VM→DB connections
+    # then hang and any DB-backed page stalls (blog canary, 2026-06-12).
+    # Restart it now that the bridge address is up.
+    - name: Restart pgbouncer so it binds the fc-bridge IP
+      ansible.builtin.systemd:
+        name: pgbouncer
+        state: restarted

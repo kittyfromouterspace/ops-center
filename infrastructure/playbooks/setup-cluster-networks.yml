@@ -1,0 +1,127 @@
+---
+# Set up per-project VXLAN overlay networks for BEAM distribution.
+#
+# Per-project VXLANs carry BEAM distribution traffic only (epmd, inter-node
+# messaging). HTTP/HAProxy traffic uses fc-bridge IPs routed via WireGuard.
+#
+# The management VXLAN (br-mgmt) was retired post-2026-05-19 network migration.
+# Fusebox cluster traffic moved to WireGuard (10.80.X.1). The systemd-networkd
+# files for br-mgmt/vx-mgmt have been removed from both servers.
+#
+# Usage:
+#   ansible-playbook playbooks/setup-cluster-networks.yml
+#
+# This playbook is idempotent and can be re-run safely.
+
+- name: Set up per-project cluster networks (server1 + server2)
+  hosts: compute
+  become: true
+  vars_files:
+    - ../group_vars/all.yml
+  vars:
+    cluster_prefix: "{{ cluster_network_prefix | default('10.10') }}"
+    vxlan_port: "{{ cluster_vxlan_port | default(4789) }}"
+  handlers:
+    - name: networkd reload
+      ansible.builtin.command: networkctl reload
+  tasks:
+    - name: Create project cluster networks
+      include_tasks: tasks/create-project-network.yml
+      # B-179: only the overlays this host DECLARES (fusebox_cluster_bridges)
+      # — group_vars lists network_ids for projects that don't actually use
+      # an overlay (blog/app_c cluster on fc-bridge IPs); creating those
+      # bridges everywhere with the .254 fallback would put the same
+      # address on every host.
+      loop: >-
+        {{ projects | dict2items
+           | selectattr('value.network_id', 'defined')
+           | selectattr('value.cluster_bridge_name', 'defined')
+           | selectattr('value.cluster_bridge_name', 'in', (fusebox_cluster_bridges | default({})).keys() | list)
+           | list }}
+      loop_control:
+        loop_var: project_item
+      vars:
+        _default_slug: "{{ project_item.key | replace('_', '-') }}"
+        _bridge_name: "{{ project_item.value.cluster_bridge_name | default('br-' ~ _default_slug) }}"
+        _vxlan_suffix: "{{ _bridge_name | regex_replace('^br-', '') }}"
+        network_id: "{{ project_item.value.network_id }}"
+        bridge_name: "{{ _bridge_name }}"
+        vxlan_name: "vx-{{ _vxlan_suffix }}"
+        project_slug: "{{ _vxlan_suffix }}"
+        # B-165/B-174: per-host bridge IP from the inventory's
+        # fusebox_cluster_bridges map — the old hardcoded .254 collides the
+        # moment a second host runs this play (every host would carry the
+        # same overlay address). Falls back to .254 only when the inventory
+        # doesn't name the bridge.
+        bridge_ip: >-
+          {{ (fusebox_cluster_bridges | default({}))[_bridge_name]
+             | default(cluster_prefix ~ '.' ~ network_id ~ '.254') }}
+        local_wg_ip: "{{ wireguard_ip }}"
+        peer_wg_ips: >-
+          {{ groups['compute']
+             | reject('equalto', inventory_hostname)
+             | map('extract', hostvars, 'wireguard_ip')
+             | list }}
+
+    - name: Persist project cluster networks for reboot survival
+      include_tasks: tasks/persist-project-network.yml
+      # B-179: only the overlays this host DECLARES (fusebox_cluster_bridges)
+      # — group_vars lists network_ids for projects that don't actually use
+      # an overlay (blog/app_c cluster on fc-bridge IPs); creating those
+      # bridges everywhere with the .254 fallback would put the same
+      # address on every host.
+      loop: >-
+        {{ projects | dict2items
+           | selectattr('value.network_id', 'defined')
+           | selectattr('value.cluster_bridge_name', 'defined')
+           | selectattr('value.cluster_bridge_name', 'in', (fusebox_cluster_bridges | default({})).keys() | list)
+           | list }}
+      loop_control:
+        loop_var: project_item
+      vars:
+        _default_slug: "{{ project_item.key | replace('_', '-') }}"
+        _bridge_name: "{{ project_item.value.cluster_bridge_name | default('br-' ~ _default_slug) }}"
+        _vxlan_suffix: "{{ _bridge_name | regex_replace('^br-', '') }}"
+        network_id: "{{ project_item.value.network_id }}"
+        bridge_name: "{{ _bridge_name }}"
+        vxlan_name: "vx-{{ _vxlan_suffix }}"
+        project_slug: "{{ _vxlan_suffix }}"
+        # B-165/B-174: per-host bridge IP from the inventory's
+        # fusebox_cluster_bridges map — the old hardcoded .254 collides the
+        # moment a second host runs this play (every host would carry the
+        # same overlay address). Falls back to .254 only when the inventory
+        # doesn't name the bridge.
+        bridge_ip: >-
+          {{ (fusebox_cluster_bridges | default({}))[_bridge_name]
+             | default(cluster_prefix ~ '.' ~ network_id ~ '.254') }}
+        local_wg_ip: "{{ wireguard_ip }}"
+        peer_wg_ips: >-
+          {{ groups['compute']
+             | reject('equalto', inventory_hostname)
+             | map('extract', hostvars, 'wireguard_ip')
+             | list }}
+
+- name: Verify cluster network connectivity
+  hosts: compute
+  become: true
+  vars_files:
+    - ../group_vars/all.yml
+  tasks:
+    - name: List bridges
+      ansible.builtin.shell: "ip link show type bridge | grep '^[0-9]' | awk '{print $2}' | tr -d ':' | grep '^br-'"
+      register: bridges
+      changed_when: false
+      failed_when: false
+
+    - name: Show bridges
+      ansible.builtin.debug:
+        msg: "Bridges on {{ inventory_hostname }}: {{ bridges.stdout_lines | default([]) }}"
+
+    - name: Verify WireGuard tunnel
+      ansible.builtin.shell: "wg show wg0 | head -5"
+      register: wg_status
+      changed_when: false
+
+    - name: Show WireGuard status
+      ansible.builtin.debug:
+        msg: "{{ inventory_hostname }}: {{ wg_status.stdout_lines[:3] }}"

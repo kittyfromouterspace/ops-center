@@ -1,0 +1,19 @@
+## Clustering: restrict Erlang distribution port range.
+## These are static values, baked into the release at build time.
+-kernel inet_dist_listen_min 9100
+-kernel inet_dist_listen_max 9155
+
+## NOTE: Erlang `-heart` is enabled per-command from `rel/env.sh.eex`,
+## NOT baked in here. Unconditional `-heart` in vm.args was the root
+## cause of the 2026-05-11 ops_center phantom-respawn loop: every
+## invocation of the release binary inherited it — including the
+## short-lived BEAMs spawned by `bin/<release> eval` (which is what
+## `bin/migrate` execs). When such a transient BEAM exits cleanly,
+## heart waits its 5s grace and then re-execs HEART_COMMAND, racing
+## the actual daemon and producing a phantom that holds the EPMD
+## `-name` registration forever.
+##
+## env.sh.eex now gates `-heart` to `daemon*`/`start*` commands
+## only; eval/migrate/rpc/remote run heartless and exit silently as
+## intended. HEART_COMMAND is still set in EnvBuilder per manifest
+## §5.1 #18, so daemon mode retains its self-healing contract.

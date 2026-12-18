@@ -1,0 +1,221 @@
+#!/usr/bin/python3 -I
+"""patroni-quorum-leader: print the Patroni leader's host that a MAJORITY of the
+voters agree on, or exit non-zero when there is no majority verdict.
+
+Managed by Ansible (roles/pgbouncer, B-2525). Used by pgbouncer-leader-update.
+
+Why not ask the local Patroni: on 2026-11-05 server5's raft thread wedged while
+it was the leader. server3+server4 elected server4, but server5's own /cluster
+kept naming server5 leader for 7.5 h, so the leader-update script on server5
+kept PgBouncer pointed at server5's read-only local PostgreSQL and every VM on
+that host failed every write. The one source a partitioned member cannot be
+right about is itself.
+
+The rule is the same as OpsCenter.Infrastructure.Patroni.quorum/1 (and a test
+asserts the two agree): voters = the configured voter count, raised to every
+member name any reachable view lists; need = voters // 2 + 1; the leader is the name at least `need` views call
+leader. One wedged member contributes one view and can never decide alone.
+
+Usage:
+  patroni-quorum-leader http://10.80.3.1:8008 http://10.80.4.1:8008 ...
+  patroni-quorum-leader [--voters N] --views-json FILE   # [[endpoint, cluster_body], ...]
+  patroni-quorum-leader --member-ok HOST --max-lag 16MB VOTER_URL...
+  patroni-quorum-leader --member-ok HOST --max-lag 16MB [--voters N] --views-json FILE
+  patroni-quorum-leader --listed NAME VOTER_URL...
+  patroni-quorum-leader --listed NAME [--voters N] --views-json FILE
+
+The voter count is the number of VOTER_URLs given (or --voters with
+--views-json), raised to the number of distinct names the views mention. It
+must not shrink to what happens to answer: one stale view listing only itself
+would otherwise be "a majority of one".
+
+Exit codes: 0 = leader host printed; 2 = no majority verdict (caller must keep
+its current routing, never guess); 64 = usage error.
+
+--listed NAME (patroni-raft-watchdog, B-2525): exit 0 when a majority of the
+voters' views list member NAME, 1 when a majority verdict exists and does NOT
+list it (the raft-wedge signature: the member's own Patroni is up and says it
+is following a leader, but the cluster no longer sees it), 2 when there is no
+majority verdict at all (do nothing: a restart does not fix a partition).
+
+--member-ok (pg-replica-proxy's health check, B-2525): exit 0 when HOST may
+serve reads, else 1. HOST may serve when a majority of views list it AND it is
+the confirmed leader, or a streaming replica without `noloadbalance` whose lag
+is within --max-lag. The wedged member's own `/read-only?lag=` said yes for
+7.5 h on 2026-11-05 because a member without a working DCS cannot know it is
+behind. With no majority verdict at all, fall back to that member's own
+`/read-only?lag=` answer, so a voter outage degrades to the old behaviour
+instead of taking every read replica down.
+"""
+
+import json
+import sys
+import urllib.request
+from collections import Counter
+from concurrent.futures import ThreadPoolExecutor
+
+TIMEOUT_S = 3
+
+
+def fetch(endpoint):
+    try:
+        with urllib.request.urlopen(endpoint.rstrip("/") + "/cluster", timeout=TIMEOUT_S) as resp:
+            body = json.load(resp)
+        return (endpoint, body) if isinstance(body.get("members"), list) else None
+    except Exception:
+        return None
+
+
+def verdict(views, configured_voters=0):
+    """Return (leader_name, leader_host, votes, need, voters) or None."""
+    names_per_view = [[m.get("name") for m in body.get("members", [])] for _, body in views]
+    voters = max(len({n for names in names_per_view for n in names if n}), configured_voters)
+    if voters == 0:
+        return None
+    need = voters // 2 + 1
+
+    votes = Counter()
+    hosts = {}
+    for _, body in views:
+        for m in body.get("members", []):
+            if m.get("role") == "leader" and m.get("name"):
+                votes[m["name"]] += 1
+                hosts.setdefault(m["name"], (m.get("host") or "").split(":")[0])
+                break
+
+    for leader, count in votes.items():
+        if count >= need:
+            return leader, hosts[leader], count, need, voters
+    return None
+
+
+def parse_size(text):
+    text = text.strip().upper()
+    for suffix, mult in (("GB", 1 << 30), ("MB", 1 << 20), ("KB", 1 << 10), ("B", 1)):
+        if text.endswith(suffix):
+            return int(float(text[: -len(suffix)]) * mult)
+    return int(text)
+
+
+def confirmed_members(views, need):
+    counts = Counter(m.get("name") for _, body in views for m in body.get("members", []) if m.get("name"))
+    return {name for name, count in counts.items() if count >= need}
+
+
+def member_ok(host, max_lag, views, configured_voters=0):
+    """True/False when a majority verdict exists, None when it does not."""
+    result = verdict(views, configured_voters)
+    if result is None:
+        return None
+    leader, _leader_host, _count, need, _voters = result
+    confirmed = confirmed_members(views, need)
+
+    # Per-view entries for HOST, but only from views that agree on the leader.
+    entries = []
+    for _, body in views:
+        names_leader = any(m.get("role") == "leader" and m.get("name") == leader for m in body.get("members", []))
+        if not names_leader:
+            continue
+        for m in body.get("members", []):
+            if (m.get("host") or "").split(":")[0] == host:
+                entries.append(m)
+    if not entries or entries[0].get("name") not in confirmed:
+        return False
+
+    name = entries[0]["name"]
+    if name == leader:
+        return True
+    for m in entries:
+        if m.get("role") not in ("replica", "sync_standby", "standby_leader") or m.get("state") != "streaming":
+            return False
+        if (m.get("tags") or {}).get("noloadbalance"):
+            return False
+        lag = m.get("lag")
+        # Conservative: the worst lag any agreeing view reports must be in bounds.
+        if not isinstance(lag, int) or lag > max_lag:
+            return False
+    return True
+
+
+def member_own_answer(host, max_lag_text):
+    url = f"http://{host}:8008/read-only?lag={max_lag_text}"
+    try:
+        with urllib.request.urlopen(url, timeout=TIMEOUT_S) as resp:
+            return resp.status == 200
+    except Exception:
+        return False
+
+
+def load_views(argv):
+    """(views, configured_voters) or None on a usage error."""
+    voters = 0
+    if len(argv) >= 2 and argv[0] == "--voters":
+        voters, argv = int(argv[1]), argv[2:]
+    if len(argv) == 2 and argv[0] == "--views-json":
+        with open(argv[1]) as f:
+            return [tuple(v) for v in json.load(f)], voters
+    if argv and not any(a.startswith("-") for a in argv):
+        with ThreadPoolExecutor(max_workers=len(argv)) as pool:
+            return [v for v in pool.map(fetch, argv) if v], max(voters, len(argv))
+    return None
+
+
+def listed(name, views, configured_voters=0):
+    """0 listed by the majority, 1 not listed, 2 no majority verdict."""
+    result = verdict(views, configured_voters)
+    if result is None:
+        return 2
+    leader, _host, _count, need, voters = result
+    confirmed = confirmed_members(views, need)
+    print(
+        f"{name} {'listed' if name in confirmed else 'NOT listed'} by the majority "
+        f"({leader} leads, {len(confirmed)}/{voters} voters confirmed: {sorted(confirmed)})",
+        file=sys.stderr,
+    )
+    return 0 if name in confirmed else 1
+
+
+def main(argv):
+    if len(argv) >= 2 and argv[0] == "--listed":
+        loaded = load_views(argv[2:])
+        if loaded is None:
+            print(__doc__, file=sys.stderr)
+            return 64
+        views, voters = loaded
+        return listed(argv[1], views, voters)
+
+    if len(argv) >= 4 and argv[0] == "--member-ok" and argv[2] == "--max-lag":
+        host, max_lag_text = argv[1], argv[3]
+        loaded = load_views(argv[4:])
+        if loaded is None:
+            print(__doc__, file=sys.stderr)
+            return 64
+        views, voters = loaded
+        ok = member_ok(host, parse_size(max_lag_text), views, voters)
+        if ok is None:
+            ok = member_own_answer(host, max_lag_text)
+        return 0 if ok else 1
+
+    loaded = load_views(argv)
+    if loaded is None:
+        print(__doc__, file=sys.stderr)
+        return 64
+    views, voters = loaded
+
+    result = verdict(views, voters)
+    if result is None:
+        tally = Counter(
+            next((m.get("name") for m in b.get("members", []) if m.get("role") == "leader"), None)
+            for _, b in views
+        )
+        print(f"no majority verdict from {len(views)} reachable view(s): {dict(tally)}", file=sys.stderr)
+        return 2
+
+    leader, host, count, need, voters = result
+    print(host)
+    print(f"leader {leader} confirmed by {count}/{voters} voters (need {need})", file=sys.stderr)
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

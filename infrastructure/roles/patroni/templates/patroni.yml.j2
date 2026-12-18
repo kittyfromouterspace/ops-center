@@ -1,0 +1,248 @@
+scope: "{{ patroni_scope | default('ops_infra') }}"
+name: "{{ inventory_hostname }}"
+restapi:
+  listen: {{ wireguard_ip }}:8008
+  connect_address: {{ wireguard_ip }}:8008
+{# B-2030: basic auth for the UNSAFE endpoints (PATCH /config, POST /restart, #}
+{# /switchover, /reload, /reinitialize, /failsafe ...). GET stays open, so HAProxy #}
+{# health checks, pgbouncer-leader-update, db-backup and ops_center's /cluster read #}
+{# are unaffected. patronictl reads this same block from patroni.yml (ctl.auth -> #}
+{# restapi.auth fallback), and members use it for each other's POST /failsafe. #}
+  authentication:
+    username: patroni
+    password: {{ vault_patroni_restapi_password }}
+
+raft:
+  data_dir: /var/lib/patroni/raft
+  self_addr: "{{ wireguard_ip }}:{{ patroni_raft_port | default(5010) }}"
+  partner_addrs:
+{# B-168: subtract the `decommissioned` group so the raft is the live 3-node set #}
+{# (s3/s4/s5). The dead s1/s2 in partner_addrs made it a 5-node raft needing 3 of #}
+{# 5 = 0 failure tolerance; a single flap lost quorum → read-only (2026-06-15). #}
+{% for host in groups['compute'] %}
+{% if host != inventory_hostname %}
+    - "{{ hostvars[host].wireguard_ip }}:{{ patroni_raft_port | default(5010) }}"
+{% endif %}
+{% endfor %}
+{# B-206: db_voters (server3 — PG replica + raft voter) give the DCS true 3-node #}
+{# quorum. Was `patroni_witnesses` (an inline list in group_vars); now sourced #}
+{# from the `db_voters` inventory group. Excludes self so a db_voter node doesn't #}
+{# list its own addr. Inert when db_voters is empty. #}
+{% for host in groups['db_voters'] | default([]) %}
+{% if host != inventory_hostname %}
+    - "{{ hostvars[host].wireguard_ip }}:{{ patroni_raft_port | default(5010) }}"
+{% endif %}
+{% endfor %}
+
+bootstrap:
+  dcs:
+    # B-098: widened from ttl:30/loop_wait:10/retry_timeout:10 (which sat at the
+    # razor's edge — Patroni requires `ttl >= loop_wait + 2*retry_timeout`, and
+    # 10 + 2*10 = 30 == ttl meant a few seconds of heartbeat jitter triggered a
+    # leader self-demote). On 2026-06-06 a ~13s host CPU/network spike (the B-097
+    # fusebox restart loop on top of the B-094 indexing storm) delayed the 2-node
+    # Raft heartbeat past threshold → `demoted self because DCS is not accessible`
+    # → ~13s read-only DB window → ops-center 500s. A 2-node Raft has no quorum
+    # tolerance, so the only stopgap is timeout headroom: with ttl:90/retry:30 the
+    # leader tolerates ~90s of DCS jitter (10 + 2*30 = 70 <= 90) before demoting,
+    # well above any observed load spike. Trades failover speed (a real node
+    # failure now takes up to ~ttl to fail over) for stability — acceptable since
+    # the false-demote-under-load is the actual production pain, not node death.
+    # Structural fix (3rd Raft voter / etcd quorum) tracked in B-098 §2.
+    ttl: {{ patroni_dcs_ttl | default(90) }}
+    loop_wait: {{ patroni_dcs_loop_wait | default(10) }}
+    retry_timeout: {{ patroni_dcs_retry_timeout | default(30) }}
+    maximum_lag_on_failover: 1048576
+    postgresql:
+      use_pg_rewind: true
+      pg_hba:
+        # Order matters: first match wins. Specific-user `trust` rules
+        # must come BEFORE the catch-all `scram-sha-256` rules, or the
+        # postgres OS user gets password-prompted (broke db-backup
+        # nightly from the Patroni rollout until 2026-05-17).
+        - local all postgres trust
+        - local all all scram-sha-256
+        - host all postgres 127.0.0.1/32 trust
+        - host all all 127.0.0.1/32 scram-sha-256
+        - host replication replication 127.0.0.1/32 scram-sha-256
+        - host all all ::1/128 scram-sha-256
+{% for host in groups['compute'] %}
+        - host replication replication {{ hostvars[host].wireguard_ip }}/32 scram-sha-256
+        - host all all {{ hostvars[host].wireguard_ip }}/32 scram-sha-256
+{% endfor %}
+{# B-206: db_voters (server3 no-failover replica) must replicate from / connect #}
+{# to the leader. Was `patroni_witnesses`; now the `db_voters` group. #}
+{% for host in groups['db_voters'] | default([]) %}
+        - host replication replication {{ hostvars[host].wireguard_ip }}/32 scram-sha-256
+        - host all all {{ hostvars[host].wireguard_ip }}/32 scram-sha-256
+{% endfor %}
+{# B-278: build hosts (server6, the sole sharded indexer) run no local PG and #}
+{# never replicate, but their HAProxy PG-egress proxy connects to the leader on #}
+{# behalf of the example_app_build VM from the host's WG IP. Allow `all` only — no #}
+{# `replication` line — so a build box can never join the replication topology. #}
+{% for host in groups['build_hosts'] | default([]) %}
+        - host all all {{ hostvars[host].wireguard_ip }}/32 scram-sha-256
+{% endfor %}
+{# fc-bridge subnets, data-driven over the fleet (was hardcoded 101/102 only — #}
+{# the new server4/5 subnets were missing, so after the 2026-06-13 switchover #}
+{# the new leader rejected every connection from server4's pgbouncer with #}
+{# `no pg_hba.conf entry for host "10.80.4.1"` → all server4 VMs 500'd). #}
+{% for host in groups['compute'] %}
+        - host all all {{ hostvars[host].fc_bridge_subnet }} scram-sha-256
+{% endfor %}
+      parameters:
+        max_connections: {{ postgresql_max_connections | default(300) }}
+        # pg_stat_statements: cluster-wide query-load visibility (top queries by
+        # total/mean exec time, call counts) — the empirical "what actually loads
+        # the leader" the 2026-07-14 example_app capacity dive lacked (B-593/B-596).
+        # UNLIKE `timezone` below, `shared_preload_libraries` is NOT reloadable: a
+        # Patroni restart is required. Reproducible from bootstrap here; applied to
+        # the running cluster via `patronictl edit-config` + a rolling `patronictl
+        # restart` (replicas first, leader last). The extension itself is created
+        # per-DB (`CREATE EXTENSION pg_stat_statements`); stats are cluster-wide.
+        shared_preload_libraries: pg_stat_statements
+        pg_stat_statements.max: 10000
+        pg_stat_statements.track: top
+        shared_buffers: {{ postgresql_shared_buffers | default('8GB') }}
+        effective_cache_size: {{ postgresql_effective_cache_size | default('32GB') }}
+        work_mem: {{ postgresql_work_mem | default('32MB') }}
+        maintenance_work_mem: {{ postgresql_maintenance_work_mem | default('512MB') }}
+        wal_level: replica
+        max_wal_senders: 10
+        max_replication_slots: 10
+        hot_standby: "on"
+        # Run the cluster in UTC. App timestamps are stored as
+        # `timestamp without time zone` holding UTC wall-clock (Ecto
+        # `:utc_datetime_usec`); a non-UTC server timezone (the hosts
+        # default to Europe/Berlin, UTC+2) makes ad-hoc triage SQL like
+        # `now() - last_heartbeat_at` silently coerce `now()` to local
+        # time and report a constant +7200s offset on perfectly fresh
+        # heartbeats. The app never sees this (all Elixir age checks use
+        # `DateTime.utc_now/0` against the UTC value) but operators reading
+        # the DB directly during an incident were misled by exactly 2h on
+        # 2026-06-03 (B-071). `timezone` is a reloadable parameter — a
+        # Patroni SIGHUP applies it, no restart. Reproducible from bootstrap
+        # here; applied to the running cluster via `patronictl edit-config`.
+        timezone: UTC
+        # B-108: reap backends whose client vanished mid-transaction. VM
+        # swap-reaps orphan `idle in transaction` sessions (observed
+        # 2026-06-07: six zombies up to 88 min old from reaped ops_center
+        # VMs, INSERT vm_boot_tokens) which pin xmin fleet-wide — dead-tuple
+        # cleanup stalls and pooled leader connections leak. 5 min is far
+        # beyond any legitimate ops_center transaction (sub-second inserts)
+        # and well under the swap cadence that creates the orphans.
+        # Reloadable; applied live via `patronictl edit-config`.
+        idle_in_transaction_session_timeout: 5min
+        # B-1037: the other half of B-108, and the one that actually stops the
+        # pile-up. B-108 bounds a HOLDER (a session that vanished mid-
+        # transaction); `lock_timeout` bounds a WAITER. Without it, every
+        # process that retries a blocked `LOCK TABLE schema_migrations` joins a
+        # queue that only ever grows: 2026-06-25 exampleapp 136 waiters,
+        # 2026-07-26 ops_center ~39, 2026-08-09 fleet-wide 35 — each one
+        # holding a PgBouncer server connection until the holder clears, which
+        # is how a single stuck migration exhausts the pool and blinds the
+        # control plane.
+        #
+        # This is set CLUSTER-WIDE rather than per-connection deliberately.
+        # B-733/B-757 set it per-migration-connection in six code paths across
+        # five repos via Ecto `after_connect:` — and all six were INERT,
+        # because every app reaches Postgres through PgBouncer in
+        # `pool_mode = transaction` (:6432), where a session-level `SET`
+        # commits as its own transaction and the migration that follows can
+        # land on a different backend. A cluster-wide parameter is applied by
+        # the server at backend start, so it cannot be lost to a pooler, needs
+        # no direct-to-Postgres connection, and covers every database and every
+        # app at once — including any app added later, which is the repo-wide
+        # check B-757 left owed.
+        #
+        # 90s matches the bound those code paths intended. It is far beyond any
+        # legitimate lock wait here (app transactions are sub-second) and its
+        # effect on a blocked migration is exactly the desired one: fail fast
+        # and loud so the deploy surfaces the wedge, instead of hanging.
+        # Reloadable; applied live via `patronictl edit-config`.
+        lock_timeout: 90s
+
+  pg_hba:
+    # Order matters: first match wins. Specific-user `trust` rules
+    # must come BEFORE the catch-all `scram-sha-256` rules, or the
+    # postgres OS user gets password-prompted (broke db-backup nightly
+    # from the Patroni rollout until 2026-05-17). This block is the
+    # one that `patronictl edit-config` applies to a running cluster
+    # via the DCS — keep in lockstep with bootstrap.dcs.postgresql.pg_hba.
+    - local all postgres trust
+    - local all all scram-sha-256
+    - host all postgres 127.0.0.1/32 trust
+    - host all all 127.0.0.1/32 scram-sha-256
+    - host replication replication 127.0.0.1/32 scram-sha-256
+    - host all all ::1/128 scram-sha-256
+{% for host in groups['compute'] %}
+    - host replication replication {{ hostvars[host].wireguard_ip }}/32 scram-sha-256
+    - host all all {{ hostvars[host].wireguard_ip }}/32 scram-sha-256
+{% endfor %}
+{# B-206: db_voters (server3 replica). Was `patroni_witnesses`. #}
+{% for host in groups['db_voters'] | default([]) %}
+    - host replication replication {{ hostvars[host].wireguard_ip }}/32 scram-sha-256
+    - host all all {{ hostvars[host].wireguard_ip }}/32 scram-sha-256
+{% endfor %}
+{# B-278: build hosts connect to the leader (via their build_host_proxy) but #}
+{# never replicate — `all` only, no `replication`. Lockstep with bootstrap. #}
+{% for host in groups['build_hosts'] | default([]) %}
+    - host all all {{ hostvars[host].wireguard_ip }}/32 scram-sha-256
+{% endfor %}
+{# fc-bridge subnets, data-driven over the fleet (keep in lockstep with the #}
+{# bootstrap.dcs block above). See the 2026-06-13 switchover note there. #}
+{% for host in groups['compute'] %}
+    - host all all {{ hostvars[host].fc_bridge_subnet }} scram-sha-256
+{% endfor %}
+
+  initdb:
+    - encoding: UTF8
+    - data-checksums
+
+postgresql:
+  database: postgres
+  user: postgres
+  connect_address: {{ wireguard_ip }}
+  listen: "{{ postgresql_listenAddresses | default('127.0.0.1,' + wireguard_ip) }}"
+{# B-206: the pgbouncer-leader-update callback only makes sense on a host that #}
+{# runs PgBouncer (the `compute` nodes). A db_voter (server3) runs no PgBouncer #}
+{# and the script isn't deployed there, so the callback would fail on every #}
+{# start — gate it off via `patroni_pgbouncer_callbacks` (db_voters set false). #}
+{% if patroni_pgbouncer_callbacks | default(true) | bool %}
+  callbacks:
+    on_role_change: /usr/local/bin/pgbouncer-leader-update
+    on_start: /usr/local/bin/pgbouncer-leader-update
+{% endif %}
+  data_dir: /var/lib/postgresql/{{ postgresql_version }}/main
+  bin_dir: /usr/lib/postgresql/{{ postgresql_version }}/bin
+  authentication:
+    replication:
+      username: replication
+      password: {{ vault_postgres_replication_password }}
+    superuser:
+      username: postgres
+{# B-2028: the superuser's own secret. It shared vault_postgres_replication_password, #}
+{# so leaking either credential leaked both. (Jinja comment: renders nothing.) #}
+      password: {{ vault_postgres_superuser_password }}
+  parameters:
+    unix_socket_directories: /var/run/postgresql
+{# B-206: per-class LOCAL postgresql parameters (override the DCS cluster config #}
+{# for this node only). db_voters (server3, a small box) pin small shared_buffers #}
+{# etc. here so they don't inherit the cluster's 8GB and OOM on boot. compute sets #}
+{# none → renders byte-identical to before. #}
+{% for k, v in (postgresql_local_parameters | default({})).items() %}
+    {{ k }}: {{ v }}
+{% endfor %}
+
+watchdog:
+  mode: off
+
+tags:
+  # B-206: class-conditional so a `db_voters` node (server3) renders as a
+  # nofailover/nosync replica — it must never win an election (glibc-collation
+  # hazard, B-146/B-166). Defaults are `false`, so `compute` renders byte-identical
+  # to before. db_voters set these true in group_vars/db_voters.yml.
+  nofailover: {{ patroni_nofailover | default(false) | bool | lower }}
+  noloadbalance: {{ patroni_noloadbalance | default(false) | bool | lower }}
+  clonefrom: false
+  nosync: {{ patroni_nosync | default(false) | bool | lower }}

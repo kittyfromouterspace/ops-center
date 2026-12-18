@@ -1,0 +1,17 @@
+[Match]
+Name=fc-bridge
+
+[Network]
+Address={{ fc_bridge_ip }}/24
+ConfigureWithoutCarrier=yes
+LinkLocalAddressing=no
+IPv6AcceptRA=no
+
+# Bridge ports are attached by Fusebox at runtime (tap-per-VM). networkd
+# must NOT decide the bridge is "incomplete" when it has no carrier at
+# boot, or when a tap is briefly detached during a deploy. Without
+# RequiredForOnline=no, systemd-networkd-wait-online can also block boot
+# indefinitely waiting for a bridge that's only populated post-boot.
+[Link]
+MTUBytes=1500
+RequiredForOnline=no

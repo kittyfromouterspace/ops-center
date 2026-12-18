@@ -1,0 +1,35 @@
+---
+# GitHub-sourced admin SSH keys (B-411).
+#
+# Installs the public keys GitHub serves at https://github.com/<user>.keys into
+# a local account's authorized_keys. Used on the project-node scraper boxes
+# (vm1/vm2), which are off the WireGuard mesh and reached as root over SSH/22 —
+# this is how humans get on the box without hand-copying keys around.
+#
+# The keys are fetched on the ANSIBLE CONTROLLER (url lookup), not on the target
+# host: a project node may not reliably reach github.com, and the target
+# never needs GitHub egress for this.
+#
+# Adding a person over time = append their GitHub username to
+# github_ssh_key_users (set per group in
+# inventories/production/group_vars/project_nodes.yml) and re-run the box's
+# setup playbook. Removing one = move the username to
+# github_ssh_key_absent_users (additive tasks alone would leave the key
+# behind).
+
+# Local account that receives the keys.
+github_ssh_key_account: root
+
+# GitHub usernames whose current public keys are installed.
+github_ssh_key_users: []
+
+# GitHub usernames whose keys are explicitly removed (declarative off-boarding,
+# matched by the "github:<user>" comment marker — works even after the GitHub
+# account is gone).
+github_ssh_key_absent_users: []
+
+# Where the account's authorized_keys lives (for the removal-by-marker task).
+github_ssh_key_authorized_keys_path: >-
+  {{ '/root/.ssh/authorized_keys'
+     if github_ssh_key_account == 'root'
+     else '/home/' ~ github_ssh_key_account ~ '/.ssh/authorized_keys' }}

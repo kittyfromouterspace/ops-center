@@ -1,0 +1,102 @@
+---
+- name: Provision a new mission
+  hosts: all
+  become: true
+  vars_files:
+    - ../group_vars/all.yml
+    - ../group_vars/vault.yml
+
+  tasks:
+    - name: Create project Linux user
+      ansible.builtin.user:
+        name: "{{ project_slug }}"
+        shell: /bin/bash
+        create_home: yes
+        system: no
+
+    - name: Create project directories
+      ansible.builtin.file:
+        path: "{{ item }}"
+        state: directory
+        owner: "{{ project_slug }}"
+        group: "{{ project_slug }}"
+        mode: "0755"
+      loop:
+        - "/home/{{ project_slug }}/{{ project_slug }}"
+        - "/home/{{ project_slug }}/.ssh"
+        - "/var/log/{{ project_slug }}"
+
+    - name: Generate SSH deploy key for project
+      community.crypto.openssh_keypair:
+        path: "/home/{{ project_slug }}/.ssh/deploy_key"
+        type: ed25519
+        owner: "{{ project_slug }}"
+        group: "{{ project_slug }}"
+        comment: "{{ project_slug }}@ops-center"
+      register: deploy_key
+
+    - name: Display deploy key public key
+      ansible.builtin.debug:
+        msg: "DEPLOY_KEY_PUBLIC={{ deploy_key.public_key }}"
+
+    - name: Set SSH config for GitHub
+      ansible.builtin.copy:
+        dest: "/home/{{ project_slug }}/.ssh/config"
+        content: |
+          Host github.com
+            IdentityFile ~/.ssh/deploy_key
+            StrictHostKeyChecking accept-new
+        owner: "{{ project_slug }}"
+        group: "{{ project_slug }}"
+        mode: "0600"
+
+    - name: Clone project repository
+      become_user: "{{ project_slug }}"
+      ansible.builtin.git:
+        repo: "git@github.com:{{ project_repo }}.git"
+        dest: "/home/{{ project_slug }}/{{ project_slug }}"
+        version: "{{ project_branch | default('main') }}"
+        update: no
+        accept_newhostkey: yes
+        key_file: "/home/{{ project_slug }}/.ssh/deploy_key"
+      ignore_errors: yes
+
+    - name: Create PostgreSQL user for project
+      become_user: postgres
+      community.postgresql.postgresql_user:
+        name: "{{ project_slug }}"
+        password: "{{ project_db_password }}"
+        db: postgres
+      delegate_to: "{{ groups['all'][0] }}"
+      run_once: true
+
+    - name: Create PostgreSQL database for project
+      become_user: postgres
+      community.postgresql.postgresql_db:
+        name: "{{ project_database }}"
+        owner: "{{ project_slug }}"
+        encoding: UTF8
+      delegate_to: "{{ groups['all'][0] }}"
+      run_once: true
+
+    # B-3217: the CouchDB provisioning block (database, user, _security) was
+    # removed with the service. No project sets project_couchdb; nothing reads
+    # COUCHDB_URL. This step is intentionally gone, not disabled.
+
+    # NOTE: HAProxy service registration is handled by Fusebox
+    # during the deploy pipeline.
+
+    - name: Create systemd service for project
+      ansible.builtin.template:
+        src: "../roles/project/templates/project.service.j2"
+        dest: "/etc/systemd/system/{{ project_slug }}.service"
+        mode: "0644"
+      vars:
+        project_name: "{{ project_slug }}"
+        project_port: "{{ project_port | default(4000) }}"
+      notify: reload systemd
+
+  handlers:
+    - name: reload systemd
+      ansible.builtin.systemd:
+        daemon_reload: yes

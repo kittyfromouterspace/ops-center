@@ -1,0 +1,27 @@
+---
+# Restart every running fusebox-vm-*.service so VMs re-create their tap
+# interfaces and re-attach them to fc-bridge / br-<slug>. Use after a
+# systemd-networkd restart that leaves taps orphaned from the bridges
+# (i.e. after restore-bridges.yml).
+
+- name: Restart fusebox VM services to reattach taps
+  hosts: compute
+  become: true
+  tasks:
+    - name: List active fusebox-vm units
+      ansible.builtin.shell: |
+        systemctl list-units --type=service --no-legend --plain 'fusebox-vm-*' \
+          | awk '{print $1}'
+      register: vm_units
+      changed_when: false
+
+    - name: Show units that will be restarted
+      ansible.builtin.debug:
+        msg: "{{ inventory_hostname }}: {{ vm_units.stdout_lines }}"
+
+    - name: Restart each fusebox-vm unit
+      ansible.builtin.systemd:
+        name: "{{ item }}"
+        state: restarted
+      loop: "{{ vm_units.stdout_lines }}"
+      when: vm_units.stdout_lines | length > 0

@@ -1,0 +1,9 @@
+---
+# The interface the floating IP is bound to. Every fleet box calls its public
+# NIC `eth0` (the hosting provider's predictable names are present as altnames — see
+# `firecracker_external_iface`, which is `eth0` on every host).
+floating_ip_iface: "eth0"
+
+# Per-host, set in the inventory. A host with no `floating_ip` is skipped
+# entirely — the role is a no-op there, not an error.
+floating_ip: ""

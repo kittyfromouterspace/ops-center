@@ -1,0 +1,97 @@
+---
+- name: Verify production infrastructure
+  hosts: all
+  become: true
+  gather_facts: yes
+
+  pre_tasks:
+    - name: Load secrets
+      ansible.builtin.include_vars:
+        file: "{{ playbook_dir }}/../group_vars/vault.yml"
+      tags: [always]
+
+  tasks:
+    - name: Check WireGuard interface
+      ansible.builtin.shell: wg show wg0
+      register: wg_status
+      changed_when: false
+
+    - name: Ping WireGuard peers
+      ansible.builtin.shell: "ping -c 1 -W 3 {{ hostvars[item].wireguard_ip }}"
+      loop: "{{ groups['compute'] | difference([inventory_hostname]) }}"
+      register: wg_ping
+      changed_when: false
+
+    - name: Check HAProxy
+      ansible.builtin.shell: systemctl is-active haproxy
+      register: haproxy_status
+      changed_when: false
+      ignore_errors: yes
+
+    - name: Check HAProxy config validity
+      ansible.builtin.shell: haproxy -c -f /etc/haproxy/haproxy.cfg 2>&1
+      register: haproxy_config
+      changed_when: false
+      ignore_errors: yes
+
+    - name: Check Patroni cluster
+      ansible.builtin.uri:
+        url: "http://127.0.0.1:8008/cluster"
+        return_content: yes
+      register: patroni_cluster
+      ignore_errors: yes
+
+    - name: Check Patroni Raft DCS health
+      ansible.builtin.uri:
+        url: "http://127.0.0.1:8008/patroni"
+        return_content: yes
+      register: patroni_health
+      ignore_errors: yes
+
+    - name: Check PgBouncer is listening
+      ansible.builtin.wait_for:
+        port: 6432
+        timeout: 5
+
+    - name: Check PostgreSQL via PgBouncer
+      ansible.builtin.shell: |
+        PGPASSWORD="{{ vault_postgres_ops_center_password }}" psql -h 127.0.0.1 -p 6432 -U ops_center -d ops_center -c 'SELECT 1' -t -A
+      register: pg_check
+      changed_when: false
+      ignore_errors: yes
+
+    - name: Check Firecracker network bridge
+      ansible.builtin.shell: ip link show fc-bridge
+      register: fc_bridge
+      changed_when: false
+      ignore_errors: yes
+
+    - name: Check Fusebox service
+      ansible.builtin.systemd:
+        name: fusebox
+      register: fusebox_status
+      ignore_errors: yes
+
+    - name: Check systemd services
+      ansible.builtin.systemd:
+        name: "{{ item }}"
+      register: service_status
+      loop:
+        - haproxy
+        - patroni
+        - pgbouncer
+        - systemd-networkd
+
+    - name: Infrastructure verification summary
+      ansible.builtin.debug:
+        msg: |
+          === Infrastructure Verification for {{ inventory_hostname }} ===
+          WireGuard:        {{ 'OK' if wg_status.rc == 0 else 'FAILED' }}
+          HAProxy:          {{ 'OK' if haproxy_status.rc == 0 else 'FAILED' }}
+          HAProxy Config:   {{ 'VALID' if haproxy_config.rc == 0 else 'INVALID' }}
+          Patroni:          {{ 'OK' if patroni_cluster.status is defined and patroni_cluster.status == 200 else 'FAILED' }}
+          Patroni DCS:      {{ (patroni_health.json.dcs_last_seen | default('unknown')) if patroni_health.status is defined and patroni_health.status == 200 else 'FAILED' }}
+          PgBouncer:        OK (port 6432 open)
+          PostgreSQL:       {{ 'OK' if pg_check.rc == 0 else 'FAILED - ' + (pg_check.stderr | default('unknown')) }}
+          FC Bridge:        {{ 'OK' if fc_bridge.rc == 0 else 'NOT CONFIGURED' }}
+          Fusebox:          {{ 'OK' if fusebox_status.status is defined and fusebox_status.status.ActiveState == 'active' else 'FAILED' }}

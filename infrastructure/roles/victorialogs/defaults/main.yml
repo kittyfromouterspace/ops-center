@@ -1,0 +1,42 @@
+---
+victorialogs_version: "1.55.0"
+victorialogs_binary_url: "https://github.com/VictoriaMetrics/VictoriaLogs/releases/download/v{{ victorialogs_version }}/victoria-logs-linux-amd64-v{{ victorialogs_version }}.tar.gz"
+victorialogs_binary_path: /usr/local/bin/victoria-logs-prod
+victorialogs_user: victorialogs
+victorialogs_group: victorialogs
+# B-3079: two listeners per host.
+#   victorialogs_listen        — the insert-only frontend (victorialogs-insert
+#                                .service, -select.disable). Every guest, fusebox
+#                                and the apps ship here, unauthenticated.
+#   victorialogs_store_listen  — the store itself (victorialogs.service), behind
+#                                HTTP basic auth. The ONLY select API; ops_center
+#                                holds the password (VICTORIALOGS_SELECT_PASSWORD).
+# Before the split the store served select on :9428 and any tenant VM could read
+# every project's and every host's logs.
+victorialogs_listen: "{{ fc_bridge_ip }}:9428"
+victorialogs_store_listen: "{{ fc_bridge_ip }}:9429"
+victorialogs_auth_user: "ops_center"
+victorialogs_auth_password: "{{ vault_victorialogs_select_password }}"
+victorialogs_auth_dir: /etc/victoria-logs
+victorialogs_insert_state_dir: victoria-logs-insert
+victorialogs_syslog_listen: "{{ wireguard_ip }}:5140"
+victorialogs_data_dir: /var/lib/victoria-logs
+victorialogs_retention: "30d"
+victorialogs_max_disk: "10GB"
+
+# Run a LOCAL VictoriaLogs daemon on this host (true for fc-bridge hosts —
+# compute + build). Non-fc hosts (db_voters — no fc-bridge) override this to
+# false and only remote-forward to a peer VL via victorialogs_remote_host (B-652).
+victorialogs_local: true
+
+# rsyslog -> VictoriaLogs forward-queue caps (2026-07-19 OOM hardening).
+# The forward queue is bounded + disk-assisted so an unreachable VictoriaLogs
+# can never balloon rsyslogd's RAM: it spills to at most
+# victorialogs_fwd_queue_maxdiskspace on disk, then discards. See the template.
+victorialogs_fwd_queue_size: 250000
+victorialogs_fwd_queue_maxdiskspace: "4g"
+victorialogs_fwd_queue_maxfilesize: "128m"
+
+# Optional: forward logs to a remote VictoriaLogs instance (e.g., for centralization)
+# Set to the WireGuard IP of the central VictoriaLogs server (e.g., "10.80.1.1")
+victorialogs_remote_host: ""

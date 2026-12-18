@@ -1,0 +1,88 @@
+---
+# B-119 Part A — bring server3 (the Patroni witness / future no-failover PG
+# replica) to fleet baseline parity: common base, host sysctl, SSH hardening
+# (→ 22), fail2ban, a SENTINEL nftables firewall (minimal — no fc-bridge / VM /
+# HAProxy rules), and node_exporter.
+#
+# Deliberately scoped: server3 stays OUT of `hosts: all` so it never becomes a
+# full server (no HAProxy / Fusebox / Meilisearch / Firecracker — which would
+# also OOM the 3.7 GB box). See B-119.
+#
+# LOCKOUT-SAFE rollout (server3 is remote; a bad firewall/SSH change needs
+# the hosting provider-console recovery). FIRST pass keeps SSH 22 open alongside 22:
+#
+#   cd infrastructure
+#   ansible-playbook -i inventories/witness/hosts.yml playbooks/sentinel.yml -e ssh_transition_port=22
+#
+# Verify 22 works (`ssh -p 22 root@203.0.113.13 hostname`), confirm the
+# witness still has quorum (`patronictl list` on a server), THEN set
+# inventories/witness ansible_port: 22 and re-run WITHOUT ssh_transition_port to
+# drop 22.
+#
+# Excluded (not sentinel-appropriate / deferred):
+#   - wireguard          — already configured by setup-patroni-witness; don't
+#                          disrupt the live witness wg0 / raft quorum.
+#   - node_exporter/vmagent — RETIRED (B-170): the VictoriaMetrics metrics
+#                          pipeline is gone fleet-wide. Fusebox hosts now report
+#                          host CPU/mem/disk on the bare-metal heartbeat; the
+#                          witness runs no fusebox, so it has no host-metric feed
+#                          (it is covered by the out-of-band external deadman,
+#                          B-118, not by DiskHigh).
+#   - control_plane_isolation — isolates fusebox/firecracker; server3 runs neither.
+#   - patroni            — B-119 Part B (the live PG membership change) is a
+#                          separate, deliberate operation.
+
+# B-1063: `hosts:` was `patroni_witness`, a group B-206 dissolved when server3
+# was folded into `db_voters`. The pattern has matched NOTHING since, so this
+# play has silently been a no-op and server3's firewall has been unmanaged by
+# any current play — which is how it kept the obsolete nftables/wg-quick
+# ordering drop-in after the rest of the fleet had it removed. That drop-in
+# creates a real systemd ordering cycle (server3's journal, 2026-09-03:
+# "network.target: Found ordering cycle: network-pre.target/start after
+# nftables.service/start after wg-quick@wg0.service/start"), which systemd
+# resolves by DELETING a job — the mechanism behind server4 booting with no
+# firewall at all. `db_voters` is the live group; a stale host pattern is worse
+# than a missing play, because it reports success while doing nothing.
+- name: server3 sentinel baseline parity (B-119 Part A)
+  hosts: db_voters
+  become: true
+  vars_files:
+    - ../group_vars/all.yml
+    - ../group_vars/vault.yml
+  vars:
+    # Minimal host firewall, NOT the server ruleset (no fc-bridge/VM/HAProxy).
+    nftables_conf_template: nftables-sentinel.conf.j2
+    ssh_port: 22
+    # The witness runs no BEAM app — skip Erlang/Elixir (on Ubuntu 26.04 it
+    # pulls 256 pkgs incl. openjdk + X11/mesa via erlang-wx). B-119.
+    common_install_beam: false
+  roles:
+    # ORDER IS LOCKOUT-CRITICAL. nftables MUST open 22 BEFORE ssh_hardening
+    # moves the sshd listener onto it — otherwise the new port is firewall-shadowed
+    # by the pre-existing (B-098) ruleset and the host goes dark mid-play. The
+    # nftables flush keeps the in-flight SSH session alive via ct
+    # established,related, so reordering is itself safe. (B-119 lockout, 2026-06-10.)
+    #
+    # B-1063: tagged individually so a single role can be re-applied without
+    # re-running the lockout-critical firewall+SSH sequence on a remote host
+    # whose only recovery path is the hosting provider console. The ORDER above still
+    # governs a full run; the tags exist for surgical follow-ups (this is how
+    # the obsolete nftables/wg-quick ordering drop-in was removed from server3
+    # after it had been stranded by the dead `patroni_witness` host pattern).
+    - role: common
+      tags: [common]
+    - role: host-network-params
+      tags: [host_network_params]
+    - role: nftables
+      tags: [nftables]
+    - role: ssh_hardening
+      tags: [ssh_hardening]
+    - role: fail2ban
+      tags: [fail2ban]
+    # node_exporter retired (B-170) — see the exclusion note above.
+    # B-118: external public-endpoint prober — the genuinely-outside vantage
+    # that feeds ops_center's reachability checks (SLI A + haproxy_backend_stale)
+    # and survives a fleet-wide event the in-cluster probe can't see.
+    # Tagged so it can be applied alone: `--tags external_monitor`.
+    - role: external_monitor
+      tags: [external_monitor]

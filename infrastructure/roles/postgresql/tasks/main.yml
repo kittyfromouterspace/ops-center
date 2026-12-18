@@ -1,0 +1,90 @@
+---
+- name: Download PostgreSQL GPG key
+  ansible.builtin.get_url:
+    url: https://www.postgresql.org/media/keys/ACCC4CF8.asc
+    dest: /usr/share/keyrings/postgresql.asc
+    mode: "0644"
+
+- name: Add PostgreSQL repository
+  ansible.builtin.deb822_repository:
+    name: pgdg
+    types: [deb]
+    uris:
+      - http://apt.postgresql.org/pub/repos/apt
+    suites:
+      - "{{ ansible_facts.distribution_release }}-pgdg"
+    components:
+      - main
+    signed_by: /usr/share/keyrings/postgresql.asc
+    state: present
+    enabled: true
+
+- name: Install PostgreSQL packages
+  ansible.builtin.apt:
+    name:
+      - "postgresql-{{ postgresql_version }}"
+      - "postgresql-contrib-{{ postgresql_version }}"
+      # pgvector is required for third_app (and any future
+      # project that does retrieval/embeddings). It was registered as an
+      # extension in those databases pre-2026-05-17 but the OS package
+      # had drifted out (likely never re-installed after a host rebuild),
+      # so pg_dump on those DBs failed with "could not access file
+      # $libdir/vector" — broke nightly backups for any DB carrying the
+      # extension. Install unconditionally on every postgres host; the
+      # binary cost is small and "is this extension available" is a
+      # cluster-wide concern (Patroni failover would otherwise move data
+      # onto a host that can't service vector queries).
+      - "postgresql-{{ postgresql_version }}-pgvector"
+      # pg_repack: reorganise a bloated table + its indexes online, returning
+      # dead space to the OS WITHOUT the ACCESS EXCLUSIVE lock `VACUUM FULL`
+      # takes — so the control-plane DB can be shrunk after large retention
+      # deletes (B-154 oban_jobs, B-155 vm_boot_tokens; cf. the B-107 repack)
+      # without stalling Oban. The CLI + extension ship together and must
+      # match the server version. Cluster-wide concern (must exist on whichever
+      # host Patroni promotes), so install on every postgres host. The
+      # `CREATE EXTENSION` itself is created per-DB out-of-band (as with
+      # pgvector) and travels with the data on restore.
+      - "postgresql-{{ postgresql_version }}-repack"
+      # PostGIS (B-230): the fleet's first real extension — other_app
+      # (B-231) needs it. Same cluster-wide rule as pgvector/repack: a replica
+      # crashes replaying `CREATE EXTENSION postgis` if the `.so` is absent, and
+      # Patroni can promote any node, so it must be on EVERY postgres host. The
+      # `CREATE EXTENSION` itself is per-DB and travels with the data on restore.
+      - "postgresql-{{ postgresql_version }}-postgis-3"
+      - python3-psycopg2
+    state: present
+    update_cache: yes
+
+- name: Stop and disable default PostgreSQL service (Patroni will manage it)
+  ansible.builtin.systemd:
+    name: postgresql
+    state: stopped
+    enabled: no
+  ignore_errors: yes
+
+- name: Ensure logind drop-in directory exists (absent by default on Ubuntu 26.04)
+  ansible.builtin.file:
+    path: /etc/systemd/logind.conf.d
+    state: directory
+    owner: root
+    group: root
+    mode: "0755"
+
+- name: Prevent systemd from reaping PostgreSQL IPC (RemoveIPC=no)
+  # systemd's RemoveIPC default (yes) can remove PostgreSQL's POSIX
+  # shared-memory control segment from /dev/shm. When that happens the
+  # postmaster can no longer fork NEW backends — existing pooled
+  # connections keep working but every new connection fails with
+  # "could not open shared memory segment", so it surfaces as a sudden
+  # control-plane outage under connection churn (e.g. a deploy swap).
+  # See docs/incidents/2026-06-03-postgres-removeipc-shm.md. PostgreSQL
+  # requires RemoveIPC=no on systemd hosts.
+  ansible.builtin.copy:
+    dest: /etc/systemd/logind.conf.d/10-postgres-removeipc.conf
+    content: |
+      [Login]
+      RemoveIPC=no
+    owner: root
+    group: root
+    mode: "0644"
+  notify: Restart systemd-logind

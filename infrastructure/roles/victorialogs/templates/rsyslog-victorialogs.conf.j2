@@ -1,0 +1,35 @@
+# Forward all syslog messages to VictoriaLogs (via WireGuard IP)
+# Use timegenerated (rsyslog reception time) for consistent timestamps —
+# VM syslog arrives as BSD/RFC 3164 without timezone, and rsyslog applies
+# the host timezone. With all hosts on UTC this is correct.
+template(name="VictoriaLogsFwd" type="string"
+  string="<%PRI%>1 %timegenerated:::date-rfc3339% %HOSTNAME% %APP-NAME% %PROCID% - - %msg%\n")
+
+# Bounded, disk-assisted forward queue. If VictoriaLogs is unreachable the queue
+# spills to a capped on-disk spool and then DISCARDS rather than back-pressuring
+# the main queue into unbounded RAM growth. (2026-07-19 incident: the syslog
+# target went unreachable and rsyslogd grew to 33 GB RSS, OOM-killing the host
+# and taking down HAProxy + tenant VMs.) timeoutenqueue=0 => an enqueue onto a
+# full queue is dropped immediately, never blocking the main queue;
+# discardmark + discardseverity shed low-priority (>=warning) messages first.
+*.* action(type="omfwd"
+  target="{{ victorialogs_syslog_listen.split(':')[0] }}"
+  port="{{ victorialogs_syslog_listen.split(':')[1] }}"
+  protocol="tcp"
+  template="VictoriaLogsFwd"
+  action.resumeRetryCount="-1"
+  action.resumeInterval="5"
+  queue.type="LinkedList"
+  queue.filename="fwd_victorialogs"
+  queue.size="{{ victorialogs_fwd_queue_size }}"
+  queue.maxdiskspace="{{ victorialogs_fwd_queue_maxdiskspace }}"
+  queue.maxfilesize="{{ victorialogs_fwd_queue_maxfilesize }}"
+  queue.highwatermark="{{ (victorialogs_fwd_queue_size * 0.72) | int }}"
+  queue.lowwatermark="{{ (victorialogs_fwd_queue_size * 0.24) | int }}"
+  queue.discardmark="{{ (victorialogs_fwd_queue_size * 0.96) | int }}"
+  queue.discardseverity="4"
+  queue.timeoutenqueue="0"
+  queue.saveonshutdown="on"
+  tcp_framing="traditional"
+  KeepAlive="on"
+)

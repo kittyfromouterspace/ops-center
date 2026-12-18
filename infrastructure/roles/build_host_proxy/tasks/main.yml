@@ -1,0 +1,196 @@
+---
+# B-278: build-host egress proxy. A build host (server6, the sole sharded Meili
+# indexer) runs NO local Postgres and NO serving HAProxy, so two things every
+# other VM gets from its host don't exist locally. This standalone HAProxy
+# supplies both to the on-host build VM over the WireGuard mesh:
+#
+#   1. :6432 → the current Patroni leader (health-checked via the Patroni REST
+#      /leader endpoint, so it auto-follows failover). The example_app_build VM's
+#      slug-derived DATABASE_URL points at {{ fc_bridge_ip }}:6432.
+#   2. :443  → the real OpsCenter edge. fusebox bakes "<gateway> ops-center.example.com"
+#      into every VM's /etc/hosts (B-078 hairpin → local HAProxy); a build host
+#      has no local HAProxy, so without this the secrets-bundle bootstrap /
+#      heartbeat / callbacks hit a dead :443 and the VM crash-loops. SNI passes
+#      through untouched, so TLS terminates at the real edge with the right cert.
+#
+# This is deliberately NOT the serving `haproxy` role (Fusebox-managed, certs,
+# services.d). It is a small, static, build-host-only config. The two roles are
+# mutually exclusive on a host — site.yml runs `haproxy` on compute only and
+# `build_host_proxy` on build_hosts only.
+
+- name: Install HAProxy
+  ansible.builtin.apt:
+    name: haproxy
+    state: present
+    update_cache: yes
+
+- name: Allow HAProxy to bind the fc-bridge IP before it is up (boot-order safe)
+  # The frontends bind {{ fc_bridge_ip }}, which the firecracker role brings up
+  # on the fc-bridge. ip_nonlocal_bind lets HAProxy start even if it races the
+  # bridge address at host boot, instead of failing the bind.
+  ansible.posix.sysctl:
+    name: net.ipv4.ip_nonlocal_bind
+    value: "1"
+    sysctl_set: yes
+    state: present
+    reload: yes
+
+- name: Deploy build-host proxy HAProxy config
+  ansible.builtin.template:
+    src: haproxy.cfg.j2
+    dest: /etc/haproxy/haproxy.cfg
+    owner: root
+    group: root
+    mode: "0644"
+    validate: "haproxy -c -f %s"
+  # B-969: reload, not restart — see handlers/main.yml. `validate` above means an
+  # unparseable config never reaches disk, so the reload can only ever apply a
+  # config HAProxy has already accepted.
+  notify: Reload build-host haproxy
+
+# Fusebox runs on every host (build hosts too) and its OpsCenterBackendPump +
+# tenant HAProxyDeriver write snippets under /etc/haproxy/services.d as the
+# `fusebox` user. The build-host haproxy.cfg above does not `include` this dir,
+# but the pump still mkdir_p's + writes it every 30s — so without the dir
+# (fusebox-owned) the pump crash-loops on :eacces (server7 bringup, 2026-07-20).
+# Same task + perms as the compute `haproxy` role, so build + compute match.
+- name: Create HAProxy services.d directory (Fusebox-writable)
+  ansible.builtin.file:
+    path: /etc/haproxy/services.d
+    state: directory
+    owner: fusebox
+    group: fusebox
+    mode: "0775"
+
+- name: Ensure HAProxy systemd drop-in dir exists
+  ansible.builtin.file:
+    path: /etc/systemd/system/haproxy.service.d
+    state: directory
+    owner: root
+    group: root
+    mode: "0755"
+
+# B-698: keep a transient start failure from becoming permanent death. See the
+# template for the server6 week-long outage this closes.
+- name: Make HAProxy survive a transient start failure
+  ansible.builtin.template:
+    src: haproxy-override.conf.j2
+    dest: /etc/systemd/system/haproxy.service.d/override.conf
+    owner: root
+    group: root
+    mode: "0644"
+  notify: Reload systemd (build-host)
+
+- name: Enable and start HAProxy
+  ansible.builtin.systemd:
+    name: haproxy
+    enabled: yes
+    state: started
+    daemon_reload: yes
+
+# B-593 ORDERING: flush the HAProxy handler NOW so it rebinds the PG frontend to
+# loopback :6543 and RELEASES fc-bridge :6432 before PgBouncer (below) tries to
+# bind :6432. Without this, handlers run at play-end and PgBouncer's bind races
+# the still-:6432-bound old HAProxy → "address already in use".
+#
+# B-969 caveat: the handler is now a RELOAD, and a seamless reload lets old
+# workers drain rather than dropping their listeners immediately — so it does NOT
+# guarantee a prompt :6432 release. That is fine because the :6432→:6543 rebind
+# is a completed one-shot migration: every build host already binds 127.0.0.1:6543
+# (measured on server6 + server7, 2026-08-07), and a fresh host starts HAProxy
+# with the final config and never binds :6432 at all. If a host is ever found
+# still holding fc-bridge :6432, run this role with the `Restart build-host
+# haproxy` handler instead — that is what it is kept for.
+- name: Flush handlers so HAProxy releases :6432 before PgBouncer binds it
+  ansible.builtin.meta: flush_handlers
+
+# --- B-593: local PgBouncer in front of the leader-following HAProxy ---
+# Multiplexes the example_app build/parse app pools so pool_size no longer maps 1:1
+# to real leader connections (the B-512 trap). VM -> :6432 (PgBouncer) ->
+# 127.0.0.1:6543 (HAProxy above) -> leader. databases.ini is static (HAProxy does
+# failover), so no Patroni leader-update timer is needed on this non-PG host.
+- name: Install PgBouncer
+  ansible.builtin.apt:
+    name: pgbouncer
+    state: present
+    update_cache: yes
+
+- name: Ensure PgBouncer runtime/log dirs exist
+  ansible.builtin.file:
+    path: "{{ item }}"
+    state: directory
+    owner: postgres
+    group: postgres
+    mode: "0755"
+  loop:
+    - /var/run/pgbouncer
+    - /var/log/pgbouncer
+
+- name: Deploy build-host PgBouncer databases.ini (static → local HAProxy)
+  ansible.builtin.template:
+    src: databases.ini.j2
+    dest: /etc/pgbouncer/databases.ini
+    owner: postgres
+    group: postgres
+    mode: "0640"
+  notify: Restart build-host pgbouncer
+
+- name: Deploy build-host PgBouncer userlist (SCRAM, from vault plaintext)
+  ansible.builtin.template:
+    src: userlist.txt.j2
+    dest: /etc/pgbouncer/userlist.txt
+    owner: postgres
+    group: postgres
+    mode: "0640"
+  notify: Restart build-host pgbouncer
+  no_log: true
+
+- name: Deploy build-host PgBouncer config
+  ansible.builtin.template:
+    src: pgbouncer.ini.j2
+    dest: /etc/pgbouncer/pgbouncer.ini
+    owner: postgres
+    group: postgres
+    mode: "0640"
+  notify: Restart build-host pgbouncer
+
+- name: Ensure PgBouncer systemd drop-in dir exists
+  ansible.builtin.file:
+    path: /etc/systemd/system/pgbouncer.service.d
+    state: directory
+    owner: root
+    group: root
+    mode: "0755"
+
+- name: Order PgBouncer after the leader-following HAProxy
+  ansible.builtin.template:
+    src: pgbouncer-override.conf.j2
+    dest: /etc/systemd/system/pgbouncer.service.d/override.conf
+    owner: root
+    group: root
+    mode: "0644"
+  notify:
+    - Reload systemd (build-host)
+    - Restart build-host pgbouncer
+
+- name: Enable and start PgBouncer
+  ansible.builtin.systemd:
+    name: pgbouncer
+    enabled: yes
+    state: started
+    daemon_reload: yes
+
+# B-1004: publish the client-slot ceiling where the unprivileged fusebox user
+# can read it. /etc/pgbouncer/pgbouncer.ini is 0640 postgres:postgres, so the
+# host-facts pump cannot read the limit it is reporting usage against; this file
+# is rendered from the SAME variable, so the two cannot drift.
+- name: Publish PgBouncer client-slot limit for fusebox host-facts (B-1004)
+  ansible.builtin.template:
+    src: pgbouncer-limits.env.j2
+    dest: /etc/fusebox/pgbouncer-limits.env
+    owner: fusebox
+    group: fusebox
+    mode: "0644"
+  # A host that runs a pooler but not fusebox is legitimate; do not fail the play.
+  failed_when: false
+  tags: [pgbouncer, provision, facts]

@@ -1,0 +1,10 @@
+[Unit]
+Description=Local cross-pool ZFS snapshot replication (B-852)
+# Deliberately NOT ordered against postgresql: a ZFS snapshot is atomic and
+# instantaneous, so PostgreSQL never needs to be quiesced or even aware.
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/bin/zfs-replicate
+Nice=10
+IOSchedulingClass=idle

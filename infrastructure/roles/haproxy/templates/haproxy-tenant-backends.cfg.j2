@@ -1,0 +1,33 @@
+# Tenant backends — STATIC server-template slot pools (B-602, managed by Ansible).
+#
+# This replaces the fusebox-written per-tenant services.d/<slug>.cfg snippets.
+# Each backend pre-declares {{ haproxy_backend_slots }} DISABLED slots; fusebox
+# fills them via the HAProxy Runtime API (enable / set server addr / disable) to
+# match kernel-truth web VMs — using B-598's make-before-break plan_sync — with
+# NO file write and NO reload on a swap. Slots survive reloads (they are in the
+# config); their addr/state survive via `server-state-file` (already global).
+#
+# Only deployed when `haproxy_static_edge: true` (dormant by default). When on,
+# fusebox must have stopped writing per-tenant snippets on this host (B-603),
+# else `haproxy -c` rejects the assembled config on a duplicate `backend be_*`.
+#
+# `dynamic-cookie-key` makes HAProxy derive a stable per-server cookie from each
+# slot's address, so session affinity works across the templated slots without
+# per-slot cookie values (dynamic servers can't carry one). Routing (domain →
+# backend) is the runtime `domains.map` (B-604), not ACLs here.
+{% for slug in haproxy_tenants %}
+
+backend be_{{ slug }}
+    balance roundrobin
+    cookie srv_id insert indirect nocache httponly
+    dynamic-cookie-key {{ haproxy_dynamic_cookie_key }}
+    option httpchk GET {{ haproxy_tenant_health_path }}
+    http-check send hdr X-Forwarded-Proto https
+    http-check expect status 200
+    timeout check 3000
+    retries 3
+    retry-on all-retryable-errors
+    option redispatch
+    default-server inter 5000 fall 2 rise 2
+    server-template srv 1-{{ haproxy_backend_slots }} 0.0.0.0:{{ haproxy_tenant_port }} check disabled
+{% endfor %}

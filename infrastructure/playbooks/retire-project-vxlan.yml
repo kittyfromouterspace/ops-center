@@ -1,0 +1,108 @@
+---
+# Retire a per-project VXLAN bridge after migrating the project's BEAM
+# clustering to WireGuard-only (manifest §5.1 + network-perfect-world.md).
+#
+# Pre-conditions:
+#   * The project's `network_id` is nil in OpsCenter DB (the new
+#     EnvBuilder branch emits CLUSTER_NODES from fc-bridge pool IPs).
+#   * The project's running VMs were restarted so they no longer have a
+#     cluster_tap attached to the project bridge.
+#   * `bridge link show` for the bridge shows only vx-<slug> attached.
+#
+# What this does, in order, on every server:
+#   1. Remove the systemd-networkd files for br-<slug> + vx-<slug>.
+#   2. networkctl reload (config refresh, no link disruption).
+#   3. ip link del the bridge + VXLAN interfaces if still present.
+#   4. Verify they're gone.
+#
+# Usage:
+#   ansible-playbook playbooks/retire-project-vxlan.yml -e slug=blog
+
+- name: Retire per-project VXLAN bridge
+  hosts: compute
+  become: true
+  vars:
+    # `slug` MUST be passed on the command line via -e slug=<name>
+    project_slug: "{{ slug }}"
+    bridge_name: "br-{{ slug | replace('_', '-') }}"
+    vxlan_name: "vx-{{ slug | replace('_', '-') }}"
+  pre_tasks:
+    - name: Assert slug was passed
+      ansible.builtin.assert:
+        that: slug is defined and slug | length > 0
+        msg: "Usage: ansible-playbook retire-project-vxlan.yml -e slug=<project-slug>"
+
+  tasks:
+    - name: Refuse if anything other than vx-<slug> is still attached to br-<slug>
+      ansible.builtin.shell: |
+        set -e
+        attached=$(bridge link show 2>/dev/null | awk -v br="{{ bridge_name }}" '$0 ~ "master "br {print $2}' | tr -d ':')
+        # Only the VXLAN endpoint may remain. Any tap (c-* / t-*) means a
+        # VM still has a cluster_tap into this bridge — abort.
+        for iface in $attached; do
+          case "$iface" in
+            {{ vxlan_name }}) : ;;
+            *)
+              echo "FAIL: $iface is still attached to {{ bridge_name }}"
+              exit 1
+              ;;
+          esac
+        done
+      changed_when: false
+
+    - name: Remove br-<slug> netdev file
+      ansible.builtin.file:
+        path: "/etc/systemd/network/10-{{ bridge_name }}.netdev"
+        state: absent
+
+    - name: Remove vx-<slug> netdev file
+      ansible.builtin.file:
+        path: "/etc/systemd/network/10-{{ vxlan_name }}.netdev"
+        state: absent
+
+    - name: Remove vx-<slug> network file
+      ansible.builtin.file:
+        path: "/etc/systemd/network/15-{{ vxlan_name }}.network"
+        state: absent
+
+    - name: Remove br-<slug> network file
+      ansible.builtin.file:
+        path: "/etc/systemd/network/20-{{ bridge_name }}.network"
+        state: absent
+
+    - name: networkctl reload
+      ansible.builtin.command: networkctl reload
+      changed_when: true
+
+    - name: Tear down the VXLAN interface if it still exists
+      ansible.builtin.shell: |
+        if ip link show "{{ vxlan_name }}" >/dev/null 2>&1; then
+          ip link set "{{ vxlan_name }}" down
+          ip link del "{{ vxlan_name }}"
+        fi
+      changed_when: true
+
+    - name: Tear down the bridge if it still exists
+      ansible.builtin.shell: |
+        if ip link show "{{ bridge_name }}" >/dev/null 2>&1; then
+          ip link set "{{ bridge_name }}" down
+          ip link del "{{ bridge_name }}"
+        fi
+      changed_when: true
+
+    - name: Verify both interfaces are gone
+      ansible.builtin.shell: |
+        if ip link show "{{ bridge_name }}" >/dev/null 2>&1; then
+          echo "FAIL: {{ bridge_name }} still present"
+          exit 1
+        fi
+        if ip link show "{{ vxlan_name }}" >/dev/null 2>&1; then
+          echo "FAIL: {{ vxlan_name }} still present"
+          exit 1
+        fi
+        echo "OK: both interfaces retired"
+      register: verify
+      changed_when: false
+
+    - ansible.builtin.debug:
+        msg: "{{ inventory_hostname }}: {{ verify.stdout }}"

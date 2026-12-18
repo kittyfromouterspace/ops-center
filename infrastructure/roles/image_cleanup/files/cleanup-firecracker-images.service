@@ -1,0 +1,8 @@
+[Unit]
+Description=Clean up stale Firecracker VM images and releases
+After=network.target
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/bin/cleanup-firecracker-images
+Environment=KEEP_VERSIONS=2

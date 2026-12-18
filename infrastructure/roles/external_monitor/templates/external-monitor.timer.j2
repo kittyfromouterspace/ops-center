@@ -1,0 +1,10 @@
+[Unit]
+Description=Run the external public-endpoint prober every {{ external_monitor_interval }} (B-118)
+
+[Timer]
+OnBootSec=30s
+OnUnitActiveSec={{ external_monitor_interval }}
+AccuracySec=5s
+
+[Install]
+WantedBy=timers.target

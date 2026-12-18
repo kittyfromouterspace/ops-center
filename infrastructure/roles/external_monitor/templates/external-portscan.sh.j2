@@ -1,0 +1,102 @@
+#!/bin/sh
+# External public port scan (B-2723, H11 step 2). Runs on the server3 witness.
+# SYN-scans every fleet host's public + floating IPs across the full TCP range
+# and raises a CRITICAL security event for any open port outside the target's
+# allowlist, via POST /api/internal/security/events (rule
+# `unexpected_public_port` -> unmapped critical -> page-tier HostCriticalEvent).
+#
+# Managed by Ansible (role external_monitor) — do NOT edit on host.
+# Runs as root: -sS needs CAP_NET_RAW. POSIX sh, one run at a time.
+#
+# Usage: external-portscan [ENV_FILE]
+set -eu
+
+CONF="${1:-{{ external_monitor_dir }}/external-portscan.env}"
+# shellcheck disable=SC1090
+. "$CONF"
+
+: "${INTERNAL_API_TOKEN:?missing INTERNAL_API_TOKEN}"
+: "${REPORT_URLS:?missing REPORT_URLS}"
+: "${TARGETS_FILE:?missing TARGETS_FILE}"
+NMAP="${NMAP:-/usr/bin/nmap}"
+MAX_RATE="${MAX_RATE:-{{ external_portscan_max_rate }}}"
+
+# One scan at a time; if the previous cycle is still running, skip quietly.
+# The state dir is the one writable path (StateDirectory + ProtectSystem=strict).
+lock=/var/lib/external-monitor/portscan.lock
+exec 9>"$lock"
+flock -n 9 || exit 0
+
+probed_at="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+tmp="$(mktemp)"
+trap 'rm -f "$tmp"' EXIT INT TERM
+
+scanned=0
+flagged=0
+
+# Each line of TARGETS_FILE is "<ip> <host> <allowed_tcp_ports>".
+# Three vars on purpose: `read` puts the ENTIRE remainder — spaces included —
+# in the last var, so an allowlist rendered with spaces is not truncated into
+# `_rest` (that bug flagged 80/443 as unexpected on the first live run).
+while read -r ip host allowlist; do
+    [ -n "${ip:-}" ] || continue
+    case "$ip" in \#*) continue ;; esac
+    scanned=$((scanned + 1))
+
+    # -sS SYN scan (root), -Pn so a drop-all host is still port-scanned,
+    # -n (no DNS), --max-retries 1 + --max-rate to bound the run, --open so
+    # filtered/closed ports are not reported, -oG - for easy parsing.
+    # --host-timeout bounds any single target: a wedged scan must not eat the
+    # whole cycle (measured: every non-self target finishes in ~3-7 min).
+    out="$("$NMAP" -sS -Pn -n -T4 --max-retries 1 --max-rate "$MAX_RATE" \
+        --host-timeout "${HOST_TIMEOUT:-10m}" \
+        --open -p- -oG - "$ip" 2>/dev/null || true)"
+    if [ -z "$out" ]; then
+        # nmap failing is a scan gap, not an exposure: log it, raise nothing.
+        # If this repeats every cycle the timer's journal shows it.
+        echo "external-portscan: no nmap output for $ip ($host)" >&2
+        continue
+    fi
+
+    open_ports="$(printf '%s\n' "$out" | grep 'Ports:' \
+        | sed 's/.*Ports:[[:space:]]*//' | tr ',' '\n' | grep '/open/' \
+        | sed 's|/.*||' | tr '\n' ' ' || true)"
+
+    allow="$(printf '%s' "$allowlist" | tr -d ' ')"
+    unexpected=""
+    for p in $open_ports; do
+        case ",$allow," in
+            *",$p,"*) ;;
+            *) unexpected="$unexpected $p/tcp" ;;
+        esac
+    done
+
+    [ -n "$unexpected" ] || continue
+    flagged=$((flagged + 1))
+    printf '{"source":"external_port_scan","severity":"critical","rule":"unexpected_public_port","host":"%s","timestamp":"%s","message":"%s","metadata":{"ip":"%s","unexpected_ports":"%s","allowed_tcp_ports":"%s","scanner":"nmap-sS-full"}}\n' \
+        "$host" "$probed_at" \
+        "UNEXPECTED PUBLIC PORT(S) open on $host ($ip):$unexpected. External allowlist is only: $allowlist" \
+        "$ip" "$unexpected" "$allowlist" >>"$tmp"
+done <"$TARGETS_FILE"
+
+echo "external-portscan: scanned=$scanned flagged=$flagged at $probed_at"
+
+# Nothing unexpected — succeed quietly (absence of events is the good case).
+[ -s "$tmp" ] || exit 0
+
+payload="{\"events\":[$(paste -sd, "$tmp")]}"
+posted=0
+for url in $REPORT_URLS; do
+    if curl -sS -m 10 -X POST "${url}/api/internal/security/events" \
+        -H "Authorization: Bearer ${INTERNAL_API_TOKEN}" \
+        -H "Content-Type: application/json" \
+        -d "$payload" >/dev/null 2>&1; then
+        posted=1
+        break
+    fi
+done
+
+if [ "$posted" -ne 1 ]; then
+    echo "external-portscan: could not report to any of: $REPORT_URLS" >&2
+    exit 1
+fi

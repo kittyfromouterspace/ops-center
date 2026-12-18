@@ -1,0 +1,310 @@
+# Fusebox VM management permissions
+# Managed by Ansible — do not edit manually
+#
+# TRUST MODEL: the privileged operations with variable arguments (VM start
+# via systemd-run, mounts, in-mount writes, chown, chroot apk, dd, ZFS, tap and
+# bridge management) go through the root-owned typed helper
+# /usr/local/sbin/fusebox-priv, which parses every argument itself — so its
+# single grant below is a containment boundary, not an inventory entry. See
+# the host agent's docs/security.md ("Privileged helper") for the residuals.
+# fusebox_priv_helper_enabled=false renders the previous wildcard grants for
+# hosts still running an agent in direct-sudo mode (FUSEBOX_PRIV_HELPER=off).
+{% if fusebox_priv_helper_enabled | bool %}
+
+# --- Typed privileged helper ---
+fusebox ALL=(root) NOPASSWD: /usr/local/sbin/fusebox-priv *
+{% endif %}
+
+{% if not (fusebox_priv_helper_enabled | bool) %}
+# --- TAP device management ---
+fusebox ALL=(root) NOPASSWD: /usr/sbin/ip tuntap add *
+fusebox ALL=(root) NOPASSWD: /usr/sbin/ip link set *
+fusebox ALL=(root) NOPASSWD: /usr/sbin/ip link del *
+{% endif %}
+
+# --- Systemd transient service management ---
+{% if not (fusebox_priv_helper_enabled | bool) %}
+# Start Firecracker VMs as transient systemd services
+fusebox ALL=(root) NOPASSWD: /usr/bin/systemd-run --unit=fusebox-vm-* *
+{% endif %}
+
+# Delayed self-restart via systemd-run (deploy pipeline)
+fusebox ALL=(root) NOPASSWD: /usr/bin/systemd-run --on-active=* systemctl restart fusebox
+fusebox ALL=(root) NOPASSWD: /usr/bin/systemd-run --on-active=* systemctl stop fusebox
+
+# B-1539 slice 4b: the reboot rung (Fusebox.HostReboot.schedule/0). ONE exact
+# argv, no wildcard: a transient unit that reboots the host 60 s out, so the RPC
+# returns first. Dispatched only from an approved reboot_host proposal whose
+# preconditions ops_center re-checks (Maintenance.Dispatcher), and only when
+# REBOOT_RUNG_MODE=authoritative on ops_center.
+fusebox ALL=(root) NOPASSWD: /usr/bin/systemd-run --on-active=60 --unit=fusebox-host-reboot systemctl reboot
+# RebootCampaign pre-reboot check (2026-10-03, Fusebox.HostPrecheck): validate
+# the boot-time ruleset without loading it. Exact argv — cannot load anything.
+fusebox ALL=(root) NOPASSWD: /usr/sbin/nft -c -f /etc/nftables.conf
+
+# Stop VM services
+fusebox ALL=(root) NOPASSWD: /usr/bin/systemctl stop fusebox-vm-*.service
+# Clear a lingering `failed` transient unit before a same-name start, so a VM
+# restart doesn't loop on "Unit … was already loaded" (systemd_run start_service).
+fusebox ALL=(root) NOPASSWD: /usr/bin/systemctl reset-failed fusebox-vm-*.service
+
+# Query service status (process monitoring and adoption)
+fusebox ALL=(root) NOPASSWD: /usr/bin/systemctl is-active fusebox-vm-*.service
+fusebox ALL=(root) NOPASSWD: /usr/bin/systemctl show -p MainPID --value fusebox-vm-*.service
+
+# B-1740: these two read-only polls run every few seconds per VM, and each one
+# logged a COMMAND line plus a pam_unix session opened/closed pair — ~13k
+# useless lines/hour per host, burying real syslog. Silence ONLY these; every
+# mutating grant in this file stays audited.
+Cmnd_Alias FUSEBOX_POLL = /usr/bin/systemctl is-active fusebox-vm-*.service, \
+                          /usr/bin/systemctl show -p MainPID --value fusebox-vm-*.service
+Defaults!FUSEBOX_POLL !log_allowed, !pam_session
+
+# List active VM services (startup recovery)
+fusebox ALL=(root) NOPASSWD: /usr/bin/systemctl list-units --type=service --state=active --plain --no-legend fusebox-vm-*
+
+# Bare-metal deploy: systemctl for allowed host services
+fusebox ALL=(root) NOPASSWD: /usr/bin/systemctl restart fusebox
+fusebox ALL=(root) NOPASSWD: /usr/bin/systemctl start fusebox
+fusebox ALL=(root) NOPASSWD: /usr/bin/systemctl stop fusebox
+# `build-agent` is the canonical unit name after the 2026-05-18 rename. No unit
+# file exists on any host today — the grant is kept for the dormant bare-metal
+# build_agent deploy mode, which restarts by slug.
+#
+# B-1049 removed the `build-vm` grant that sat beside it: the pre-rename alias,
+# with no unit file anywhere, no caller in either repo, and dropped from fusebox's
+# candidate list in the same change. A standing sudo grant for something nothing
+# can invoke is privilege with no purpose — and leaving the two layers disagreeing
+# about what may be driven is exactly the drift B-1049 was filed for.
+fusebox ALL=(root) NOPASSWD: /usr/bin/systemctl restart build-agent
+fusebox ALL=(root) NOPASSWD: /usr/bin/systemctl is-active *
+fusebox ALL=(root) NOPASSWD: /usr/bin/systemctl status *
+
+# HAProxy reload — Fusebox.HAProxy writes a service snippet under
+# /etc/haproxy/services.d/ and reloads haproxy to pick it up. Without
+# this rule the reload fails with :eacces and apply_version aborts at
+# the register_haproxy step even though the VM is healthy.
+fusebox ALL=(root) NOPASSWD: /usr/bin/systemctl reload haproxy
+fusebox ALL=(root) NOPASSWD: /usr/sbin/haproxy -c -f /etc/haproxy/haproxy.cfg
+
+# --- B-1495: runtime ACME issuance (Fusebox.Certbot) ---
+#
+# A community domain added through other_app's admin reaches HAProxy as a
+# route within seconds (Fusebox RPC) and then served the fleet's DEFAULT cert —
+# ops-center.example.com — because issuance travelled a different transport: ssh,
+# from inside the ops_center Firecracker VM, which has no ssh client. `fertil.pt`
+# is where that became visible (2026-09-11): it is the first community domain
+# whose apex A-records point at the origin instead of Cloudflare, so nothing
+# masked the missing cert. Issuance now travels the same Fusebox RPC as routing,
+# which is why certbot needs a grant here.
+#
+# The flag prefix is FIXED and must stay byte-identical to the Ansible haproxy
+# task and to `Fusebox.Certbot.issue_args/3`. That is what makes a runtime-issued
+# cert renew on the existing cron like any other: certbot writes these flags into
+# renewal/<domain>.conf. If you change one, change all three.
+#
+# The trailing `*` matches the domain. Sudo wildcards match across argument
+# boundaries, so this grant alone does not bound what may be issued — the fence
+# is Fusebox.Certbot's regex + argv (no shell), and per this file's TRUST MODEL
+# note the fusebox account is already root-equivalent, so nothing here widens the
+# boundary. It is an inventory entry, not a containment claim.
+fusebox ALL=(root) NOPASSWD: /usr/bin/certbot certonly --standalone --http-01-port {{ haproxy_acme_http01_port | default(8888) }} --non-interactive --agree-tos --keep-until-expiring --key-type ecdsa --email {{ haproxy_acme_email | default('admin@example.com') }} --deploy-hook /usr/local/bin/certbot-haproxy-deploy -d *
+fusebox ALL=(root) NOPASSWD: /usr/bin/certbot delete --cert-name * --non-interactive
+
+# --- B-1049: recovery verbs for the declared ManagedService :host_unit rows ---
+#
+# `Fusebox.Systemd.@allowed_services` has advertised these as restartable since
+# B-827, and this file denied every one of them. The ManagedUnit converger asked
+# fusebox "may I restart haproxy?", was told yes, tried, and got
+# `sudo: a password is required` — three times, then gave up. Measured
+# 2026-08-10 by stopping haproxy on server6: it stayed dead for 7 minutes with a
+# converger that was working perfectly. Net effect since 2026-07-30: the
+# converger's only executable target was `meilisearch`, whose restarts were all
+# spurious (B-1043). haproxy — the B-698 unit that sat `failed` for a week and
+# motivated the whole epic — was never recoverable.
+#
+# Scoped to explicit unit+verb pairs, never a wildcard: this is a real widening
+# of the control plane's blast radius (it can now bounce the edge proxy and the
+# DB pooler on every host), so it should read as an enumerable list a human can
+# audit at a glance. `stop` is deliberately NOT granted — the converger only ever
+# needs to bring a unit UP, and a control plane that can stop the edge proxy is a
+# strictly worse failure mode than one that cannot.
+#
+# patroni is deliberately absent from THIS block: PatroniMember (B-768) owns it
+# under a much narrower condition, and its registry row says a blind restart on
+# the leader triggers a failover. Its grant is the separate B-2525 entry below.
+fusebox ALL=(root) NOPASSWD: /usr/bin/systemctl restart haproxy
+fusebox ALL=(root) NOPASSWD: /usr/bin/systemctl start haproxy
+fusebox ALL=(root) NOPASSWD: /usr/bin/systemctl reset-failed haproxy
+fusebox ALL=(root) NOPASSWD: /usr/bin/systemctl restart pgbouncer
+fusebox ALL=(root) NOPASSWD: /usr/bin/systemctl start pgbouncer
+fusebox ALL=(root) NOPASSWD: /usr/bin/systemctl reset-failed pgbouncer
+fusebox ALL=(root) NOPASSWD: /usr/bin/systemctl restart victorialogs
+fusebox ALL=(root) NOPASSWD: /usr/bin/systemctl start victorialogs
+fusebox ALL=(root) NOPASSWD: /usr/bin/systemctl reset-failed victorialogs
+fusebox ALL=(root) NOPASSWD: /usr/bin/systemctl restart pg-replica-proxy
+fusebox ALL=(root) NOPASSWD: /usr/bin/systemctl start pg-replica-proxy
+fusebox ALL=(root) NOPASSWD: /usr/bin/systemctl reset-failed pg-replica-proxy
+
+# --- B-2525: the PatroniMember converger's one verb ---
+#
+# B-1049 kept patroni out of the block above so the generic ManagedUnit
+# converger could never bounce it — and nobody then granted the converger that
+# DOES own patroni. PatroniMember (B-768) has run authoritative since 2026-07
+# and failed on every attempt with `sudo: a password is required`: on
+# 2026-11-07 it correctly found server5 absent from the DCS at 05:19, could not
+# restart it, and the cluster ran 3 h on two voters until a human did.
+#
+# `restart` only — never start/stop. Every OTHER restart path keeps patroni out
+# by an explicit name check, not by the absence of this line:
+#   * Convergers.ManagedUnit           @never_restart ~w(patroni fusebox)
+#   * Maintenance.Dispatcher           @never_restart (B-2525)
+#   * Maintenance.UnitRestartCampaign  @never_restart (B-2525)
+# PatroniMember itself only names a host the majority of voters no longer list
+# (OpsCenter.Infrastructure.Patroni.quorum/1), which by construction is never
+# the leader.
+fusebox ALL=(root) NOPASSWD: /usr/bin/systemctl restart patroni
+
+# --- B-1567 (B-1539 slice 2): the units `needrestart` actually names ---
+#
+# fail2ban and podman are the standing services_need_restart entries on every
+# host — routine library upgrades map superseded libraries into both, and each
+# occurrence today costs a human an ssh. Granted for the APPROVED maintenance
+# path (OpsCenter.Maintenance.Dispatcher, behind a human-approved proposal and
+# the fleet-wide lease), not for autonomous convergence. Same scoping rule as
+# the B-1049 block above: explicit unit+verb pairs, and `stop` is NOT granted.
+# A podman.service restart does not bounce containers (they run under their
+# own conmon; the unit is the REST API), so this does not put the meili
+# container at risk.
+fusebox ALL=(root) NOPASSWD: /usr/bin/systemctl restart fail2ban
+fusebox ALL=(root) NOPASSWD: /usr/bin/systemctl start fail2ban
+fusebox ALL=(root) NOPASSWD: /usr/bin/systemctl reset-failed fail2ban
+fusebox ALL=(root) NOPASSWD: /usr/bin/systemctl restart podman
+fusebox ALL=(root) NOPASSWD: /usr/bin/systemctl start podman
+fusebox ALL=(root) NOPASSWD: /usr/bin/systemctl reset-failed podman
+
+# --- B-1571 (B-1539 slice 3): bounded package updates (Fusebox.HostUpdates) ---
+#
+# One apt invocation shape, granted exactly: `--only-upgrade` can move an
+# INSTALLED package to its candidate but can never install a new one; the
+# explicit package list comes from an approved ops_center proposal; the `env
+# VAR=value command` prefix is the only way DEBIAN_FRONTEND survives sudo's
+# env_reset; and the -o flags pin conffile handling to keep-the-old-file so a
+# package's config change surfaces as the human-owned `config_review_pending`
+# rung instead of being silently overwritten. The fixed prefix is the fence —
+# a bare `apt-get *` grant would be `apt-get install anything`, which this
+# deliberately is not.
+#
+# Per this file's TRUST MODEL note (B-1461) the fusebox account is already
+# root-equivalent, so like the certbot grant above this is an inventory entry,
+# not a new containment claim — but it IS the B-1461 trade-off widening the
+# ticket warned about, kept as narrow as the tool allows.
+#
+# Sudoers syntax note: colons in command args are list separators and MUST be
+# escaped (`\:`) or visudo rejects the whole file — which is exactly what the
+# first version of this grant did on all four hosts.
+fusebox ALL=(root) NOPASSWD: /usr/bin/env DEBIAN_FRONTEND=noninteractive /usr/bin/apt-get install --only-upgrade -y -o Dpkg\:\:Options\:\:=--force-confdef -o Dpkg\:\:Options\:\:=--force-confold *
+
+# Package-list refresh, exact argv, no wildcard (2026-10-07). HostUpdates.simulate
+# runs it ONLY when a pinned fixed_version is missing from the lists — a USN
+# lands before apt-daily refreshes (server4 libfreetype6), the dry run failed and
+# nothing retried. Touches /var/lib/apt/lists, never the dpkg lock or a package.
+fusebox ALL=(root) NOPASSWD: /usr/bin/apt-get update -qq
+
+{% if not (fusebox_priv_helper_enabled | bool) %}
+# --- Image injection (mount/umount) ---
+fusebox ALL=(root) NOPASSWD: /usr/bin/mount -t ext4 -o loop *
+fusebox ALL=(root) NOPASSWD: /usr/bin/umount /tmp/fusebox-mount-*
+fusebox ALL=(root) NOPASSWD: /usr/bin/umount -l /tmp/fusebox-mount-*
+
+# --- File ownership (deploy pipeline) ---
+fusebox ALL=(root) NOPASSWD: /usr/bin/chown *
+
+# --- Env injection (rootfs mount + cp) ---
+# write_env writes to /etc/firecracker/<slug>.env (handled by File.write, no sudo).
+# inject_env_into_rootfs mounts the rootfs and cp's the env file into it.
+fusebox ALL=(root) NOPASSWD: /usr/bin/cp * /tmp/fusebox-env-*/*
+# B-2848: the per-VM SSH authorized_keys injection (Fusebox.VM.Instance
+# inject_into_mounted_rootfs) creates root/.ssh inside the mounted rootfs
+# and locks the key down. Missing these crashed EVERY VM (re)creation with
+# "env injection into rootfs failed" from 2026-11-17 09:07 until the
+# surgical live fix (B-252 precedent) — the code shipped without its
+# sudoers counterpart.
+fusebox ALL=(root) NOPASSWD: /usr/bin/mkdir -p /tmp/fusebox-env-*/*
+fusebox ALL=(root) NOPASSWD: /usr/bin/chmod * /tmp/fusebox-env-*/*
+# Env-injection path mounts under /tmp/fusebox-env-* (not /tmp/fusebox-mount-*).
+# The image-injection umount rule above did NOT cover this path, so every
+# env injection's umount silently failed with sudo refusing the command,
+# the inner `after` discarded the {:error, ...} return, and the mount
+# leaked. Adding the explicit env-path umount + lazy umount fixes the
+# root cause; ensure_unmounted/1 + the periodic Cleanup.cleanup_orphan_env_mounts
+# in fusebox provide the in-Elixir guard rails.
+fusebox ALL=(root) NOPASSWD: /usr/bin/umount /tmp/fusebox-env-*
+fusebox ALL=(root) NOPASSWD: /usr/bin/umount -l /tmp/fusebox-env-*
+
+# --- Bridge link management (cluster TAP MAC learning) ---
+# ensure_cluster_tap disables MAC learning on cluster TAP devices for VXLAN.
+fusebox ALL=(root) NOPASSWD: /usr/sbin/bridge link set *
+
+# --- Package installation inside mounted VM rootfs ---
+# install_packages/2 chroots into the mounted ext4 to run apk add.
+# The mount point is a temporary /tmp/fusebox-mount-* directory.
+# Both paths: chroot is /usr/sbin/chroot on Ubuntu 24.04 but /usr/bin/chroot
+# on 26.04 (coreutils path move) — sudo matches the RESOLVED path, so the
+# 24.04-only rule silently denied every B-136 package check/self-correct on
+# server4/5 ({:packages_missing, …} assembly-retry churn, 2026-06-12 canary).
+fusebox ALL=(root) NOPASSWD: /usr/sbin/chroot /tmp/fusebox-mount-* /bin/sh -c *
+fusebox ALL=(root) NOPASSWD: /usr/bin/chroot /tmp/fusebox-mount-* /bin/sh -c *
+
+# --- Bridge FDB management (static entries for cluster TAPs) ---
+# ensure_cluster_tap adds a static FDB entry mapping the VM's cluster MAC
+# to the tap so unicast actually flows (learning + flood are disabled,
+# so unknown destinations get dropped). Without this rule, the FDB add
+# silently fails (sudo refuses, `_ =` swallows the error) and every
+# per-project Erlang cluster is broken.
+fusebox ALL=(root) NOPASSWD: /usr/sbin/bridge fdb replace * dev * master static
+fusebox ALL=(root) NOPASSWD: /usr/sbin/bridge fdb add * dev * master static
+fusebox ALL=(root) NOPASSWD: /usr/sbin/bridge fdb del * dev *
+
+# --- ZFS clone-rootfs (B-187, build-agent-zfs-native) ---
+# Fusebox materializes a golden zvol per artifact (create + snapshot), clones it
+# per VM start (clone), and reaps the clone on stop (destroy -r). `zfs list` is
+# read-only and runs unprivileged (no rule). Scoped per-subcommand, broad on
+# args — consistent with the existing `chown *` / `ip link del *` posture; B-045
+# can tighten to `zfs allow` delegation later. Path is /usr/sbin/zfs on 26.04.
+fusebox ALL=(root) NOPASSWD: /usr/sbin/zfs create *
+fusebox ALL=(root) NOPASSWD: /usr/sbin/zfs clone *
+fusebox ALL=(root) NOPASSWD: /usr/sbin/zfs destroy *
+fusebox ALL=(root) NOPASSWD: /usr/sbin/zfs snapshot *
+# Materialize a golden zvol from the assembled ext4 file. The zvol device is
+# root:disk 0660 and fusebox is unprivileged, so the dd runs as root. Scoped to
+# writing a /dev/zvol/* target (can't clobber arbitrary block devices).
+fusebox ALL=(root) NOPASSWD: /usr/bin/dd if=* of=/dev/zvol/* bs=1M conv=sparse
+# Env injection into a zfs-clone rootfs: the rootfs is a block device, so the
+# mount has no `-o loop` (the rule at line ~50 only covers `-o loop` files).
+fusebox ALL=(root) NOPASSWD: /usr/bin/mount -t ext4 /dev/zvol/* /tmp/fusebox-env-*
+
+{% endif %}
+# --- B-194: Meilisearch ZFS replication (snapshot/send/recv + clone-adopt) ---
+# The meili index dataset (rpool/meili @ server4, hot/meili @ server5) is
+# snapshotted + send/recv-replicated primary→secondary, and the secondary
+# clone-adopts a received snapshot + restarts the meili container. `snapshot`,
+# `clone`, `destroy` are already granted above (rootfs path); add `send` (primary)
+# and `recv`/`receive` (secondary, invoked as `sudo zfs recv` over the SSH-pipe).
+# `zfs list`/`zfs get origin` are read-only (no rule). Path is /usr/sbin/zfs on 26.04.
+fusebox ALL=(root) NOPASSWD: /usr/sbin/zfs send *
+fusebox ALL=(root) NOPASSWD: /usr/sbin/zfs recv *
+fusebox ALL=(root) NOPASSWD: /usr/sbin/zfs receive *
+# adopt_meili restarts the meili container onto the fresh clone (Fusebox.Systemd
+# + a reset-failed before start). Scoped to the single `meilisearch` unit.
+fusebox ALL=(root) NOPASSWD: /usr/bin/systemctl stop meilisearch
+fusebox ALL=(root) NOPASSWD: /usr/bin/systemctl start meilisearch
+fusebox ALL=(root) NOPASSWD: /usr/bin/systemctl restart meilisearch
+fusebox ALL=(root) NOPASSWD: /usr/bin/systemctl reset-failed meilisearch
+
+# B-1958: carry the meili page cache across a clone-adopt (Fusebox.MeiliWarm).
+# Meili's data files are root 0600, so the root helper does the reading. Exact
+# argv, no wildcards: the helper takes no paths, only a verb. The systemd-run
+# line must match Fusebox.MeiliWarm.start_argv/0 byte for byte.
+fusebox ALL=(root) NOPASSWD: /usr/local/sbin/meili-warm map
+fusebox ALL=(root) NOPASSWD: /usr/bin/systemd-run --unit=meili-prewarm --collect --property=Nice=10 --property=IOSchedulingClass=best-effort --property=IOSchedulingPriority=7 --property=RuntimeMaxSec=1800 /usr/local/sbin/meili-warm warm

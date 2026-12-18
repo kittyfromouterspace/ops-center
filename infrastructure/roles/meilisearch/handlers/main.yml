@@ -1,0 +1,9 @@
+---
+- name: Reassemble and reload haproxy
+  ansible.builtin.command: fusebox-ctl eval "Fusebox.HAProxy.assemble_and_reload()"
+  changed_when: true
+
+- name: Restart meilisearch container
+  ansible.builtin.systemd:
+    name: "{{ meilisearch_container_name }}.service"
+    state: restarted

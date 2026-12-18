@@ -1,0 +1,34 @@
+---
+# B-3118: retire Meilisearch on a host (`meilisearch_enabled: false`).
+# Idempotent: a host that never ran it passes through unchanged. Data is NOT
+# touched here; see defaults/main.yml.
+- name: Check whether the meilisearch unit exists
+  ansible.builtin.stat:
+    path: "/etc/containers/systemd/{{ meilisearch_container_name }}.container"
+  register: meilisearch_retire_quadlet
+
+- name: Stop meilisearch
+  ansible.builtin.systemd:
+    name: "{{ meilisearch_container_name }}.service"
+    state: stopped
+  when: meilisearch_retire_quadlet.stat.exists
+
+- name: Remove the meilisearch quadlet, env file and memory drop-ins
+  ansible.builtin.file:
+    path: "{{ item }}"
+    state: absent
+  loop:
+    - "/etc/containers/systemd/{{ meilisearch_container_name }}.container"
+    - /etc/meilisearch.env
+    - "/etc/systemd/system.control/{{ meilisearch_container_name }}.service.d"
+  register: meilisearch_retire_files
+
+- name: Reload systemd so the generated unit disappears
+  ansible.builtin.systemd:
+    daemon_reload: true
+  when: meilisearch_retire_files.changed
+
+- name: Remove the meilisearch container image
+  containers.podman.podman_image:
+    name: "{{ meilisearch_image }}"
+    state: absent

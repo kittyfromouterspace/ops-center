@@ -1,0 +1,5 @@
+---
+fail2ban_ssh_port: "{{ ssh_port | default(22) }}"
+fail2ban_max_retry: 5
+fail2ban_bantime: 3600
+fail2ban_findtime: 600

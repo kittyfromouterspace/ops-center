@@ -1,0 +1,10 @@
+---
+- name: Reload systemd
+  ansible.builtin.systemd:
+    daemon_reload: true
+
+- name: Restart fusebox
+  ansible.builtin.systemd:
+    name: "{{ fusebox_service_name }}"
+    state: restarted
+  failed_when: false

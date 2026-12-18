@@ -1,0 +1,9 @@
+[Unit]
+Description=Periodically check PgBouncer routes to Patroni leader
+
+[Timer]
+OnBootSec=30s
+OnUnitActiveSec=30s
+
+[Install]
+WantedBy=timers.target

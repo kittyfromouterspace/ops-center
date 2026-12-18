@@ -1,0 +1,19 @@
+---
+# B-1004: the client-slot ceiling. Single source of truth — it renders BOTH
+# `max_client_conn` in pgbouncer.ini AND the fusebox-readable fact file, so the
+# monitored limit can never drift from the enforced one. Exhausting it is not a
+# gradual degradation: past the wall pgbouncer refuses every new client with
+# `FATAL: no more connections allowed`, live replicas cannot get a connection,
+# and the app's /health blocks until HAProxy times it out (server4, 2026-08-08 —
+# app.example.com 503).
+pgbouncer_max_client_conn: 1000
+
+# B-1148: roles whose PgBouncer *server-side* login must use a plain-text
+# password rather than SCRAM pass-through. Empty by default — a host that sets
+# nothing keeps the pure pg_authid-verifier userlist of B-157.
+#
+# Entries are `{name, password}`. The real list lives in group_vars/all.yml
+# (NOT inventories/production/group_vars/postgres.yml — see the B-1037 note
+# there: the leader-tracking playbook does not load that file, so a var placed
+# in it silently renders as nothing on the compute hosts).
+pgbouncer_plaintext_auth_users: []

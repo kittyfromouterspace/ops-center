@@ -1,0 +1,35 @@
+---
+# Updates the /sbin/init script in the runtime-base.ext4 image.
+# This is needed when the init script changes (e.g., adding cluster network support).
+#
+# Usage: ansible-playbook playbooks/update-runtime-init.yml
+#
+# The init script template is at roles/firecracker/templates/vm-init.sh.j2
+
+- name: Update runtime base image init script
+  hosts: compute
+  become: true
+  tasks:
+    - name: Create temp mount point
+      ansible.builtin.file:
+        path: /tmp/runtime-base-mount
+        state: directory
+
+    - name: Mount runtime base image
+      ansible.builtin.command:
+        cmd: mount -o loop /var/lib/firecracker/images/runtime-base.ext4 /tmp/runtime-base-mount
+
+    - name: Deploy init script
+      ansible.builtin.template:
+        src: ../roles/firecracker/templates/vm-init.sh.j2
+        dest: /tmp/runtime-base-mount/sbin/init
+        mode: "0755"
+
+    - name: Unmount runtime base image
+      ansible.builtin.command:
+        cmd: umount /tmp/runtime-base-mount
+
+    - name: Remove temp mount point
+      ansible.builtin.file:
+        path: /tmp/runtime-base-mount
+        state: absent

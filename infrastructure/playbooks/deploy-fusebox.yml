@@ -1,0 +1,86 @@
+---
+# Deploy Fusebox binary + config to all servers with rolling restart.
+# VMs run under systemd scopes and survive Fusebox restarts.
+#
+# Usage:
+#   ansible-playbook playbooks/deploy-fusebox.yml
+#   ansible-playbook playbooks/deploy-fusebox.yml --limit server1
+#
+# Prerequisites:
+#   /tmp/fusebox-release.tar.gz must exist on each target server.
+#   Build on the musl build VM (172.20.0.11) and distribute via SCP.
+
+- name: Deploy Fusebox (rolling)
+  hosts: firecracker_hosts   # compute + build_hosts (B-264); always run with -l <host>
+  become: true
+  serial: 1
+  vars_files:
+    - ../group_vars/all.yml
+    - ../roles/fusebox/defaults/main.yml
+  pre_tasks:
+    - name: Load secrets
+      ansible.builtin.include_vars:
+        file: "{{ playbook_dir }}/../group_vars/vault.yml"
+      tags: [always]
+  tasks:
+    - name: Verify tarball exists
+      ansible.builtin.stat:
+        path: /tmp/fusebox-release.tar.gz
+      register: tarball
+      failed_when: not tarball.stat.exists
+
+    - name: Update fusebox env file
+      ansible.builtin.template:
+        src: ../roles/fusebox/templates/env.j2
+        dest: /etc/fusebox/env
+        owner: fusebox
+        group: fusebox
+        mode: "0640"
+
+    - name: Stop fusebox gracefully (VMs keep running in systemd)
+      ansible.builtin.systemd:
+        name: fusebox
+        state: stopped
+      register: stop_result
+      failed_when: false
+
+    - name: Extract fusebox release
+      ansible.builtin.shell: |
+        cd /opt/fusebox
+        rm -rf lib releases erts-* bin
+        tar xzf /tmp/fusebox-release.tar.gz --strip-components=1
+        chown -R fusebox:fusebox /opt/fusebox
+      args:
+        executable: /bin/bash
+
+    - name: Compute and write deployed_hash
+      ansible.builtin.shell: |
+        sha256sum /tmp/fusebox-release.tar.gz | awk '{print $1}' > /etc/fusebox/deployed_hash
+        chown fusebox:fusebox /etc/fusebox/deployed_hash
+        chmod 644 /etc/fusebox/deployed_hash
+      args:
+        executable: /bin/bash
+
+    - name: Start fusebox
+      ansible.builtin.systemd:
+        name: fusebox
+        state: started
+        daemon_reload: true
+
+    - name: Wait for fusebox HTTP API
+      ansible.builtin.wait_for:
+        port: 9090
+        host: "{{ fusebox_http_bind_ip }}"
+        timeout: 30
+
+    - name: Verify fusebox node name
+      ansible.builtin.shell: |
+        /opt/fusebox/bin/fusebox eval 'IO.puts(Node.self())'
+      register: node_name
+      become_user: fusebox
+      environment:
+        HOME: /opt/fusebox
+
+    - name: Show result
+      ansible.builtin.debug:
+        msg: "{{ inventory_hostname }}: {{ node_name.stdout | default('unknown') }}"

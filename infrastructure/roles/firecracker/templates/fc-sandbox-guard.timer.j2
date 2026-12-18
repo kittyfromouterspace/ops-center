@@ -1,0 +1,11 @@
+# Managed by Ansible — role firecracker (B-2753).
+[Unit]
+Description=Check every firecracker VMM against the sandbox posture every {{ firecracker_guard_interval }} (B-2753)
+
+[Timer]
+OnBootSec=3min
+OnUnitActiveSec={{ firecracker_guard_interval }}
+AccuracySec=30s
+
+[Install]
+WantedBy=timers.target

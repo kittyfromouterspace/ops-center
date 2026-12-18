@@ -1,0 +1,59 @@
+---
+- name: Setup cross-server SSH for ops_center rolling deploys
+  hosts: compute
+  become: true
+  gather_facts: yes
+
+  tasks:
+    - name: Generate SSH keypair for ops_center user
+      community.crypto.openssh_keypair:
+        path: /home/ops_center/.ssh/id_ed25519
+        type: ed25519
+        owner: ops_center
+        group: ops_center
+        mode: "0600"
+
+    - name: Read public key
+      ansible.builtin.slurp:
+        src: /home/ops_center/.ssh/id_ed25519.pub
+      register: pubkey
+
+    - name: Set pubkey fact
+      ansible.builtin.set_fact:
+        ops_center_pubkey: "{{ pubkey.content | b64decode | trim }}"
+
+- name: Distribute SSH keys and config between servers
+  hosts: compute
+  become: true
+  gather_facts: no
+
+  tasks:
+    - name: Add peer's public key to authorized_keys
+      ansible.posix.authorized_key:
+        user: ops_center
+        key: "{{ hostvars[item].ops_center_pubkey }}"
+        state: present
+      loop: "{{ groups['compute'] }}"
+      when: item != inventory_hostname
+
+    - name: Configure SSH for peer server
+      ansible.builtin.blockinfile:
+        path: /home/ops_center/.ssh/config
+        block: |
+          Host {{ hostvars[item].wireguard_ip }}
+            User ops_center
+            IdentityFile /home/ops_center/.ssh/id_ed25519
+            StrictHostKeyChecking accept-new
+        marker: "# {mark} PEER {{ item }}"
+        create: yes
+        owner: ops_center
+        group: ops_center
+        mode: "0600"
+      loop: "{{ groups['compute'] }}"
+      when: item != inventory_hostname
+
+    - name: Give ops_center sudo access for systemctl on peer
+      ansible.builtin.copy:
+        dest: /etc/sudoers.d/ops_center
+        content: "ops_center ALL=(ALL) NOPASSWD: /bin/systemctl restart ops_center, /bin/systemctl stop ops_center, /bin/systemctl start ops_center\n"
+        mode: "0440"

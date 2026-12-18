@@ -1,0 +1,90 @@
+---
+# Deploy core infrastructure services.
+#
+# Usage:
+#   ansible-playbook playbooks/deploy-core.yml
+#   ansible-playbook playbooks/deploy-core.yml --limit server1
+
+- name: Deploy WireGuard mesh
+  hosts: all
+  become: true
+  tags: [wireguard]
+  pre_tasks:
+    - name: Load secrets
+      ansible.builtin.include_vars:
+        file: "{{ playbook_dir }}/../group_vars/vault.yml"
+      tags: [always]
+  roles:
+    - wireguard
+
+- name: Setup HAProxy load balancer
+  hosts: all
+  become: true
+  tags: [haproxy]
+  pre_tasks:
+    - name: Load secrets
+      ansible.builtin.include_vars:
+        file: "{{ playbook_dir }}/../group_vars/vault.yml"
+      tags: [always]
+  roles:
+    - haproxy
+
+- name: Setup PostgreSQL + Patroni
+  hosts: all
+  become: true
+  tags: [postgresql, patroni]
+  pre_tasks:
+    - name: Load secrets
+      ansible.builtin.include_vars:
+        file: "{{ playbook_dir }}/../group_vars/vault.yml"
+      tags: [always]
+    - name: Include postgres group_vars
+      ansible.builtin.include_vars:
+        file: "{{ playbook_dir }}/../inventories/production/group_vars/postgres.yml"
+  roles:
+    - postgresql
+    - patroni
+
+- name: Setup PgBouncer
+  hosts: all
+  become: true
+  tags: [pgbouncer]
+  pre_tasks:
+    - name: Load secrets
+      ansible.builtin.include_vars:
+        file: "{{ playbook_dir }}/../group_vars/vault.yml"
+      tags: [always]
+    - name: Include postgres group_vars
+      ansible.builtin.include_vars:
+        file: "{{ playbook_dir }}/../inventories/production/group_vars/postgres.yml"
+  roles:
+    - pgbouncer
+
+- name: Setup VictoriaLogs
+  hosts: all
+  become: true
+  tags: [victorialogs]
+  pre_tasks:
+    - name: Load secrets
+      ansible.builtin.include_vars:
+        file: "{{ playbook_dir }}/../group_vars/vault.yml"
+      tags: [always]
+  roles:
+    - victorialogs
+
+# B-170: the VictoriaMetrics metrics stack (node_exporter + vmagent +
+# central VictoriaMetrics) is retired. Host CPU/mem/disk now ride the fusebox
+# bare-metal heartbeat and are persisted as per-server Metric rows by the
+# OpsCenter heartbeat controller. VictoriaLogs (above) is unaffected.
+
+- name: Deploy database backup system
+  hosts: all
+  become: true
+  tags: [db_backup]
+  pre_tasks:
+    - name: Load secrets
+      ansible.builtin.include_vars:
+        file: "{{ playbook_dir }}/../group_vars/vault.yml"
+      tags: [always]
+  roles:
+    - db_backup

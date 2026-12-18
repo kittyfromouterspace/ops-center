@@ -1,0 +1,47 @@
+---
+# Force bootstrap Patroni cluster on server1.
+# With Raft DCS, this clears the local Raft state and restarts Patroni
+# so it initializes a fresh cluster.
+- name: Force bootstrap Patroni cluster on server1
+  hosts: server1
+  become: true
+  tasks:
+    - name: Stop Patroni
+      ansible.builtin.systemd:
+        name: patroni
+        state: stopped
+      ignore_errors: yes
+
+    - name: Remove Patroni Raft state
+      ansible.builtin.file:
+        path: /var/lib/patroni/raft
+        state: absent
+
+    - name: Recreate Patroni Raft directory
+      ansible.builtin.file:
+        path: /var/lib/patroni/raft
+        state: directory
+        owner: postgres
+        group: postgres
+        mode: "0700"
+
+    - name: Start Patroni (will bootstrap fresh)
+      ansible.builtin.systemd:
+        name: patroni
+        state: started
+
+    - name: Wait for PostgreSQL to start
+      ansible.builtin.wait_for:
+        port: 5432
+        delay: 10
+        timeout: 60
+
+    - name: Check Patroni cluster status
+      ansible.builtin.shell: |
+        patronictl -c /etc/patroni/patroni.yml list
+      register: patroni_status
+      changed_when: false
+
+    - name: Display cluster status
+      ansible.builtin.debug:
+        var: patroni_status.stdout_lines

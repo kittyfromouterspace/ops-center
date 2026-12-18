@@ -1,0 +1,211 @@
+---
+# B-163: cap the ZFS ARC. Persistent (modprobe.d, read when the zfs module
+# loads at boot) + applied live to the running module so no reboot is needed.
+
+- name: Persist zfs_arc_max via modprobe.d
+  ansible.builtin.template:
+    src: zfs.conf.j2
+    dest: /etc/modprobe.d/zfs.conf
+    owner: root
+    group: root
+    mode: "0644"
+  notify: Update initramfs
+
+- name: Read current live zfs_arc_max
+  ansible.builtin.slurp:
+    src: /sys/module/zfs/parameters/zfs_arc_max
+  register: zfs_arc_max_live
+
+- name: Apply zfs_arc_max to the running module
+  ansible.builtin.shell: "echo {{ (zfs_arc_max_gib | int) * 1073741824 }} > /sys/module/zfs/parameters/zfs_arc_max"
+  when: (zfs_arc_max_live.content | b64decode | trim | int) != ((zfs_arc_max_gib | int) * 1073741824)
+  changed_when: true
+
+# B-163: schedule periodic scrubs. The new boxes had NEVER been scrubbed and no
+# scrub timer existed — on-disk bit-rot would go undetected and uncorrected on
+# the pools that hold PostgreSQL, the VM images, Meilisearch, logs and backups.
+# Use the stock per-pool monthly scrub timer shipped by zfsutils-linux.
+- name: Discover ZFS pools
+  ansible.builtin.command: zpool list -H -o name
+  register: zfs_pools
+  changed_when: false
+
+- name: Enable + start the monthly scrub timer for each pool
+  ansible.builtin.systemd:
+    name: "zfs-scrub-monthly@{{ item }}.timer"
+    enabled: true
+    state: started
+  loop: "{{ zfs_pools.stdout_lines }}"
+
+# B-2724: feature-flag guard. A pool that ACTIVATES a feature an older OpenZFS
+# lacks can no longer be imported there, nor received into it — and a feature
+# is activated silently, by `zpool upgrade` or by first use (block cloning, a
+# new checksum). Fail the play the moment any pool has an active feature
+# outside the allowlist, before anything else runs on top of it. Enabled-but-
+# inactive features are harmless and are not reported.
+- name: Find active pool features outside the allowlist (B-2724)
+  ansible.builtin.shell: |
+    set -o pipefail
+    # The allowlist is the listed features plus, when this OpenZFS ships it,
+    # the named compatibility file — so the guard follows the real feature set
+    # rather than only a hand-kept copy of it.
+    compat=""
+    for f in /etc/zfs/compatibility.d/{{ zfs_feature_compat_file }} /usr/share/zfs/compatibility.d/{{ zfs_feature_compat_file }}; do
+      [ -r "$f" ] && compat="$(sed 's/#.*//' "$f" | tr ',\n' '  ')" && break
+    done
+    zpool get -H -o name,property,value all |
+      awk -v allow="{{ zfs_feature_allowlist | join(' ') }} $compat" '
+        BEGIN { n = split(allow, a, " "); for (i = 1; i <= n; i++) ok[a[i]] = 1 }
+        $2 ~ /^feature@/ && $3 == "active" { f = substr($2, 9); if (!(f in ok)) print $1 ": " f }'
+  args:
+    executable: /bin/bash
+  register: zfs_feature_violations
+  changed_when: false
+  when: zfs_feature_guard | bool
+
+- name: Assert no pool has activated a feature outside the allowlist (B-2724)
+  ansible.builtin.assert:
+    that: zfs_feature_violations.stdout | length == 0
+    fail_msg: >-
+      Pool feature(s) active outside zfs_feature_allowlist:
+      {{ zfs_feature_violations.stdout_lines | join(', ') }}.
+      These pools can no longer be imported or received by older OpenZFS.
+      Do not `zpool upgrade`; if the feature is intended fleet-wide, add it to
+      zfs_feature_allowlist deliberately.
+    quiet: true
+  when: zfs_feature_guard | bool
+
+# B-163: codify the data datasets. `community.general.zfs` with state=present
+# creates the dataset if absent and converges its properties; an existing
+# dataset whose properties already match is a clean no-op. Mountpoints already
+# match the bootstrap layout, so the only steady-state change is atime→off.
+# `extra_zfs_properties` = common policy ← per-dataset overrides ← mountpoint.
+- name: Ensure data datasets exist with the documented properties
+  community.general.zfs:
+    name: "{{ item.name }}"
+    state: present
+    extra_zfs_properties: >-
+      {{ zfs_common_props
+         | combine(item.properties | default({}))
+         | combine({'mountpoint': item.mountpoint} if item.mountpoint is defined else {}) }}
+  loop: "{{ zfs_datasets }}"
+  loop_control:
+    label: "{{ item.name }}"
+
+# B-899: property policy for datasets this role must NOT create.
+#
+# Some datasets are created by other machinery at runtime — the Meili ZFS
+# transport (B-236/B-279) `zfs recv`s its receive base and then `zfs clone`s the
+# serving dataset from a snapshot of it. Those cannot go in `zfs_datasets`:
+# `state: present` would CREATE an empty dataset if it happened to be absent,
+# and on a clone there is nothing sane to create at all. The transport would
+# then be fighting Ansible for the same name.
+#
+# But because they are outside `zfs_datasets`, they never receive
+# `zfs_common_props` either — which is why server5's rpool/meili and
+# rpool/meili_recvbase sat at atime=on and recordsize=128K while every managed
+# dataset had atime=off, and why the B-196 16K-recordsize decision for
+# Meilisearch's LMDB never reached the datasets Meilisearch actually uses.
+#
+# So: probe first, and only converge properties on what already exists. Absent
+# → skipped, never created. Same create/reconcile split as the zvols above.
+- name: Probe policy-managed datasets (owned by other machinery)
+  ansible.builtin.command: "zfs list -H -o name {{ item.name }}"
+  loop: "{{ zfs_dataset_policies }}"
+  loop_control:
+    label: "{{ item.name }}"
+  register: zfs_policy_probe
+  changed_when: false
+  failed_when: false
+  # Read-only, so run it even under --check. Without this the probe is skipped
+  # in check mode, `rc` is never set, and the apply below would be gated on an
+  # undefined value — a dry-run would then report changes for datasets that may
+  # not exist, which is exactly the reassurance a dry-run is supposed to provide.
+  check_mode: false
+
+- name: Apply property policy to existing policy-managed datasets
+  community.general.zfs:
+    name: "{{ item.item.name }}"
+    state: present
+    extra_zfs_properties: >-
+      {{ zfs_common_props | combine(item.item.properties | default({})) }}
+  loop: "{{ zfs_policy_probe.results }}"
+  loop_control:
+    label: "{{ item.item.name }}"
+  # `is defined` guards the case where the probe itself was skipped: absent or
+  # unprobed both mean "do not touch", never "create".
+  when: item.rc is defined and item.rc == 0
+
+# B-187/B-188: the golden toolchain + per-instance + build-cache zvols. Block
+# devices Firecracker boots/attaches; `zfs clone` of a golden @snapshot is the
+# instant per-VM rootfs (B-187), the cache zvol replaces build_agent_cache.ext4
+# (B-188). volblocksize defaults to 16K (good for ext4-on-zvol); size per zvol.
+#
+# `volblocksize` is a CREATION-ONLY property — ZFS rejects `zfs set volblocksize`
+# on an existing zvol. The old single community.general.zfs task passed it as an
+# ordinary property, so on every re-run against an already-created zvol it tried
+# (and failed) to set it (the play aborted on rpool/build/cache, 2026-06-15).
+# Split it: create-if-absent with the creation-only props (guarded by the
+# /dev/zvol/<name> symlink), then reconcile only the mutable `volsize` (a zvol
+# can be grown, never shrunk) plus any extra props.
+- name: Create zvols if absent (creation-only props — volblocksize)
+  ansible.builtin.command:
+    cmd: "zfs create -b {{ item.volblocksize | default('16K') }} -V {{ item.size }} {{ item.name }}"
+    creates: "/dev/zvol/{{ item.name }}"
+  loop: "{{ zfs_zvols }}"
+  loop_control:
+    label: "{{ item.name }}"
+
+- name: Reconcile mutable zvol properties (volsize + extras; never volblocksize)
+  community.general.zfs:
+    name: "{{ item.name }}"
+    state: present
+    extra_zfs_properties: >-
+      {{ {'volsize': item.size} | combine(item.properties | default({})) }}
+  loop: "{{ zfs_zvols }}"
+  loop_control:
+    label: "{{ item.name }}"
+
+# B-203: format sidecar zvols (ext4 + fs label) when raw. Fusebox attaches and
+# e2fsck-checks a sidecar but never creates its filesystem, and the udev rule
+# below keys on the ext4 LABEL — so the zvol must be mkfs'd before it can be
+# handed to a VM. `blkid` returns empty TYPE on a raw device → mkfs exactly once;
+# a formatted zvol is detected and skipped, so this is idempotent and safe to
+# re-run (it must NOT reformat a zvol a live VM owns — a populated zvol is never
+# raw). Only zvols that opt in via `mkfs_ext4: <label>` are touched; build_agent's
+# cache is mkfs'd by build_container and is deliberately left out here.
+- name: Probe sidecar zvols for an existing filesystem
+  ansible.builtin.command: "blkid -o value -s TYPE /dev/zvol/{{ item.name }}"
+  loop: "{{ zfs_zvols | selectattr('mkfs_ext4', 'defined') | list }}"
+  loop_control:
+    label: "{{ item.name }}"
+  register: zfs_sidecar_blkid
+  changed_when: false
+  failed_when: false
+
+- name: Format raw sidecar zvols ext4 with their fusebox label
+  ansible.builtin.command: "mkfs.ext4 -F -L {{ item.item.mkfs_ext4 }} /dev/zvol/{{ item.item.name }}"
+  loop: "{{ zfs_sidecar_blkid.results }}"
+  loop_control:
+    label: "{{ item.item.name }}"
+  when: (item.stdout | default('') | trim) == ""
+  changed_when: true
+
+# B-188: hand the fusebox daemon access to its sidecar zvol device(s) so its
+# (non-root) e2fsck preflight can run. Scoped by fs label; reboot-safe via udev.
+- name: Install fusebox zvol-access udev rule
+  ansible.builtin.template:
+    src: 90-fusebox-zvol.rules.j2
+    dest: /etc/udev/rules.d/90-fusebox-zvol.rules
+    owner: root
+    group: root
+    mode: "0644"
+  register: fusebox_zvol_rule
+
+- name: Reload udev rules + retrigger block devices
+  ansible.builtin.command: "{{ item }}"
+  loop:
+    - udevadm control --reload-rules
+    - udevadm trigger --subsystem-match=block
+  when: fusebox_zvol_rule.changed
+  changed_when: true

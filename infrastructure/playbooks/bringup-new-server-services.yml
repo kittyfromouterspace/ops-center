@@ -1,0 +1,36 @@
+---
+# host-services tier on the new boxes that
+# pairs with PostgreSQL. db_backup stays deferred to B-166 (backups follow the
+# Patroni leader). victorialogs lives in bringup-new-server-vm.yml (it binds
+# the fc-bridge IP, which only exists after the firecracker role).
+#
+#   cd infrastructure
+#   ansible-playbook playbooks/bringup-new-server-services.yml -l new_servers
+- name: New-server host services (B-164 tail)
+  hosts: compute
+  become: true
+  vars_files:
+    - ../group_vars/all.yml
+    - ../group_vars/vault.yml
+  vars:
+    # postgresql_version comes from inventory group_vars — never hardcode it here (B-1503).
+  roles:
+    # control-plane cgroup slice (fusebox/haproxy/patroni/pgbouncer) — on SSD
+    # the io.cost model is finally effective (B-115 discussion).
+    - control_plane_isolation
+    - pgbouncer
+    # B-174: haproxy must exist BEFORE the first VM placement — swap phase 3
+    # (haproxy_converge) registers the new backend in the TARGET host's local
+    # haproxy, so a missing haproxy stalls every swap at :swap_wait_haproxy.
+    # The role installs + writes the base config and enables the unit; it does
+    # NOT start it. Certs arrive from the ACME authority (server1) over the
+    # fusebox cluster (distribute_cert); the first assemble (or a manual
+    # Fusebox.HAProxy.assemble_and_reload + systemctl start) brings it up.
+    - haproxy
+    # B-094/B-165 (example_app): host-local Meilisearch. ⚠ ORDER MATTERS for a
+    # warm migration: stage a snapshot at <snapshot_dir>/meili_data.snapshot
+    # FIRST and pass -e meilisearch_import_snapshot=/meili_snapshots/meili_data.snapshot
+    # — the role starts the container, and an EMPTY first boot creates
+    # /meili_data, after which the import is skipped forever
+    # (IGNORE_SNAPSHOT_IF_DB_EXISTS) and you're into a full re-index.
+    - meilisearch

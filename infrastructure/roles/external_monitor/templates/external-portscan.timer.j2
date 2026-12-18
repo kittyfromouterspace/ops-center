@@ -1,0 +1,13 @@
+# Managed by Ansible — role external_monitor (B-2723, H11 step 2).
+[Unit]
+Description=Run the external public port scan every {{ external_portscan_interval }} (B-2723)
+
+[Timer]
+# Not right at boot: give wg0/network a few minutes, and avoid stampeding the
+# hosts with a scan while the boot storm (fusebox, VMs) settles.
+OnBootSec=10min
+OnUnitActiveSec={{ external_portscan_interval }}
+AccuracySec=5m
+
+[Install]
+WantedBy=timers.target

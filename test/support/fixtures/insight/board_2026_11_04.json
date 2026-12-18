@@ -1,0 +1,916 @@
+{
+ "captured_at": "2026-11-04T08:40:00Z",
+ "note": "Frozen active+acknowledged alert board from prod ops_center, 2026-11-04 (B-2480 golden fixture). Metadata trimmed to the keys correlation and scoring read.",
+ "alerts": [
+  {
+   "id": "627923b2-dfd1-4c7e-910a-3ce536ca1e1d",
+   "service_name": "blog_app",
+   "alert_type": "connection_failure",
+   "severity": "info",
+   "status": "active",
+   "category": "application",
+   "message": "blog_app experiencing connection failures (62 in last 5m)",
+   "first_failed_at": "2026-10-25T11:00:13",
+   "owner_slug": "blog",
+   "affected_slugs": [
+    "blog"
+   ],
+   "metadata": {
+    "tier": "dashboard",
+    "shadow": false
+   }
+  },
+  {
+   "id": "b6ad33b0-c2a4-415f-b191-dd59d544f2da",
+   "service_name": "third_app",
+   "alert_type": "connection_failure",
+   "severity": "info",
+   "status": "acknowledged",
+   "category": "application",
+   "message": "third_app experiencing connection failures (62 in last 5m)",
+   "first_failed_at": "2026-10-27T17:50:17",
+   "owner_slug": "third_app",
+   "affected_slugs": [
+    "third_app"
+   ],
+   "metadata": {
+    "tier": "dashboard",
+    "shadow": false
+   }
+  },
+  {
+   "id": "d091a985-3c4e-4250-a279-6536014df4d9",
+   "service_name": "blog/ash@3.37.1",
+   "alert_type": "dep_vulnerable",
+   "severity": "warning",
+   "status": "active",
+   "category": "dependencies",
+   "message": "blog: ash 3.37.1 has active advisory EEF-CVE-2026-96581: An upsert on the primary key in Ash ignores attribute multitenancy, so one tenant can read, overwrite and take over another tenant's records",
+   "first_failed_at": "2026-11-04T08:00:09",
+   "owner_slug": "blog",
+   "affected_slugs": [
+    "blog"
+   ],
+   "metadata": {
+    "ghsa_id": "EEF-CVE-2026-96581",
+    "cvss_score": null,
+    "cvss_rating": "unknown",
+    "package_name": "ash",
+    "project_slug": "blog",
+    "tier": "notify",
+    "shadow": false,
+    "html_url": "https://github.com/ash-project/ash/security/advisories/GHSA-vw7c-67pf-gh96"
+   }
+  },
+  {
+   "id": "5d17ad87-e242-44e6-b5dc-6267138b81a0",
+   "service_name": "blog/ash_authentication@4.15.0",
+   "alert_type": "dep_vulnerable",
+   "severity": "warning",
+   "status": "active",
+   "category": "dependencies",
+   "message": "blog: ash_authentication 4.15.0 has active advisory EEF-CVE-2026-110826: AshAuthentication log_out_everywhere leaves sessions valid after a password reset or non-atomic password change",
+   "first_failed_at": "2026-11-04T06:45:10",
+   "owner_slug": "blog",
+   "affected_slugs": [
+    "blog"
+   ],
+   "metadata": {
+    "ghsa_id": "EEF-CVE-2026-110826",
+    "cvss_score": null,
+    "cvss_rating": "unknown",
+    "package_name": "ash_authentication",
+    "project_slug": "blog",
+    "tier": "notify",
+    "shadow": false,
+    "html_url": "https://github.com/team-alembic/ash_authentication/security/advisories/GHSA-j6f8-qcj9-gh4r"
+   }
+  },
+  {
+   "id": "8389e702-758b-4845-a086-4dd940d920aa",
+   "service_name": "blog/assent@0.2.13",
+   "alert_type": "dep_vulnerable",
+   "severity": "warning",
+   "status": "acknowledged",
+   "category": "dependencies",
+   "message": "blog: assent 0.2.13 has active advisory EEF-CVE-2026-117656: Unverified Sign in with Apple callback parameter can override verified ID token claims",
+   "first_failed_at": "2026-10-31T06:48:48",
+   "owner_slug": "blog",
+   "affected_slugs": [
+    "blog"
+   ],
+   "metadata": {
+    "ghsa_id": "EEF-CVE-2026-117656",
+    "cvss_score": null,
+    "cvss_rating": "unknown",
+    "package_name": "assent",
+    "project_slug": "blog",
+    "tier": "notify",
+    "shadow": false,
+    "html_url": "https://github.com/pow-auth/assent/security/advisories/GHSA-9fr5-g44g-9526"
+   }
+  },
+  {
+   "id": "7c1faabb-7eeb-4133-b818-b8edcc3b5312",
+   "service_name": "blog/phoenix_html@4.3.0",
+   "alert_type": "dep_vulnerable",
+   "severity": "warning",
+   "status": "active",
+   "category": "dependencies",
+   "message": "blog: phoenix_html 4.3.0 has active advisory EEF-CVE-2026-117645: Phoenix.HTML vulnerable to attribute injection via unvalidated attribute names in attributes_escape/1",
+   "first_failed_at": "2026-10-31T02:30:07",
+   "owner_slug": "blog",
+   "affected_slugs": [
+    "blog"
+   ],
+   "metadata": {
+    "ghsa_id": "EEF-CVE-2026-117645",
+    "cvss_score": null,
+    "cvss_rating": "unknown",
+    "package_name": "phoenix_html",
+    "project_slug": "blog",
+    "tier": "notify",
+    "shadow": false,
+    "html_url": "https://cna.erlef.org/cves/CVE-2026-117645.html"
+   }
+  },
+  {
+   "id": "c8d02868-45a5-4214-afda-66151511e37c",
+   "service_name": "build_agent/cowlib@2.21.0",
+   "alert_type": "dep_vulnerable",
+   "severity": "warning",
+   "status": "acknowledged",
+   "category": "dependencies",
+   "message": "build_agent: cowlib 2.21.0 has active advisory EEF-CVE-2026-43966: HTTP Response Splitting via Non-VCHAR Bytes in cow_http_struct_hd:escape_string/2",
+   "first_failed_at": "2026-10-22T02:15:06",
+   "owner_slug": "build_agent",
+   "affected_slugs": [
+    "build_agent"
+   ],
+   "metadata": {
+    "ghsa_id": "EEF-CVE-2026-43966",
+    "cvss_score": null,
+    "cvss_rating": "unknown",
+    "package_name": "cowlib",
+    "project_slug": "build_agent",
+    "tier": "notify",
+    "shadow": false,
+    "html_url": "https://github.com/ninenines/cowboy/commit/f77cb9b5e730e300fffb551db1ba5d1c4ed878ef"
+   }
+  },
+  {
+   "id": "063756e9-1384-4078-b827-999aeb7f83d0",
+   "service_name": "fusebox/bandit@1.13.1",
+   "alert_type": "dep_vulnerable",
+   "severity": "warning",
+   "status": "active",
+   "category": "dependencies",
+   "message": "fusebox: bandit 1.13.1 has active advisory EEF-CVE-2026-111101: HTTP/1.1 chunked request bodies made of 1-byte chunks amplify memory use in Bandit (+11 more advisory(ies) on this package)",
+   "first_failed_at": "2026-10-27T01:45:17",
+   "owner_slug": "fusebox",
+   "affected_slugs": [
+    "fusebox"
+   ],
+   "metadata": {
+    "ghsa_id": "EEF-CVE-2026-111101",
+    "cvss_score": null,
+    "cvss_rating": "unknown",
+    "package_name": "bandit",
+    "project_slug": "fusebox",
+    "tier": "notify",
+    "shadow": false,
+    "html_url": "https://github.com/mtrudel/bandit/security/advisories/GHSA-jwh3-j29h-qfmw"
+   }
+  },
+  {
+   "id": "0d9bc201-66a7-44f8-8676-6667dae0bb31",
+   "service_name": "other_app/ash@3.34.4",
+   "alert_type": "dep_vulnerable",
+   "severity": "warning",
+   "status": "active",
+   "category": "dependencies",
+   "message": "other_app: ash 3.34.4 has active advisory EEF-CVE-2026-114214: Loading a through relationship with a limit of 1 in Ash ignores the through path and returns unrelated destination records (+2 more advisory(ies) on this package)",
+   "first_failed_at": "2026-10-10T01:45:09",
+   "owner_slug": "other_app",
+   "affected_slugs": [
+    "other_app"
+   ],
+   "metadata": {
+    "ghsa_id": "EEF-CVE-2026-114214",
+    "cvss_score": null,
+    "cvss_rating": "unknown",
+    "package_name": "ash",
+    "project_slug": "other_app",
+    "tier": "notify",
+    "shadow": false,
+    "html_url": "https://github.com/ash-project/ash/security/advisories/GHSA-g2h4-xp57-q863"
+   }
+  },
+  {
+   "id": "fa03620d-6e9c-4825-aade-f1e58eb7961e",
+   "service_name": "other_app/ash_postgres@2.13.0",
+   "alert_type": "dep_vulnerable",
+   "severity": "warning",
+   "status": "active",
+   "category": "dependencies",
+   "message": "other_app: ash_postgres 2.13.0 has active advisory EEF-CVE-2026-115627: AshPostgres ignores attribute multitenancy on the join resource when loading many_to_many and through relationships, returning records related through other tenants' rows (+1 more advisory(ies) on this package)",
+   "first_failed_at": "2026-10-26T04:00:15",
+   "owner_slug": "other_app",
+   "affected_slugs": [
+    "other_app"
+   ],
+   "metadata": {
+    "ghsa_id": "EEF-CVE-2026-115627",
+    "cvss_score": null,
+    "cvss_rating": "unknown",
+    "package_name": "ash_postgres",
+    "project_slug": "other_app",
+    "tier": "notify",
+    "shadow": false,
+    "html_url": "https://github.com/ash-project/ash/security/advisories/GHSA-gr2r-f49c-9gm2"
+   }
+  },
+  {
+   "id": "8cc7b6fb-8c44-4dbb-ad20-2a4a3f1b37b5",
+   "service_name": "other_app/bandit@1.12.5",
+   "alert_type": "dep_vulnerable",
+   "severity": "warning",
+   "status": "active",
+   "category": "dependencies",
+   "message": "other_app: bandit 1.12.5 has active advisory EEF-CVE-2026-105659: HTTP/2 blocked-send deadlines reset on every WINDOW_UPDATE, letting a trickle pin stream processes indefinitely in Bandit (+13 more advisory(ies) on this package)",
+   "first_failed_at": "2026-10-14T23:00:07",
+   "owner_slug": "other_app",
+   "affected_slugs": [
+    "other_app"
+   ],
+   "metadata": {
+    "ghsa_id": "EEF-CVE-2026-105659",
+    "cvss_score": null,
+    "cvss_rating": "unknown",
+    "package_name": "bandit",
+    "project_slug": "other_app",
+    "tier": "notify",
+    "shadow": false,
+    "html_url": "https://github.com/mtrudel/bandit/security/advisories/GHSA-69m6-wcv4-rwcf"
+   }
+  },
+  {
+   "id": "529f2b24-117b-49da-9b82-fb4b334d7d61",
+   "service_name": "other_app/decimal@3.1.1",
+   "alert_type": "dep_vulnerable",
+   "severity": "warning",
+   "status": "active",
+   "category": "dependencies",
+   "message": "other_app: decimal 3.1.1 has active advisory EEF-CVE-2026-97853: Unbounded allocation in decimal Decimal.round/3 driven by the places argument enables DoS",
+   "first_failed_at": "2026-10-11T00:45:06",
+   "owner_slug": "other_app",
+   "affected_slugs": [
+    "other_app"
+   ],
+   "metadata": {
+    "ghsa_id": "EEF-CVE-2026-97853",
+    "cvss_score": null,
+    "cvss_rating": "unknown",
+    "package_name": "decimal",
+    "project_slug": "other_app",
+    "tier": "notify",
+    "shadow": false,
+    "html_url": "https://github.com/ericmj/decimal/security/advisories/GHSA-6c27-994x-c52f"
+   }
+  },
+  {
+   "id": "267fb242-d7c3-497e-bf72-c51e55666926",
+   "service_name": "other_app/hackney@1.25.0",
+   "alert_type": "dep_vulnerable",
+   "severity": "warning",
+   "status": "active",
+   "category": "dependencies",
+   "message": "other_app: hackney 1.25.0 has active advisory EEF-CVE-2026-115693: Custom cacerts or cacertfile do not restrict trust to the pinned CA in hackney",
+   "first_failed_at": "2026-10-27T05:15:28",
+   "owner_slug": "other_app",
+   "affected_slugs": [
+    "other_app"
+   ],
+   "metadata": {
+    "ghsa_id": "EEF-CVE-2026-115693",
+    "cvss_score": null,
+    "cvss_rating": "unknown",
+    "package_name": "hackney",
+    "project_slug": "other_app",
+    "tier": "notify",
+    "shadow": false,
+    "html_url": "https://github.com/benoitc/hackney/releases/tag/4.9.0"
+   }
+  },
+  {
+   "id": "fccaa352-c061-425e-9334-a4102e9d9027",
+   "service_name": "other_app/jose@1.11.12",
+   "alert_type": "dep_vulnerable",
+   "severity": "warning",
+   "status": "active",
+   "category": "dependencies",
+   "message": "other_app: jose 1.11.12 has active advisory EEF-CVE-2026-65626: Bleichenbacher padding oracle in RSAES-PKCS1-v1_5 decryption in jose (+7 more advisory(ies) on this package)",
+   "first_failed_at": "2026-10-27T04:00:21",
+   "owner_slug": "other_app",
+   "affected_slugs": [
+    "other_app"
+   ],
+   "metadata": {
+    "ghsa_id": "EEF-CVE-2026-65626",
+    "cvss_score": null,
+    "cvss_rating": "unknown",
+    "package_name": "jose",
+    "project_slug": "other_app",
+    "tier": "notify",
+    "shadow": false,
+    "html_url": "https://github.com/potatosalad/erlang-jose/security/advisories/GHSA-vwvr-f994-6j9j"
+   }
+  },
+  {
+   "id": "55053daf-c5e6-457f-a2a3-9eca03b95e3d",
+   "service_name": "other_app/phoenix_html@4.3.0",
+   "alert_type": "dep_vulnerable",
+   "severity": "warning",
+   "status": "active",
+   "category": "dependencies",
+   "message": "other_app: phoenix_html 4.3.0 has active advisory EEF-CVE-2026-117645: Phoenix.HTML vulnerable to attribute injection via unvalidated attribute names in attributes_escape/1",
+   "first_failed_at": "2026-10-31T02:30:07",
+   "owner_slug": "other_app",
+   "affected_slugs": [
+    "other_app"
+   ],
+   "metadata": {
+    "ghsa_id": "EEF-CVE-2026-117645",
+    "cvss_score": null,
+    "cvss_rating": "unknown",
+    "package_name": "phoenix_html",
+    "project_slug": "other_app",
+    "tier": "notify",
+    "shadow": false,
+    "html_url": "https://cna.erlef.org/cves/CVE-2026-117645.html"
+   }
+  },
+  {
+   "id": "d9fa5db2-1e6a-4cfa-bea6-7f5ac46a7ded",
+   "service_name": "other_app/plug_crypto@2.2.0",
+   "alert_type": "dep_vulnerable",
+   "severity": "warning",
+   "status": "active",
+   "category": "dependencies",
+   "message": "other_app: plug_crypto 2.2.0 has active advisory EEF-CVE-2026-105963: Secret key base exposed in stack trace arguments on wrong-typed Plug.Crypto arguments",
+   "first_failed_at": "2026-10-24T03:00:16",
+   "owner_slug": "other_app",
+   "affected_slugs": [
+    "other_app"
+   ],
+   "metadata": {
+    "ghsa_id": "EEF-CVE-2026-105963",
+    "cvss_score": null,
+    "cvss_rating": "unknown",
+    "package_name": "plug_crypto",
+    "project_slug": "other_app",
+    "tier": "notify",
+    "shadow": false,
+    "html_url": "https://github.com/elixir-plug/plug/security/advisories/GHSA-ffw9-w85g-f2vh"
+   }
+  },
+  {
+   "id": "bfcfeac8-1276-4580-a59f-251315048aa2",
+   "service_name": "other_app/ssl_verify_fun@1.1.7",
+   "alert_type": "dep_vulnerable",
+   "severity": "warning",
+   "status": "active",
+   "category": "dependencies",
+   "message": "other_app: ssl_verify_fun 1.1.7 has active advisory EEF-CVE-2026-117666: ssl_verify_fun: partial-label wildcard certificate matches hostnames across a label boundary",
+   "first_failed_at": "2026-10-31T05:15:09",
+   "owner_slug": "other_app",
+   "affected_slugs": [
+    "other_app"
+   ],
+   "metadata": {
+    "ghsa_id": "EEF-CVE-2026-117666",
+    "cvss_score": null,
+    "cvss_rating": "unknown",
+    "package_name": "ssl_verify_fun",
+    "project_slug": "other_app",
+    "tier": "notify",
+    "shadow": false,
+    "html_url": "https://github.com/deadtrickster/ssl_verify_fun.erl/security/advisories/GHSA-7gw2-hphm-c5px"
+   }
+  },
+  {
+   "id": "53038fc9-f306-4642-b6c4-1bb86b765afb",
+   "service_name": "ops_center/ash_authentication@5.0.0-rc.15",
+   "alert_type": "dep_vulnerable",
+   "severity": "warning",
+   "status": "active",
+   "category": "dependencies",
+   "message": "ops_center: ash_authentication 5.0.0-rc.15 has active advisory EEF-CVE-2026-110826: AshAuthentication log_out_everywhere leaves sessions valid after a password reset or non-atomic password change (+2 more advisory(ies) on this package)",
+   "first_failed_at": "2026-11-04T06:45:10",
+   "owner_slug": "ops_center",
+   "affected_slugs": [
+    "ops_center"
+   ],
+   "metadata": {
+    "ghsa_id": "EEF-CVE-2026-110826",
+    "cvss_score": null,
+    "cvss_rating": "unknown",
+    "package_name": "ash_authentication",
+    "project_slug": "ops_center",
+    "tier": "notify",
+    "shadow": false,
+    "html_url": "https://github.com/team-alembic/ash_authentication/security/advisories/GHSA-j6f8-qcj9-gh4r"
+   }
+  },
+  {
+   "id": "28ed5ffe-f6a4-44b4-9ed9-73d676c1c7c3",
+   "service_name": "ops_center/assent@0.3.1",
+   "alert_type": "dep_vulnerable",
+   "severity": "warning",
+   "status": "acknowledged",
+   "category": "dependencies",
+   "message": "ops_center: assent 0.3.1 has active advisory EEF-CVE-2026-117656: Unverified Sign in with Apple callback parameter can override verified ID token claims",
+   "first_failed_at": "2026-10-31T06:48:47",
+   "owner_slug": "ops_center",
+   "affected_slugs": [
+    "ops_center"
+   ],
+   "metadata": {
+    "ghsa_id": "EEF-CVE-2026-117656",
+    "cvss_score": null,
+    "cvss_rating": "unknown",
+    "package_name": "assent",
+    "project_slug": "ops_center",
+    "tier": "notify",
+    "shadow": false,
+    "html_url": "https://github.com/pow-auth/assent/security/advisories/GHSA-9fr5-g44g-9526"
+   }
+  },
+  {
+   "id": "bbe03813-24e6-4cfa-809f-3b358115016c",
+   "service_name": "ops_center/bandit@1.13.1",
+   "alert_type": "dep_vulnerable",
+   "severity": "warning",
+   "status": "active",
+   "category": "dependencies",
+   "message": "ops_center: bandit 1.13.1 has active advisory EEF-CVE-2026-111101: HTTP/1.1 chunked request bodies made of 1-byte chunks amplify memory use in Bandit (+11 more advisory(ies) on this package)",
+   "first_failed_at": "2026-10-27T02:00:19",
+   "owner_slug": "ops_center",
+   "affected_slugs": [
+    "ops_center"
+   ],
+   "metadata": {
+    "ghsa_id": "EEF-CVE-2026-111101",
+    "cvss_score": null,
+    "cvss_rating": "unknown",
+    "package_name": "bandit",
+    "project_slug": "ops_center",
+    "tier": "notify",
+    "shadow": false,
+    "html_url": "https://github.com/mtrudel/bandit/security/advisories/GHSA-jwh3-j29h-qfmw"
+   }
+  },
+  {
+   "id": "83065057-e431-4781-9fbc-39820e483b0d",
+   "service_name": "ops_center/jose@1.11.12",
+   "alert_type": "dep_vulnerable",
+   "severity": "warning",
+   "status": "active",
+   "category": "dependencies",
+   "message": "ops_center: jose 1.11.12 has active advisory EEF-CVE-2026-65626: Bleichenbacher padding oracle in RSAES-PKCS1-v1_5 decryption in jose (+7 more advisory(ies) on this package)",
+   "first_failed_at": "2026-10-27T04:00:12",
+   "owner_slug": "ops_center",
+   "affected_slugs": [
+    "ops_center"
+   ],
+   "metadata": {
+    "ghsa_id": "EEF-CVE-2026-65626",
+    "cvss_score": null,
+    "cvss_rating": "unknown",
+    "package_name": "jose",
+    "project_slug": "ops_center",
+    "tier": "notify",
+    "shadow": false,
+    "html_url": "https://github.com/potatosalad/erlang-jose/security/advisories/GHSA-vwvr-f994-6j9j"
+   }
+  },
+  {
+   "id": "6fbe6444-7e65-4b96-9646-ee79235b0ef6",
+   "service_name": "ops_center/phoenix_html@4.3.0",
+   "alert_type": "dep_vulnerable",
+   "severity": "warning",
+   "status": "active",
+   "category": "dependencies",
+   "message": "ops_center: phoenix_html 4.3.0 has active advisory EEF-CVE-2026-117645: Phoenix.HTML vulnerable to attribute injection via unvalidated attribute names in attributes_escape/1",
+   "first_failed_at": "2026-10-31T02:30:07",
+   "owner_slug": "ops_center",
+   "affected_slugs": [
+    "ops_center"
+   ],
+   "metadata": {
+    "ghsa_id": "EEF-CVE-2026-117645",
+    "cvss_score": null,
+    "cvss_rating": "unknown",
+    "package_name": "phoenix_html",
+    "project_slug": "ops_center",
+    "tier": "notify",
+    "shadow": false,
+    "html_url": "https://cna.erlef.org/cves/CVE-2026-117645.html"
+   }
+  },
+  {
+   "id": "bcf2b75f-5dec-44bd-b097-fc7bdab0cf5c",
+   "service_name": "third_app/ash@3.34.6",
+   "alert_type": "dep_vulnerable",
+   "severity": "warning",
+   "status": "active",
+   "category": "dependencies",
+   "message": "third_app: ash 3.34.6 has active advisory EEF-CVE-2026-114214: Loading a through relationship with a limit of 1 in Ash ignores the through path and returns unrelated destination records (+1 more advisory(ies) on this package)",
+   "first_failed_at": "2026-10-26T06:00:01",
+   "owner_slug": "third_app",
+   "affected_slugs": [
+    "third_app"
+   ],
+   "metadata": {
+    "ghsa_id": "EEF-CVE-2026-114214",
+    "cvss_score": null,
+    "cvss_rating": "unknown",
+    "package_name": "ash",
+    "project_slug": "third_app",
+    "tier": "notify",
+    "shadow": false,
+    "html_url": "https://github.com/ash-project/ash/security/advisories/GHSA-g2h4-xp57-q863"
+   }
+  },
+  {
+   "id": "a3ae21fb-b5c9-4800-b2ab-16df270b69f2",
+   "service_name": "third_app/ash_authentication@4.15.0",
+   "alert_type": "dep_vulnerable",
+   "severity": "warning",
+   "status": "active",
+   "category": "dependencies",
+   "message": "third_app: ash_authentication 4.15.0 has active advisory EEF-CVE-2026-110826: AshAuthentication log_out_everywhere leaves sessions valid after a password reset or non-atomic password change",
+   "first_failed_at": "2026-11-04T06:45:10",
+   "owner_slug": "third_app",
+   "affected_slugs": [
+    "third_app"
+   ],
+   "metadata": {
+    "ghsa_id": "EEF-CVE-2026-110826",
+    "cvss_score": null,
+    "cvss_rating": "unknown",
+    "package_name": "ash_authentication",
+    "project_slug": "third_app",
+    "tier": "notify",
+    "shadow": false,
+    "html_url": "https://github.com/team-alembic/ash_authentication/security/advisories/GHSA-j6f8-qcj9-gh4r"
+   }
+  },
+  {
+   "id": "64ff1f3d-57e4-43f8-99b4-953d8a7337a7",
+   "service_name": "third_app/ash_postgres@2.13.1",
+   "alert_type": "dep_vulnerable",
+   "severity": "warning",
+   "status": "active",
+   "category": "dependencies",
+   "message": "third_app: ash_postgres 2.13.1 has active advisory EEF-CVE-2026-115635: AshPostgres returns another tenant's record for a skipped upsert when return_skipped_upsert? is set (+1 more advisory(ies) on this package)",
+   "first_failed_at": "2026-10-26T04:00:13",
+   "owner_slug": "third_app",
+   "affected_slugs": [
+    "third_app"
+   ],
+   "metadata": {
+    "ghsa_id": "EEF-CVE-2026-115635",
+    "cvss_score": null,
+    "cvss_rating": "unknown",
+    "package_name": "ash_postgres",
+    "project_slug": "third_app",
+    "tier": "notify",
+    "shadow": false,
+    "html_url": "https://github.com/ash-project/ash/security/advisories/GHSA-36hg-wwp2-fg8w"
+   }
+  },
+  {
+   "id": "8080e207-396e-4422-869f-f8d5c0508900",
+   "service_name": "third_app/assent@0.2.13",
+   "alert_type": "dep_vulnerable",
+   "severity": "warning",
+   "status": "acknowledged",
+   "category": "dependencies",
+   "message": "third_app: assent 0.2.13 has active advisory EEF-CVE-2026-117656: Unverified Sign in with Apple callback parameter can override verified ID token claims",
+   "first_failed_at": "2026-10-31T06:48:48",
+   "owner_slug": "third_app",
+   "affected_slugs": [
+    "third_app"
+   ],
+   "metadata": {
+    "ghsa_id": "EEF-CVE-2026-117656",
+    "cvss_score": null,
+    "cvss_rating": "unknown",
+    "package_name": "assent",
+    "project_slug": "third_app",
+    "tier": "notify",
+    "shadow": false,
+    "html_url": "https://github.com/pow-auth/assent/security/advisories/GHSA-9fr5-g44g-9526"
+   }
+  },
+  {
+   "id": "2a2ffa2e-b823-4162-bd05-7e709b639a0a",
+   "service_name": "third_app/bandit@1.13.1",
+   "alert_type": "dep_vulnerable",
+   "severity": "warning",
+   "status": "active",
+   "category": "dependencies",
+   "message": "third_app: bandit 1.13.1 has active advisory EEF-CVE-2026-111101: HTTP/1.1 chunked request bodies made of 1-byte chunks amplify memory use in Bandit (+11 more advisory(ies) on this package)",
+   "first_failed_at": "2026-10-27T01:45:19",
+   "owner_slug": "third_app",
+   "affected_slugs": [
+    "third_app"
+   ],
+   "metadata": {
+    "ghsa_id": "EEF-CVE-2026-111101",
+    "cvss_score": null,
+    "cvss_rating": "unknown",
+    "package_name": "bandit",
+    "project_slug": "third_app",
+    "tier": "notify",
+    "shadow": false,
+    "html_url": "https://github.com/mtrudel/bandit/security/advisories/GHSA-jwh3-j29h-qfmw"
+   }
+  },
+  {
+   "id": "87525728-7f7c-4812-8e8d-32c69af362ae",
+   "service_name": "third_app/hackney@4.7.4",
+   "alert_type": "dep_vulnerable",
+   "severity": "warning",
+   "status": "active",
+   "category": "dependencies",
+   "message": "third_app: hackney 4.7.4 has active advisory EEF-CVE-2026-115693: Custom cacerts or cacertfile do not restrict trust to the pinned CA in hackney (+4 more advisory(ies) on this package)",
+   "first_failed_at": "2026-10-27T05:15:24",
+   "owner_slug": "third_app",
+   "affected_slugs": [
+    "third_app"
+   ],
+   "metadata": {
+    "ghsa_id": "EEF-CVE-2026-115693",
+    "cvss_score": null,
+    "cvss_rating": "unknown",
+    "package_name": "hackney",
+    "project_slug": "third_app",
+    "tier": "notify",
+    "shadow": false,
+    "html_url": "https://github.com/benoitc/hackney/releases/tag/4.9.0"
+   }
+  },
+  {
+   "id": "c9dcaa7a-10d4-40ff-964f-9ad1666202e8",
+   "service_name": "third_app",
+   "alert_type": "error_rate_spike",
+   "severity": "info",
+   "status": "active",
+   "category": "application",
+   "message": "third_app error rate spiked to 11.8/min (118.0x baseline of 0.1/min)",
+   "first_failed_at": "2026-11-01T00:55:08",
+   "owner_slug": "third_app",
+   "affected_slugs": [
+    "third_app"
+   ],
+   "metadata": {
+    "tier": "dashboard",
+    "shadow": false
+   }
+  },
+  {
+   "id": "1e401595-8390-4ae4-aaa3-67422f9d0cac",
+   "service_name": "server3",
+   "alert_type": "host_updates_pending",
+   "severity": "warning",
+   "status": "active",
+   "category": "host_updates",
+   "message": "server3 has updates installed but not activated: running kernel 7.0.0-38-generic but 7.0.0-42-generic is installed; reboot required by linux-base, linux-image-7.0.0-42-generic; 17 service(s) still running superseded libraries (dbus.service, epmd.service, getty@tty1.service, multipathd.service, networkd-dispatcher.service) \u2014 these need a RESTART, not a reboot. Nothing is broken right now \u2014 schedule a drain and bounce. (2026-09-03: server4 sat 83 days behind on exactly this and died of a kernel bug the installed kernel had moved past.)",
+   "first_failed_at": "2026-10-27T17:49:22",
+   "owner_slug": null,
+   "affected_slugs": [],
+   "metadata": {
+    "server": "server3",
+    "tier": "notify",
+    "shadow": false
+   }
+  },
+  {
+   "id": "5b579cd6-10f6-4657-977d-f3fc616934a6",
+   "service_name": "server5",
+   "alert_type": "host_updates_pending",
+   "severity": "warning",
+   "status": "active",
+   "category": "host_updates",
+   "message": "server5 has updates installed but not activated: running kernel 7.0.0-38-generic but 7.0.0-42-generic is installed; reboot required by linux-image-7.0.0-42-generic; 17 service(s) still running superseded libraries (cron.service, dbus.service, haproxy.service, meilisearch.service, networkd-dispatcher.service) \u2014 these need a RESTART, not a reboot. Nothing is broken right now \u2014 schedule a drain and bounce. (2026-09-03: server4 sat 83 days behind on exactly this and died of a kernel bug the installed kernel had moved past.)",
+   "first_failed_at": "2026-10-27T17:49:23",
+   "owner_slug": null,
+   "affected_slugs": [
+    "coding_agent",
+    "blog",
+    "fusebox",
+    "other_app",
+    "example_app",
+    "ops_center",
+    "third_app"
+   ],
+   "metadata": {
+    "server": "server5",
+    "tier": "notify",
+    "shadow": false
+   }
+  },
+  {
+   "id": "d7d61b52-50ac-4c00-be15-59298cb61840",
+   "service_name": "host/server3/gdal@3.12.2+dfsg-1build2",
+   "alert_type": "host_vulnerable",
+   "severity": "warning",
+   "status": "active",
+   "category": "host_updates",
+   "message": "server3: gdal 3.12.2+dfsg-1build2 is affected by USN-8812-1 (fixed in 3.12.2+dfsg-1ubuntu0.1~esm1) \u2014 ESM/Ubuntu Pro only, apt upgrade will not install it",
+   "first_failed_at": "2026-09-26T05:15:01",
+   "owner_slug": null,
+   "affected_slugs": [],
+   "metadata": {
+    "cves": [
+     "CVE-2026-8084",
+     "CVE-2026-8086",
+     "CVE-2026-8087",
+     "CVE-2026-8088",
+     "CVE-2026-8212",
+     "CVE-2026-8213",
+     "CVE-2026-49014"
+    ],
+    "cvss_score": 7.4,
+    "cvss_rating": "Medium",
+    "server": "server3",
+    "tier": "notify",
+    "shadow": false,
+    "html_url": "https://ubuntu.com/security/notices/USN-8812-1"
+   }
+  },
+  {
+   "id": "52e283b8-e00d-4f17-a345-f6830aa6e37f",
+   "service_name": "vm2",
+   "alert_type": "project_node_stuck",
+   "severity": "critical",
+   "status": "acknowledged",
+   "category": "availability",
+   "message": "Project node node-b: [source-b] the box's own status payload is 1320.9h old (critical) \u2014 every progress/owed number the fleet is serving for this node describes then, not now. The reporter re-posts whatever status.json is in its rsync cache, so a failing pull looks like a fresh report carrying old content; reporter is fresh but the box's own last_run_at is 1320.9h old \u2014 the pull into scratch is failing and a cached status.json is being re-forwarded; no success in 1321.2h (critical); SSO login needed (VNC re-login) | [source-a] this node has no scheduler and nobody has run it in 1320.9h (critical) \u2014 it collects nothing until a human starts it, so this is owed work rather than a fault. Re-login at the VNC console, then start the run immediately (the SSO session dies after ~66 min idle); the report is fresh but the box's telemetry was already 79211.6 min old when we pulled it \u2014 either the box stopped producing or the pull into scratch is re-reading a cached file; SSO login needed (VNC re-login)",
+   "first_failed_at": "2026-09-10T13:34:06",
+   "owner_slug": null,
+   "affected_slugs": [],
+   "metadata": {
+    "tier": "notify",
+    "shadow": false
+   }
+  },
+  {
+   "id": "8bdc6bfb-dc35-49a1-9a71-980217d35b25",
+   "service_name": "vendor/asdf/currency",
+   "alert_type": "vendor_artifact_stale",
+   "severity": "info",
+   "status": "active",
+   "category": "host_updates",
+   "message": "asdf is pinned at v0.15.0, upstream is at v0.20.2 (not in the execution path)",
+   "first_failed_at": "2026-09-12T04:50:06",
+   "owner_slug": null,
+   "affected_slugs": [],
+   "metadata": {
+    "tier": "notify",
+    "shadow": false,
+    "in_execution_path": false
+   }
+  },
+  {
+   "id": "ad9ab43a-a4c2-4b43-9cba-18b89a78124f",
+   "service_name": "vendor/elixir/advisory",
+   "alert_type": "vendor_artifact_stale",
+   "severity": "info",
+   "status": "active",
+   "category": "host_updates",
+   "message": "elixir 1.19.6-otp-28: upstream publishes 4 advisory(ies) (worst: medium) \u2014 check the affected ranges against what we run (1 more are fixed at or below our pin, or waived, and not counted)",
+   "first_failed_at": "2026-09-12T04:50:05",
+   "owner_slug": null,
+   "affected_slugs": [],
+   "metadata": {
+    "advisory_ids": [
+     "GHSA-327h-97cv-59xg",
+     "GHSA-96q6-xhwp-fc8q",
+     "GHSA-rp5q-xqhq-926h",
+     "GHSA-w2h8-8x3g-278p"
+    ],
+    "tier": "notify",
+    "shadow": false,
+    "in_execution_path": true
+   }
+  },
+  {
+   "id": "e4f3f29a-0226-4cd8-b4b1-75eb2027148f",
+   "service_name": "vendor/elixir/currency",
+   "alert_type": "vendor_artifact_stale",
+   "severity": "info",
+   "status": "active",
+   "category": "host_updates",
+   "message": "elixir is pinned at 1.19.6-otp-28, upstream is at v1.20.5",
+   "first_failed_at": "2026-09-12T04:50:05",
+   "owner_slug": null,
+   "affected_slugs": [],
+   "metadata": {
+    "tier": "notify",
+    "shadow": false,
+    "in_execution_path": true
+   }
+  },
+  {
+   "id": "2f17f38f-1c82-4ebe-b3c5-b902ef0d5699",
+   "service_name": "vendor/erlang/advisory",
+   "alert_type": "vendor_artifact_stale",
+   "severity": "info",
+   "status": "active",
+   "category": "host_updates",
+   "message": "erlang 28.5.0.8: upstream publishes 1 advisory(ies) (worst: medium) \u2014 check the affected ranges against what we run (29 more are fixed at or below our pin, or waived, and not counted)",
+   "first_failed_at": "2026-10-15T04:50:04",
+   "owner_slug": null,
+   "affected_slugs": [],
+   "metadata": {
+    "advisory_ids": [
+     "GHSA-phm5-m6cj-5382"
+    ],
+    "tier": "notify",
+    "shadow": false,
+    "in_execution_path": true
+   }
+  },
+  {
+   "id": "de84e48a-b485-45e0-9e2b-fc855b3c98a1",
+   "service_name": "vendor/erlang/currency",
+   "alert_type": "vendor_artifact_stale",
+   "severity": "info",
+   "status": "active",
+   "category": "host_updates",
+   "message": "erlang is pinned at 28.5.0.8, upstream is at OTP-29.1.2",
+   "first_failed_at": "2026-09-12T04:50:05",
+   "owner_slug": null,
+   "affected_slugs": [],
+   "metadata": {
+    "tier": "notify",
+    "shadow": false,
+    "in_execution_path": true
+   }
+  },
+  {
+   "id": "b97c2f9c-baaf-4750-ae8b-24b07d1f6c74",
+   "service_name": "vendor/meilisearch/currency",
+   "alert_type": "vendor_artifact_stale",
+   "severity": "info",
+   "status": "active",
+   "category": "host_updates",
+   "message": "meilisearch is pinned at v1.12, upstream is at v1.56.1",
+   "first_failed_at": "2026-09-12T04:50:04",
+   "owner_slug": null,
+   "affected_slugs": [],
+   "metadata": {
+    "tier": "notify",
+    "shadow": false,
+    "in_execution_path": true
+   }
+  },
+  {
+   "id": "5a394406-6a1a-408b-9903-15b1c8346b52",
+   "service_name": "vendor/nodejs-build/currency",
+   "alert_type": "vendor_artifact_stale",
+   "severity": "info",
+   "status": "active",
+   "category": "host_updates",
+   "message": "nodejs-build is pinned at 22.23.2, upstream is at v26.13.0",
+   "first_failed_at": "2026-09-12T04:50:06",
+   "owner_slug": null,
+   "affected_slugs": [],
+   "metadata": {
+    "tier": "notify",
+    "shadow": false,
+    "in_execution_path": true
+   }
+  },
+  {
+   "id": "2f8ed2ed-58dc-471d-beb4-2121a7537079",
+   "service_name": "vendor/nodejs-tool/currency",
+   "alert_type": "vendor_artifact_stale",
+   "severity": "info",
+   "status": "active",
+   "category": "host_updates",
+   "message": "nodejs-tool is pinned at 22.23.2, upstream is at v26.13.0",
+   "first_failed_at": "2026-09-12T04:50:06",
+   "owner_slug": null,
+   "affected_slugs": [],
+   "metadata": {
+    "tier": "notify",
+    "shadow": false,
+    "in_execution_path": true
+   }
+  }
+ ]
+}

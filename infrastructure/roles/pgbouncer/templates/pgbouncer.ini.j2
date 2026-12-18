@@ -1,0 +1,39 @@
+%include /etc/pgbouncer/databases.ini
+
+[pgbouncer]
+listen_addr = {{ pgbouncer_listenAddresses | default('127.0.0.1,' + (pgbouncer_bridge_ip | default(fc_bridge_ip | default('172.20.1.1')))) }}
+listen_port = 6432
+auth_type = scram-sha-256
+auth_file = /etc/pgbouncer/userlist.txt
+admin_users = postgres
+pool_mode = transaction
+max_client_conn = {{ pgbouncer_max_client_conn }}
+default_pool_size = 50
+min_pool_size = 5
+reserve_pool_size = 20
+reserve_pool_timeout = 3
+server_idle_timeout = 600
+server_reset_query = DISCARD ALL
+server_check_query = SELECT 1
+server_check_delay = 30
+
+; --- Dead-peer reaping (2026-08-08 incident) ---
+; A Firecracker VM is killed abruptly on every swap, so its client sockets are
+; never FIN'd and PgBouncer keeps them ESTABLISHED. Each example_app deploy leaked
+; ~100-200 client slots; over 57 days server4 reached max_client_conn (1000/1000,
+; ~796 held by VMs that no longer existed). Live replicas could then not obtain a
+; connection, example_app /health blocked ~4s against HAProxy's 3s check timeout,
+; both servers flapped DOWN together and app.example.com served 503.
+;
+; Linux defaults (keepidle 7200s, keepintvl 75s, keepcnt 9) only reap a dead peer
+; after ~2h11m, and empirically did not reap these at all. These values close a
+; dead peer in ~300 + 3*30 = ~6.5 minutes, well inside a deploy cadence.
+; NOTE: pgbouncer applies these to BOTH client and server sockets; they are
+; keepalives only and do not disconnect a live-but-idle client (that would be
+; client_idle_timeout, deliberately left off so healthy Ecto pools are untouched).
+tcp_keepalive = 1
+tcp_keepidle = 300
+tcp_keepintvl = 30
+tcp_keepcnt = 3
+logfile = /var/log/pgbouncer/pgbouncer.log
+pidfile = /var/run/pgbouncer/pgbouncer.pid

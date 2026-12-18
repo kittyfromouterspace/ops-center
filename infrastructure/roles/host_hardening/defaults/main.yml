@@ -1,0 +1,51 @@
+---
+# B-2719 (platform-hardening epic B-2709, finding H7): kernel hardening sysctls.
+#
+# Scope: everything that is NOT networking-plane plumbing. Networking keys
+# (ip_forward, rp_filter, redirects, bridge-nf-call-*, mptcp) belong to
+# roles/host-network-params; vm.swappiness to roles/common; ip_nonlocal_bind to
+# the proxy roles. No key here may also be set by another role — sysctl.d
+# applies files in lexical order and the LAST writer silently wins.
+#
+# Deliberately NOT set:
+#   * kernel.unprivileged_userns_clone / user.max_user_namespaces — rootless
+#     Podman (roles/firecracker_image bakes guest images with it) needs user
+#     namespaces.
+#   * `lockdown=` on the kernel cmdline — requires signed modules and breaks
+#     DKMS/unsigned OpenZFS.
+#
+# One-way keys (cannot be lowered again until reboot): kernel.kexec_load_disabled,
+# kernel.unprivileged_bpf_disabled=1. Rolling one back means remove the line
+# AND reboot.
+host_hardening_sysctls:
+  # Hide kernel pointers from everyone, root included (defeats KASLR leaks).
+  kernel.kptr_restrict: 2
+  # dmesg readable by CAP_SYSLOG only.
+  kernel.dmesg_restrict: 1
+  # ptrace only of descendants (root keeps CAP_SYS_PTRACE: gdb/strace as root
+  # still work). 2 would break root attach too.
+  kernel.yama.ptrace_scope: 1
+  # No unprivileged eBPF. Falco's modern_ebpf driver runs as root — unaffected.
+  kernel.unprivileged_bpf_disabled: 1
+  # Constant blinding for every JIT'd BPF program (KSPP). Watch Falco's
+  # drop counters after rollout; fall back to 1 only with evidence.
+  net.core.bpf_jit_harden: 2
+  # No kexec from the running OS (blocks a kexec-based persistence path).
+  # ZFSBootMenu, if adopted later, kexecs from ITS OWN kernel — unaffected.
+  kernel.kexec_load_disabled: 1
+  # SysRq: sync (16) + remount-ro (32) + reboot (128) only — keeps the
+  # rescue-reboot escape hatch, drops the dangerous rest.
+  kernel.sysrq: 176
+  # O_CREAT protections in world-writable sticky dirs (/tmp, /var/tmp).
+  fs.protected_fifos: 2
+  fs.protected_regular: 2
+  # No core dumps from setuid programs.
+  fs.suid_dumpable: 0
+  # Network keys host-network-params does NOT set (it owns the `all.*`
+  # redirect keys; these are the `default.*`/source-route complements).
+  net.ipv4.conf.all.accept_source_route: 0
+  net.ipv4.conf.default.accept_source_route: 0
+  net.ipv4.conf.default.accept_redirects: 0
+  net.ipv4.conf.default.send_redirects: 0
+  net.ipv4.icmp_echo_ignore_broadcasts: 1
+  net.ipv4.icmp_ignore_bogus_error_responses: 1

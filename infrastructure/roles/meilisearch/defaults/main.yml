@@ -1,0 +1,67 @@
+---
+# B-3118: set false in a host's host_vars to RETIRE Meilisearch there. The role
+# then stops + disables the unit, removes its quadlet and env file, and does
+# nothing else (tasks/retire.yml). It never destroys data: the ZFS dataset is
+# removed by dropping it from `zfs_datasets` and a deliberate `zfs destroy`.
+# ops_center's managed-service seed (lib/ops_center/release.ex @meili_hosts) and
+# its topology test read this same flag, so the watch-list follows it.
+meilisearch_enabled: true
+
+meilisearch_version: "v1.12"
+meilisearch_image: "docker.io/getmeili/meilisearch:{{ meilisearch_version }}"
+meilisearch_container_name: "meilisearch"
+meilisearch_data_dir: "/var/lib/meilisearch/data"
+# Meili host role:
+#   `primary` (default) — builds + serves its own dataset at meilisearch_data_dir.
+#   `replica` (B-195)   — serves a ZFS CLONE of snapshots replicated from the
+#                         primary, mounted at the live dir (fusebox `adopt_meili`
+#                         re-clones + restarts). Flip a host (host_var) ONLY at the
+#                         watched cutover, once its clone dataset exists.
+#   `build` (B-264/B-267) — a BUILD-DEDICATED standalone indexer on a build host.
+#                         Builds its own dataset like `primary` but is NOT wired
+#                         into any serving HAProxy pool: the role skips the serving
+#                         peer-fact + the HAProxy backend. Sized for indexing
+#                         (build_hosts.yml), never a fan-out target. Shard/federate
+#                         detail is B-267.
+# Default keeps every host on the legacy per-node local path.
+meilisearch_role: primary
+meilisearch_replica_live_data_dir: "/var/lib/meilisearch-live/data"
+# The data dir the container actually mounts (role-resolved).
+meilisearch_container_data_dir: "{{ meilisearch_replica_live_data_dir if meilisearch_role == 'replica' else meilisearch_data_dir }}"
+# B-094: on-demand snapshots (POST /snapshots) land here on the host so fusebox
+# can content-address + distribute them. NOT Meilisearch's auto-schedule — the
+# example_app snapshot worker triggers them after compaction.
+meilisearch_snapshot_dir: "/var/lib/meilisearch/snapshots"
+meilisearch_container_port: 7701
+meilisearch_haproxy_port: 7700
+# Meilisearch's primary indexing-speed knob: the in-RAM build budget before it
+# flushes/merges to disk. 1GiB starved indexing on the ~9M-doc trademarks index
+# (task queue backed up while CPU <1 core + disk ~8% — latency-bound on tiny
+# merges, 2026-06-15). Raised to 4GiB default; server5 overrides to 8GiB (more
+# headroom). Keep conservative on memory-contended hosts — server4 also runs the
+# build + ingest VMs. This is a hard cap meili allocates during indexing bursts.
+meilisearch_max_indexing_memory: "4GiB"
+# Intra-task indexing parallelism (default ~half cores). meili was using <1 of
+# 12 cores while memory-starved; with more memory, more threads engage.
+meilisearch_max_indexing_threads: 8
+# OOM guard (2026-06-23): cgroup memory ceilings on the Meili container so it can
+# NEVER OOM the host. MemoryHigh = soft (the kernel reclaims Meili's evictable
+# index mmap — most of its RSS — before the host is endangered, throttling rather
+# than killing); MemoryMax = hard backstop. Because the bulk of Meili's RSS is the
+# mmap'd index (reclaimable page-cache, not committed), these bound runaway
+# *anonymous* growth (indexing bursts = MEILI_MAX_INDEXING_MEMORY) without
+# starving the index cache in normal operation. Frontend default reserves ~40 GiB
+# of a 62 GiB compute host for the app VMs + Postgres; build hosts override (more
+# for the indexer — see build_hosts.yml). Paired with zram swap (common role) as
+# the anonymous-spike relief valve. See runbook meilisearch.md §Memory pressure.
+meilisearch_memory_high: "16G"
+meilisearch_memory_max: "22G"
+meilisearch_http_payload_size_limit: "200MB"
+meilisearch_log_level: "warn"
+# B-094 Phase 2 (cutover 2026-06-07): each node builds its own index from S3
+# parquet and HAProxy serves both containers active/active. Validated via Phase 1
+# dual-run (2075/2075 partitions on both nodes, 0.003% doc lag, sustained).
+# true is the declared steady state — flipping back to false would re-demote
+# meili-peer to `backup`; the legacy host-to-host standby sync is gone entirely
+# (Phase 3) and cannot be resurrected from this role.
+meilisearch_per_node_index: true

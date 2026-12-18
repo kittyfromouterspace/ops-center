@@ -1,0 +1,109 @@
+---
+# Cleanup playbook: removes all bare-metal app artifacts after migrating to VMs.
+#
+# WARNING: Only run this AFTER the VM deployment is stable and verified!
+# Keep the old setup as a fallback for at least a few days.
+#
+# What this removes:
+# - ops_center user account and home directory (source code, .asdf, venvs, build artifacts)
+# - Old systemd service files (ops_center.service)
+# - Sudoers entries
+# - Build tools installed on the host (erlang, elixir, nodejs, npm)
+# - Other project user accounts
+#
+# What this does NOT touch:
+# - Firecracker VMs and images
+# - Database (PostgreSQL, Patroni, PgBouncer)
+# - Infrastructure services (HAProxy, WireGuard, VictoriaLogs, Fusebox)
+
+- name: Clean up host after VM migration
+  hosts: all
+  become: true
+  pre_tasks:
+    - name: Load secrets
+      ansible.builtin.include_vars:
+        file: "{{ playbook_dir }}/../group_vars/vault.yml"
+      tags: [always]
+  tasks:
+    - name: Verify OpsCenter VM is running
+      ansible.builtin.shell: "fusebox-ctl status ops-center | grep -q running"
+      register: vm_check
+      failed_when: vm_check.rc != 0
+      changed_when: false
+
+    - name: Stop and disable old ops_center systemd service
+      ansible.builtin.systemd:
+        name: ops_center
+        state: stopped
+        enabled: false
+      ignore_errors: true
+
+    - name: Remove old ops_center systemd service file
+      ansible.builtin.file:
+        path: /etc/systemd/system/ops_center.service
+        state: absent
+
+    - name: Remove ops_center sudoers file
+      ansible.builtin.file:
+        path: /etc/sudoers.d/ops_center
+        state: absent
+
+    - name: Remove ops_center user and home directory
+      ansible.builtin.user:
+        name: ops_center
+        state: absent
+        remove: true
+      ignore_errors: true
+
+    - name: Remove leftover ops_center home directory
+      ansible.builtin.file:
+        path: /home/ops_center
+        state: absent
+
+    - name: Remove project user accounts
+      ansible.builtin.user:
+        name: "{{ item.key }}"
+        state: absent
+        remove: true
+      loop: "{{ projects | default({}) | dict2items }}"
+      when: item.key != 'ops_center'
+      ignore_errors: true
+
+    - name: Remove build tools from host
+      ansible.builtin.apt:
+        name:
+          - erlang
+          - elixir
+          - nodejs
+          - npm
+          - inotify-tools
+        state: absent
+        autoremove: true
+      ignore_errors: true
+
+    - name: Remove Erlang apt repository
+      ansible.builtin.file:
+        path: /etc/apt/sources.list.d/rabbitmq_rabbitmq-erlang.list
+        state: absent
+      ignore_errors: true
+
+    - name: Remove NodeSource apt repository
+      ansible.builtin.file:
+        path: /etc/apt/sources.list.d/nodesource.list
+        state: absent
+      ignore_errors: true
+
+    - name: Reload systemd
+      ansible.builtin.systemd:
+        daemon_reload: true
+
+    - name: Clean up old images (keep last 5)
+      ansible.builtin.shell: "fusebox-ctl cleanup --keep 5"
+      changed_when: true
+
+    - name: Report cleanup complete
+      ansible.builtin.debug:
+        msg: |
+          Host cleanup complete for {{ inventory_hostname }}.
+          Removed: ops_center user, build tools, old systemd services.
+          Kept: Firecracker VMs, database, infrastructure services.

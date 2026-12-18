@@ -1,0 +1,48 @@
+---
+# Build container defaults
+build_vm_ip: "172.20.1.17"
+build_vm_memory: 12288
+build_vm_cpus: 4
+
+# Toolchain versions (must match build_agent/lib/build_agent/build_pipeline.ex)
+build_erlang_version: "28.5.0.8"
+build_elixir_version: "1.20.5-otp-28"
+build_nodejs_version: "22.23.2"
+
+# asdf version
+build_asdf_version: "v0.15.0"
+
+# Image sizing
+build_container_image_size_mb: 10240
+build_container_force_rebuild: false
+
+# Sidecar cache volume — build_agent's persistent /build/_build (+ .hex/.mix,
+# .asdf, ssh), attached to the VM as /dev/vdb. It caches `_build` for the WHOLE
+# fleet plus per-build release staging, so it must comfortably exceed that
+# working set: undersizing it caused B-137 (2026-06-09) — a momentary ENOSPC
+# during `mix release` truncated the 56 MB erts `beam.smp` to 0 bytes.
+#
+# B-188 (build-agent-zfs-native): the cache is now a ZFS **zvol**, not the loose
+# build_agent_cache.ext4 file. The zvol is created/sized by roles/zfs
+# (host_vars zfs_zvols); this role only mkfs.ext4-labels it if raw. Benefits:
+# snapshot/`send`-able (B-185 host evacuation), no loop-mount corruption footgun
+# (2026-05-22), and non-sparse reservation that structurally kills the B-137
+# ENOSPC class. The old grow-on-file (B-140) + dd-create logic is retired —
+# size lives in roles/zfs.
+build_cache_device: /dev/zvol/rpool/build/cache
+build_cache_label: build-cache
+
+# GitHub org for cloning repos
+github_org: "your-org"
+
+# Per-project deploy keys for the build VM.
+# Each entry creates an SSH host alias (github-<slug>) and a git URL rewrite
+# so mix.exs deps using github: "org/repo" resolve via the correct deploy key.
+# Deploy key files are stored on the host at /var/lib/firecracker/deploy_key_<slug>.
+build_deploy_keys:
+  - slug: ops_center
+    repo: "your-org/ops_center"
+  - slug: ops_center_runtime
+    repo: "your-org/ops_center_runtime"
+  - slug: example_app
+    repo: "your-org/example_app"

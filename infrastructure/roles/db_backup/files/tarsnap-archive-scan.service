@@ -1,0 +1,10 @@
+[Unit]
+Description=Scan Tarsnap for the newest archive (B-840 offsite verification)
+# Independent of db-backup on purpose: the point is to verify the FAR END, not
+# to trust the local job's own account of itself.
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/bin/tarsnap-archive-scan
+Nice=10
+IOSchedulingClass=idle

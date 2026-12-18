@@ -1,0 +1,14 @@
+# Managed by Ansible — ssh_hardening role
+# Build a DEDUPLICATED port list. ansible_port and ssh_transition_port are often
+# the same value (e.g. both 22 during a migration); emitting ListenStream twice
+# for one port makes the second bind fail EADDRINUSE and the whole socket unit
+# lands in a failed state with NO listener (the 2026-06-10 B-119 lockout).
+[Socket]
+ListenStream=
+{% set ports = [ssh_port | int] %}
+{% if ansible_port is defined and (ansible_port | int) not in ports %}{{ ports.append(ansible_port | int) or "" }}{% endif %}
+{% if ssh_transition_port is defined and (ssh_transition_port | int) not in ports %}{{ ports.append(ssh_transition_port | int) or "" }}{% endif %}
+{% for p in ports %}
+ListenStream=0.0.0.0:{{ p }}
+ListenStream=[::]:{{ p }}
+{% endfor %}

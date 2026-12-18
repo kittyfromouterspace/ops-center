@@ -1,0 +1,186 @@
+#!/bin/bash
+# pgbouncer-userlist-sync — the SINGLE writer of /etc/pgbouncer/userlist.txt.
+#
+# Prints UNCHANGED or CHANGED on stdout. A non-zero exit means it refused to
+# write; the existing userlist is left untouched in that case (fail closed —
+# a half-written userlist locks every client out of every database).
+#
+# ---------------------------------------------------------------------------
+# WHY THIS EXISTS (B-157, then B-1148)
+#
+# B-157 (2026-06-13): the userlist used to be templated from `vault_postgres_users`,
+# so PgBouncer's stored SCRAM verifiers could drift from the roles' ACTUAL
+# passwords in pg_authid. Fix: generate the userlist FROM pg_authid, so the two
+# cannot drift. That property is preserved here and must not be regressed.
+#
+# B-1148 (2026-08-17): generating purely from pg_authid is necessary but NOT
+# sufficient, because a stored SCRAM *verifier* is a client-authentication
+# credential only. PgBouncer cannot use a verifier to log in to PostgreSQL —
+# for the server side it must either replay the client's SCRAM keys captured
+# during that client's login ("pass-through"), or hold the PLAIN-TEXT password.
+# When pass-through does not yield keys for a user, every server login fails
+# with:
+#
+#   cannot do SCRAM authentication: password is SCRAM secret but client
+#   authentication did not provide SCRAM keys
+#   -> the client sees: server login failed: wrong password type
+#
+# That is a TOTAL outage for that role, and it is invisible to a verifier-vs-
+# pg_authid comparison because the verifier is perfectly correct. a chat server sat
+# in exactly this state for 9 days (2026-08-09 -> 2026-08-17): chat.example.com
+# accepted TCP + TLS on 5222/5223 and served a valid cert, but no XMPP user
+# could log in, because it authenticates its users out of Postgres.
+#
+# So: users listed in `pgbouncer_plaintext_auth_users` get their plain-text
+# password written to the userlist instead of the verifier. Their server-side
+# login then needs no pass-through at all.
+#
+# The anti-drift property of B-157 survives: before substituting a plain-text
+# password we VERIFY it against that role's live pg_authid SCRAM verifier
+# (PBKDF2 -> ClientKey -> StoredKey / ServerKey). A plain-text password that no
+# longer matches the database is a hard error, not a silent lockout.
+# ---------------------------------------------------------------------------
+
+set -euo pipefail
+
+USERLIST=/etc/pgbouncer/userlist.txt
+PLAINTEXT=/etc/pgbouncer/userlist-plaintext.tsv
+
+if [ "$(id -u)" -eq 0 ]; then
+    psql_cmd=(sudo -u postgres psql)
+else
+    psql_cmd=(psql)
+fi
+
+authid="$(mktemp)"
+merged="$(mktemp)"
+trap 'rm -f "$authid" "$merged"' EXIT
+
+# pg_authid is replicated, so every DB node can regenerate its own userlist
+# locally — no dependency on being the leader.
+"${psql_cmd[@]}" -X -tAc \
+    "select '\"' || rolname || '\" \"' || rolpassword || '\"' from pg_authid where rolcanlogin and rolpassword is not null order by rolname" \
+    > "$authid"
+
+if [ ! -s "$authid" ]; then
+    echo "pg_authid returned no login roles — is PostgreSQL up? Refusing to write an empty userlist." >&2
+    exit 1
+fi
+
+# Merge in the plain-text entries (if any), verifying each against pg_authid.
+# Secrets are passed by FILE PATH, never on argv — /proc/<pid>/cmdline is world
+# readable (manifest R12).
+python3 - "$authid" "$PLAINTEXT" > "$merged" <<'PYTHON'
+import base64
+import hashlib
+import hmac
+import os
+import re
+import sys
+
+authid_path, plaintext_path = sys.argv[1], sys.argv[2]
+
+LINE = re.compile(r'^"([^"]*)" "(.*)"$')
+
+
+def read_authid(path):
+    entries = []
+    with open(path, encoding="utf-8") as fh:
+        for raw in fh:
+            line = raw.rstrip("\n")
+            if not line.strip():
+                continue
+            m = LINE.match(line)
+            if not m:
+                sys.exit("unparseable pg_authid line in generated userlist")
+            entries.append((m.group(1), m.group(2)))
+    return entries
+
+
+def read_plaintext(path):
+    # TSV: <rolname>\t<plain-text password>. Tab-separated so no quoting rules
+    # apply to the password; split on the FIRST tab only.
+    creds = {}
+    if not os.path.exists(path):
+        return creds
+    with open(path, encoding="utf-8") as fh:
+        for raw in fh:
+            line = raw.rstrip("\n")
+            if not line.strip() or line.lstrip().startswith("#"):
+                continue
+            if "\t" not in line:
+                sys.exit("malformed line in %s (expected <user>TAB<password>)" % path)
+            name, password = line.split("\t", 1)
+            creds[name] = password
+    return creds
+
+
+def scram_matches(password, verifier):
+    """True if `password` is the plain text behind this pg_authid SCRAM verifier.
+
+    Verifier shape: SCRAM-SHA-256$<iterations>:<salt_b64>$<storedkey_b64>:<serverkey_b64>
+    NOTE: SCRAM specifies SASLprep on the password. Every fleet password is
+    ASCII, for which SASLprep is the identity, so it is not applied here. A
+    non-ASCII password would fail this check loudly rather than silently — which
+    is the correct direction to fail.
+    """
+    prefix = "SCRAM-SHA-256$"
+    if not verifier.startswith(prefix):
+        return False
+    try:
+        params, keys = verifier[len(prefix):].split("$", 1)
+        iterations, salt_b64 = params.split(":", 1)
+        stored_b64, server_b64 = keys.split(":", 1)
+        salt = base64.b64decode(salt_b64)
+        salted = hashlib.pbkdf2_hmac(
+            "sha256", password.encode("utf-8"), salt, int(iterations)
+        )
+        client_key = hmac.new(salted, b"Client Key", hashlib.sha256).digest()
+        stored_key = hashlib.sha256(client_key).digest()
+        server_key = hmac.new(salted, b"Server Key", hashlib.sha256).digest()
+    except (ValueError, TypeError):
+        return False
+    return hmac.compare_digest(stored_key, base64.b64decode(stored_b64)) and \
+        hmac.compare_digest(server_key, base64.b64decode(server_b64))
+
+
+entries = read_authid(authid_path)
+creds = read_plaintext(plaintext_path)
+known = {name for name, _ in entries}
+
+# Fail closed: a declared plain-text user with no login role is a provisioning
+# ordering bug (the role must exist before PgBouncer can authenticate it).
+for name in sorted(creds):
+    if name not in known:
+        sys.exit(
+            "plain-text auth declared for '%s' but it has no login role in "
+            "pg_authid — create the role first" % name
+        )
+
+out = []
+for name, secret in entries:
+    if name in creds:
+        if not scram_matches(creds[name], secret):
+            sys.exit(
+                "plain-text password for '%s' does NOT match its pg_authid "
+                "verifier — refusing to write a userlist that would lock it "
+                "out. Rotate the vault entry and the role together." % name
+            )
+        # PgBouncer's userlist quoting: a literal " is doubled.
+        secret = creds[name].replace('"', '""')
+    out.append('"%s" "%s"' % (name, secret))
+
+sys.stdout.write("\n".join(out) + "\n")
+PYTHON
+
+if [ ! -s "$merged" ]; then
+    echo "merge produced an empty userlist — refusing to write." >&2
+    exit 1
+fi
+
+if cmp -s "$merged" "$USERLIST" 2>/dev/null; then
+    echo UNCHANGED
+else
+    install -o postgres -g postgres -m 0640 "$merged" "$USERLIST"
+    echo CHANGED
+fi

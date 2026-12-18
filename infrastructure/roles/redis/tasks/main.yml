@@ -1,0 +1,72 @@
+---
+# B-3118 pattern: a host with `redis_enabled: false` only gets the
+# retirement tasks; `end_host` then skips the rest of THIS play.
+- name: Retire redis on this host
+  ansible.builtin.include_tasks: retire.yml
+  when: not (redis_enabled | bool)
+
+- name: Stop here on a host where redis is retired
+  ansible.builtin.meta: end_host
+  when: not (redis_enabled | bool)
+
+- name: Create redis data directory
+  ansible.builtin.file:
+    path: "{{ redis_data_dir }}"
+    state: directory
+    owner: root
+    group: root
+    mode: "0755"
+
+- name: Set primary fc-bridge IP fact
+  ansible.builtin.set_fact:
+    redis_primary_hostname: "{{ groups['compute'] | first }}"
+    redis_primary_fc_ip: >-
+      {{ hostvars[groups['compute'] | first]['fc_bridge_ip'] }}
+
+- name: Pull redis container image
+  containers.podman.podman_image:
+    name: "{{ redis_image }}"
+
+- name: Create redis systemd container unit
+  ansible.builtin.template:
+    src: redis.container.j2
+    dest: "/etc/containers/systemd/{{ redis_container_name }}.container"
+    owner: root
+    group: root
+    mode: "0644"
+  notify: Restart redis container
+
+- name: Remove hand-applied set-property memory drop-ins (superseded by the quadlet)
+  ansible.builtin.file:
+    path: "/etc/systemd/system.control/{{ redis_container_name }}.service.d/{{ item }}"
+    state: absent
+  loop:
+    - 50-MemoryHigh.conf
+    - 50-MemoryMax.conf
+  notify: Restart redis container
+
+- name: Reload systemd and start redis
+  ansible.builtin.systemd:
+    daemon_reload: true
+    name: "{{ redis_container_name }}.service"
+    state: started
+    enabled: true
+
+- name: Create HAProxy redis config directory
+  ansible.builtin.file:
+    path: /etc/haproxy/services.d
+    state: directory
+    owner: fusebox
+    group: fusebox
+    mode: "0775"
+  tags: [redis-haproxy]
+
+- name: Deploy HAProxy redis frontend config
+  ansible.builtin.template:
+    src: redis-haproxy.cfg.j2
+    dest: /etc/haproxy/services.d/redis.cfg
+    owner: fusebox
+    group: fusebox
+    mode: "0644"
+  notify: Reassemble and reload haproxy
+  tags: [redis-haproxy]

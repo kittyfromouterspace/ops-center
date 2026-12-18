@@ -1,0 +1,6 @@
+---
+- name: Restart floating-ip
+  ansible.builtin.systemd_service:
+    name: floating-ip
+    state: restarted
+    daemon_reload: true

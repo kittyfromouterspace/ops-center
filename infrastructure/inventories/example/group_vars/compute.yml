@@ -1,0 +1,42 @@
+---
+# EXAMPLE group_vars (compute). Copy into your private mgmt fork and adapt.
+ansible_user: ops-admin
+ansible_python_interpreter: /usr/bin/python3
+
+host_capabilities: [firecracker, fusebox, haproxy_serve, meili_serve, postgres]
+
+victorialogs_syslog_listen: "{{ wireguard_ip }}:5140"
+
+haproxy_forwarded_headers: true
+
+server_id: "{{ inventory_hostname_short }}"
+subnet: "10.80.{{ server_id.split('.')[3] }}.0/24"
+
+wireguard_port: 51820
+postgresql_version: 17
+postgresql_max_connections: 500
+postgresql_shared_buffers: "8GB"
+postgresql_effective_cache_size: "32GB"
+postgresql_work_mem: "32MB"
+postgresql_maintenance_work_mem: "512MB"
+
+elixir_version: "1.20.5"
+erlang_version: "29.1.2"
+node_version: "22"
+
+admin_ssh_keys: []
+
+ssh_port: 22
+
+firewall_extra_service_ports: []
+
+fusebox_cookie: "{{ vault_fusebox_mgmt_cookie }}"
+fusebox_mgmt_ip: "{{ wireguard_ip }}"
+fusebox_cluster: "mgmt"
+fusebox_role: "compute"
+fusebox_http_bind_ip: "{{ fc_bridge_ip | default('172.20.1.1') }}"
+fusebox_build_vm_ip: "172.20.1.11"
+fusebox_ops_center_heartbeat_url: "https://ops.example.org/api/internal/heartbeat"
+fusebox_ops_center_heartbeat_public_url: ""
+fusebox_pool_sizes: ""
+fusebox_victorialogs_url: "http://{{ fc_bridge_ip }}:9428"

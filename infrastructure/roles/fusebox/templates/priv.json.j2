@@ -1,0 +1,12 @@
+{{ {
+  "data_root": fusebox_priv_data_root,
+  "scratch_roots": fusebox_priv_scratch_roots,
+  "zfs_prefixes": (fusebox_priv_zfs_prefixes
+                   or ([fusebox_priv_detected_dataset.stdout | trim]
+                       if (fusebox_priv_detected_dataset.rc | default(1)) == 0
+                          and (fusebox_priv_detected_dataset.stdout | default('') | trim) != ''
+                       else []))
+                  + fusebox_priv_zfs_extra_prefixes,
+  "firecracker_bin": fusebox_priv_firecracker_bin,
+  "vm_require_nonroot": fusebox_priv_vm_require_nonroot | bool
+} | to_nice_json }}

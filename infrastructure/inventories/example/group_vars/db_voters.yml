@@ -1,0 +1,35 @@
+---
+# EXAMPLE group_vars (db_voters). Copy into your private mgmt fork and adapt.
+ansible_user: ops-admin
+ansible_python_interpreter: /usr/bin/python3
+ssh_port: 22
+wireguard_port: 51820
+
+host_capabilities: [postgres_voter, tarsnap_backup]
+
+patroni_nofailover: true
+patroni_nosync: true
+patroni_noloadbalance: true
+
+postgresql_version: 17
+
+postgresql_local_parameters:
+  shared_buffers: "512MB"
+  effective_cache_size: "1536MB"
+  work_mem: "8MB"
+  maintenance_work_mem: "128MB"
+  hot_standby_feedback: "on"
+  max_standby_streaming_delay: "900s"
+
+host_facts_reporter_units:
+  - patroni.service
+  - falco-modern-bpf.service
+
+db_backup_tarsnap_leader_only: false
+
+patroni_pgbouncer_callbacks: false
+
+victorialogs_local: false
+victorialogs_remote_host: "10.80.1.1"
+
+common_journald_system_max_use: 200M

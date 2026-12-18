@@ -1,0 +1,91 @@
+---
+# Deploy systemd services that bring infrastructure up automatically after reboot.
+#
+# This playbook configures:
+#   1. PgBouncer pidfile directory (tmpfiles.d)
+#   2. Cluster networks service (VXLAN overlays)
+#   3. Per-project VM services (auto-start VMs with env + app init)
+#   4. Build VM service (already exists, ensure enabled)
+#
+# Usage:
+#   ansible-playbook playbooks/setup-boot-services.yml
+#
+# After running, a server reboot will automatically bring up:
+#   WireGuard → fc-bridge → cluster networks → PgBouncer → VMs → apps
+
+- name: Deploy boot services for infrastructure auto-recovery
+  hosts: compute
+  become: true
+  pre_tasks:
+    - name: Load project configuration
+      ansible.builtin.include_vars:
+        file: "{{ playbook_dir }}/../group_vars/all.yml"
+
+    - name: Load secrets
+      ansible.builtin.include_vars:
+        file: "{{ playbook_dir }}/../group_vars/vault.yml"
+      tags: [always]
+
+  vars:
+    server_index: "{{ groups['compute'].index(inventory_hostname) + 1 }}"
+
+  tasks:
+    # --- PgBouncer tmpfiles.d ---
+    - name: Ensure PgBouncer pidfile directory survives reboot
+      ansible.builtin.copy:
+        content: "d /var/run/pgbouncer 0755 postgres postgres -\n"
+        dest: /etc/tmpfiles.d/pgbouncer.conf
+        owner: root
+        group: root
+        mode: "0644"
+
+    # --- Cluster Networks Service ---
+    - name: Deploy cluster networks setup script
+      ansible.builtin.template:
+        src: "{{ playbook_dir }}/../roles/firecracker/templates/cluster-networks.sh.j2"
+        dest: /usr/local/bin/cluster-networks-setup
+        owner: root
+        group: root
+        mode: "0755"
+
+    - name: Deploy cluster networks systemd service
+      ansible.builtin.template:
+        src: "{{ playbook_dir }}/../roles/firecracker/templates/cluster-networks.service.j2"
+        dest: /etc/systemd/system/cluster-networks.service
+        owner: root
+        group: root
+        mode: "0644"
+      notify: Reload systemd
+
+    - name: Enable cluster networks service
+      ansible.builtin.systemd:
+        name: cluster-networks
+        enabled: true
+        daemon_reload: true
+
+    # --- VM Post-Start Script ---
+    - name: Deploy VM post-start script
+      ansible.builtin.template:
+        src: "{{ playbook_dir }}/../roles/firecracker/templates/vm-post-start.sh.j2"
+        dest: /usr/local/bin/vm-post-start
+        owner: root
+        group: root
+        mode: "0755"
+
+    # --- Per-Project VM Services ---
+    # Per-project static systemd VM services were retired 2026-04-04 when
+    # Fusebox took over VM lifecycle. Fusebox.Autostart re-adopts VMs from
+    # `/var/lib/firecracker/instances/<vm>/recovery.json` on its own boot,
+    # so no per-project unit needs to exist. Manifest §2.8 + §4.5.
+
+    # --- Remove old ops-center-vm.service if present ---
+    - name: Remove old OpsCenter-specific VM service (replaced by generic)
+      ansible.builtin.file:
+        path: /etc/systemd/system/ops-center-vm.service
+        state: absent
+      notify: Reload systemd
+
+  handlers:
+    - name: Reload systemd
+      ansible.builtin.systemd:
+        daemon_reload: true

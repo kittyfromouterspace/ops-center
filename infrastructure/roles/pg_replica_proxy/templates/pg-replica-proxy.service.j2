@@ -1,0 +1,23 @@
+# {{ ansible_managed }}
+# B-596: standalone HAProxy instance for the Postgres read-replica endpoint.
+# Separate unit from the packaged `haproxy.service` (which the compute `haproxy`
+# role / `build_host_proxy` drive off /etc/haproxy/haproxy.cfg) so the two
+# instances coexist. Master-worker (-Ws) mode → systemd Type=notify + USR2 reload.
+[Unit]
+Description=pg_replica_proxy HAProxy (Postgres read-replica endpoint, B-596)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Environment="CONFIG=/etc/haproxy/pg-replica-proxy.cfg" "PIDFILE=/run/pg-replica-proxy.pid"
+ExecStartPre=/usr/sbin/haproxy -Ws -f $CONFIG -c -q
+ExecStart=/usr/sbin/haproxy -Ws -f $CONFIG -p $PIDFILE
+ExecReload=/usr/sbin/haproxy -Ws -f $CONFIG -c -q
+ExecReload=/bin/kill -USR2 $MAINPID
+KillMode=mixed
+Restart=always
+SuccessExitStatus=143
+Type=notify
+
+[Install]
+WantedBy=multi-user.target

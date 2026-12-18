@@ -1,0 +1,261 @@
+---
+# Local VictoriaLogs daemon + local syslog forward.
+# Firecracker/compute + build hosts run a local VL (bound to the fc-bridge IP)
+# and forward their syslog to it. db_voters (e.g. server3) have no fc-bridge, so
+# they set `victorialogs_local: false` — they run NO local VL daemon and instead
+# remote-forward their logs to a peer VL via `victorialogs_remote_host` (B-652).
+- name: VictoriaLogs local daemon + local forward
+  when: victorialogs_local | bool
+  block:
+    - name: Create victorialogs group
+      group:
+        name: "{{ victorialogs_group }}"
+        system: yes
+
+    - name: Create victorialogs user
+      user:
+        name: "{{ victorialogs_user }}"
+        group: "{{ victorialogs_group }}"
+        shell: /usr/sbin/nologin
+        home: "{{ victorialogs_data_dir }}"
+        system: yes
+        create_home: no
+
+    - name: Create data directory
+      file:
+        path: "{{ victorialogs_data_dir }}"
+        state: directory
+        owner: "{{ victorialogs_user }}"
+        group: "{{ victorialogs_group }}"
+        mode: "0755"
+
+    - name: Check if binary exists
+      stat:
+        path: "{{ victorialogs_binary_path }}"
+      register: vl_binary
+
+    - name: Check installed version
+      command: "{{ victorialogs_binary_path }} -version"
+      register: vl_version_check
+      changed_when: false
+      failed_when: false
+      when: vl_binary.stat.exists
+
+    - name: Download VictoriaLogs binary
+      block:
+        - name: Download tarball
+          get_url:
+            url: "{{ victorialogs_binary_url }}"
+            dest: /tmp/victoria-logs.tar.gz
+            mode: "0644"
+
+        - name: Extract binary
+          unarchive:
+            src: /tmp/victoria-logs.tar.gz
+            dest: /usr/local/bin
+            remote_src: yes
+
+        - name: Ensure binary is executable
+          file:
+            path: "{{ victorialogs_binary_path }}"
+            mode: "0755"
+
+        - name: Clean up tarball
+          file:
+            path: /tmp/victoria-logs.tar.gz
+            state: absent
+      when: >
+        not vl_binary.stat.exists or
+        (vl_version_check.stdout is defined and victorialogs_version not in vl_version_check.stdout)
+      notify:
+        - Restart victorialogs
+        - Restart victorialogs-insert
+
+    # B-3079: the store's basic-auth password. Read by the store
+    # (-httpAuth.password=file://) and by the insert frontend
+    # (-storageNode.passwordFile); both run as the victorialogs user.
+    - name: Create the VictoriaLogs auth directory
+      file:
+        path: "{{ victorialogs_auth_dir }}"
+        state: directory
+        owner: root
+        group: "{{ victorialogs_group }}"
+        mode: "0750"
+
+    - name: Install the store password
+      copy:
+        content: "{{ victorialogs_auth_password }}"
+        dest: "{{ victorialogs_auth_dir }}/store.password"
+        owner: root
+        group: "{{ victorialogs_group }}"
+        mode: "0640"
+      no_log: true
+      notify:
+        - Restart victorialogs
+        - Restart victorialogs-insert
+
+    - name: Install systemd service (store)
+      template:
+        src: victorialogs.service.j2
+        dest: /etc/systemd/system/victorialogs.service
+        mode: "0644"
+      notify: Restart victorialogs
+
+    - name: Install systemd service (insert frontend)
+      template:
+        src: victorialogs-insert.service.j2
+        dest: /etc/systemd/system/victorialogs-insert.service
+        mode: "0644"
+      notify: Restart victorialogs-insert
+
+    - name: Enable and start victorialogs
+      systemd:
+        name: victorialogs
+        enabled: yes
+        state: started
+        daemon_reload: yes
+
+    # The store must move OFF :9428 (handler restart) before the frontend can
+    # bind it — so flush first, then start the frontend.
+    - name: Flush handlers so the new listen addresses take effect before the health check
+      meta: flush_handlers
+
+    - name: Enable and start victorialogs-insert
+      systemd:
+        name: victorialogs-insert
+        enabled: yes
+        state: started
+        daemon_reload: yes
+
+    # Probe the real listen addresses — both bind the fc-bridge IP, not
+    # loopback, so a hardcoded 127.0.0.1 fails on any correctly-configured host
+    # (B-174: this aborted the play before the rsyslog wiring on server4/5).
+    # /health answers without auth on both.
+    - name: Wait for VictoriaLogs to be ready
+      uri:
+        url: "http://{{ item }}/health"
+        method: GET
+        timeout: 5
+      register: vl_health
+      until: vl_health.status == 200
+      retries: 10
+      delay: 2
+      loop:
+        - "{{ victorialogs_store_listen }}"
+        - "{{ victorialogs_listen }}"
+
+    # B-3079 acceptance, asserted at play time: select is closed on the open
+    # listener, refused without the password on the store, served with it.
+    - name: Select is disabled on the insert frontend
+      uri:
+        url: "http://{{ victorialogs_listen }}/select/logsql/query?query=*&limit=1"
+        status_code: 400
+        timeout: 10
+
+    - name: Select without the password is refused by the store
+      uri:
+        url: "http://{{ victorialogs_store_listen }}/select/logsql/query?query=*&limit=1"
+        status_code: 401
+        timeout: 10
+
+    - name: Select with the password is served by the store
+      uri:
+        url: "http://{{ victorialogs_store_listen }}/select/logsql/query?query=*&limit=1"
+        url_username: "{{ victorialogs_auth_user }}"
+        url_password: "{{ victorialogs_auth_password }}"
+        force_basic_auth: true
+        status_code: 200
+        timeout: 10
+        return_content: false
+      no_log: true
+
+# Syslog plumbing — applies to EVERY VL-participating host (local or remote-only).
+- name: Ensure rsyslog is installed
+  apt:
+    name: rsyslog
+    state: present
+
+- name: Disable rsyslog RepeatedMsgReduction (breaks forwarding of VM logs)
+  lineinfile:
+    path: /etc/rsyslog.conf
+    regexp: '^\$RepeatedMsgReduction'
+    line: "$RepeatedMsgReduction off"
+  notify: Restart rsyslog
+
+# Local forward (host syslog → the host's own VL) — local hosts only.
+- name: Configure rsyslog to forward to the local VictoriaLogs
+  template:
+    src: rsyslog-victorialogs.conf.j2
+    dest: /etc/rsyslog.d/50-victorialogs.conf
+    mode: "0644"
+  when: victorialogs_local | bool
+  notify: Restart rsyslog
+
+# Receiving VM (Firecracker guest) syslog over UDP — local hosts only.
+- name: Accept UDP syslog from Firecracker VMs
+  template:
+    src: rsyslog-vm-udp.conf.j2
+    dest: /etc/rsyslog.d/40-vm-udp.conf
+    mode: "0644"
+  when: victorialogs_local | bool
+  notify: Restart rsyslog
+
+- name: Enable journald syslog forwarding
+  lineinfile:
+    path: /etc/systemd/journald.conf
+    regexp: "^#?ForwardToSyslog="
+    line: "ForwardToSyslog=yes"
+  notify: Restart systemd-journald
+
+# B-1740: drop guest-console health-check echoes before syslog / VictoriaLogs.
+- name: Drop known log noise in rsyslog
+  template:
+    src: rsyslog-drop-noise.conf.j2
+    dest: /etc/rsyslog.d/10-drop-noise.conf
+    mode: "0644"
+  notify: Restart rsyslog
+
+# B-1740: bounded persistent journal (the on-host fallback to VictoriaLogs).
+- name: Ensure journald drop-in directory exists
+  file:
+    path: /etc/systemd/journald.conf.d
+    state: directory
+    mode: "0755"
+
+- name: Configure a bounded persistent journal
+  template:
+    src: journald-fleet.conf.j2
+    dest: /etc/systemd/journald.conf.d/50-fleet.conf
+    mode: "0644"
+  notify: Restart systemd-journald
+
+# B-1740: journald wrote every boot into a /var/log/journal hidden UNDER the
+# rpool/var/log mount, so `journalctl` never saw the current or previous boot.
+- name: Install the journal-underlay fix
+  copy:
+    src: fix-journal-underlay.sh
+    dest: /usr/local/sbin/fix-journal-underlay
+    mode: "0755"
+
+- name: Move any journal hidden under the /var/log mount into it
+  command: /usr/local/sbin/fix-journal-underlay
+  register: journal_underlay
+  changed_when: journal_underlay.stdout is search('^moved')
+  when: not ansible_check_mode
+
+- name: Ensure rsyslog is running
+  systemd:
+    name: rsyslog
+    enabled: yes
+    state: started
+
+# Remote forward (host syslog → a peer/central VL) — for hosts with no local VL
+# (db_voters) or any host asked to centralize. Bounded queue (B-650). When a host
+# runs a local VL AND sets victorialogs_remote_host, this is an ADDITIONAL fan-out.
+- name: Configure remote log forwarding to a central VictoriaLogs
+  template:
+    src: rsyslog-remote-victorialogs.conf.j2
+    dest: /etc/rsyslog.d/60-remote-victorialogs.conf
+    mode: "0644"
+  notify: Restart rsyslog
+  when: victorialogs_remote_host != ""

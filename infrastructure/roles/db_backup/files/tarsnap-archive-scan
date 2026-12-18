@@ -1,0 +1,101 @@
+#!/bin/sh
+# B-840: record the newest Tarsnap archive, so the OFFSITE end is verified.
+#
+# B-821 asks "did the dump succeed" — per-database, reported by db-backup itself.
+# This asks the different question: "is there a recent archive at the far end?"
+# A dump that succeeds locally and then fails to upload leaves B-821 green and no
+# recoverable copy offsite. Both are cheap; the 2026-07-30 failure would have
+# been caught by either, which is the argument for having both.
+#
+# Runs on its own slow timer rather than inside the host-facts reporter: listing
+# archives is a ~7s network round trip (measured on server3, 19 archives), and
+# the reporter ticks every 2 minutes. It writes a small JSON cache; the reporter
+# just reads the file.
+#
+# THREE STATES, deliberately. "I could not ask" must never render as "backups are
+# fine", and must not erase what we already knew either:
+#   * ok        — newest_name/newest_at fresh, error null
+#   * unreadable — error set, previous newest_* RETAINED so a blip cannot wipe
+#                  a good answer, and the consumer can still see it is stale
+#   * never read — no cache file at all; the consumer reports UNKNOWN, not ok
+#
+# Managed by Ansible (role: db_backup).
+set -eu
+
+ENV_FILE=/etc/db-backup/db-backup.env
+
+# The caller's environment wins over the shared env file. Sourcing first would
+# silently overwrite an explicit override, which is how a one-off verification
+# run can appear to succeed while testing something else entirely.
+_cache=${TARSNAP_ARCHIVE_CACHE:-}
+_keyfile=${TARSNAP_KEYFILE:-}
+_cachedir=${TARSNAP_CACHEDIR:-}
+
+[ -r "$ENV_FILE" ] && . "$ENV_FILE"
+
+CACHE=${_cache:-${TARSNAP_ARCHIVE_CACHE:-/var/lib/db-backup/archives.json}}
+KEYFILE=${_keyfile:-${TARSNAP_KEYFILE:-/etc/tarsnap/tarsnap.key}}
+CACHEDIR=${_cachedir:-${TARSNAP_CACHEDIR:-/var/cache/tarsnap}}
+
+case "${TARSNAP_ENABLED:-true}" in
+    true|yes|1) ;;
+    *) exit 0 ;;
+esac
+
+mkdir -p "$(dirname "$CACHE")"
+
+json_escape() { printf '%s' "$1" | sed 's/\\/\\\\/g; s/"/\\"/g'; }
+
+# What we knew before this run, so an unreadable listing retains it.
+prev_field() {
+    [ -r "$CACHE" ] || return 0
+    sed -n "s/.*\"$1\"[[:space:]]*:[[:space:]]*\"\([^\"]*\)\".*/\1/p" "$CACHE" | head -1
+}
+
+now=$(date -u +%Y-%m-%dT%H:%M:%SZ)
+
+# `-v` prints "<name>\t<YYYY-MM-DD HH:MM:SS>" in LOCAL time. Sort on the date
+# column, not the name: a name is only chronologically sortable by convention,
+# and a hand-made archive that breaks the convention must not be able to hide a
+# gap. `date -u -d` then converts from local to UTC on any host timezone.
+if listing=$(tarsnap --keyfile "$KEYFILE" --cachedir "$CACHEDIR" --list-archives -v 2>&1); then
+    count=$(printf '%s\n' "$listing" | grep -c . || true)
+
+    if [ "$count" -eq 0 ]; then
+        # An EMPTY archive set is a real, readable answer — and an alarming one.
+        # Reporting it as an error would hide the worst case behind the
+        # least-urgent state.
+        printf '{"checked_at":"%s","count":0,"newest_name":null,"newest_at":null,"error":null}\n' \
+            "$now" > "$CACHE"
+        exit 0
+    fi
+
+    newest=$(printf '%s\n' "$listing" | sort -t"$(printf '\t')" -k2 | tail -1)
+    name=$(printf '%s' "$newest" | cut -f1)
+    local_ts=$(printf '%s' "$newest" | cut -f2)
+
+    if utc_ts=$(date -u -d "$local_ts" +%Y-%m-%dT%H:%M:%SZ 2>/dev/null); then
+        printf '{"checked_at":"%s","count":%s,"newest_name":"%s","newest_at":"%s","error":null}\n' \
+            "$now" "$count" "$(json_escape "$name")" "$utc_ts" > "$CACHE"
+        exit 0
+    fi
+
+    err="unparseable archive date: ${local_ts}"
+else
+    err=$(printf '%s' "$listing" | tail -2 | tr '\n' ' ')
+fi
+
+# Unreadable: keep the last known answer, say why we could not refresh it.
+printf '{"checked_at":"%s","count":null,"newest_name":%s,"newest_at":%s,"error":"%s"}\n' \
+    "$now" \
+    "$(p=$(prev_field newest_name); [ -n "$p" ] && printf '"%s"' "$(json_escape "$p")" || printf null)" \
+    "$(p=$(prev_field newest_at); [ -n "$p" ] && printf '"%s"' "$p" || printf null)" \
+    "$(json_escape "$err")" > "$CACHE"
+
+# Exit 0 even here, deliberately. Recording what we know — including that we
+# could not refresh it — IS this script's job, and it just did it. Failing the
+# unit would raise a second, less informative alert (ControlPlaneUnitFailed on a
+# oneshot) for a condition the `error` field already carries with its context.
+# The three-state discipline lives in the data, not in an exit code.
+echo "tarsnap-archive-scan: ${err}" >&2
+exit 0

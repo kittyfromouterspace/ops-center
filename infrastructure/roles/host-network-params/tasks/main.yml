@@ -1,0 +1,30 @@
+---
+# Host kernel networking parameters and the bridge module.
+#
+# Split out of the nftables role on 2026-05-22 so the firewall role no
+# longer has a blast radius that reaches the data plane (sysctl + module
+# load were the path through which an nftables refactor could brick the
+# bridges).
+#
+# This role owns:
+#   - /etc/sysctl.d/99-ops-center-network.conf
+#   - the `bridge` kernel module being loaded
+#
+# It does NOT own:
+#   - nftables rules           → roles/nftables
+#   - systemd-resolved binding → roles/nftables (depends on fc_bridge_ip)
+#   - br_netfilter blacklist   → roles/nftables (paired with rule story)
+
+- name: Write sysctl drop-in for network hardening
+  ansible.builtin.template:
+    src: sysctl-network.conf.j2
+    dest: /etc/sysctl.d/99-ops-center-network.conf
+    owner: root
+    group: root
+    mode: "0644"
+  notify: apply sysctl
+
+- name: Ensure the bridge module is loaded
+  community.general.modprobe:
+    name: bridge
+    state: present

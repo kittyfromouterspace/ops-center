@@ -1,0 +1,18 @@
+# MariaDB HAProxy frontend — managed by Ansible (B-4732).
+# Guests dial the local fc-bridge gateway :3306 everywhere; on the
+# primary host that resolves to the local container, on the replica it
+# routes to the primary peer (single-master writes, profile §MariaDB).
+frontend ft_mariadb
+    bind {{ fc_bridge_ip }}:{{ mariadb_haproxy_port }}
+    mode tcp
+    default_backend be_mariadb
+
+backend be_mariadb
+    mode tcp
+    option mysql-check
+    default-server inter 5s fall 3 rise 2
+{% if mariadb_role == 'primary' %}
+    server mariadb-local {{ fc_bridge_ip }}:{{ mariadb_container_port }} check
+{% else %}
+    server mariadb-primary {{ mariadb_primary_fc_ip }}:{{ mariadb_container_port }} check
+{% endif %}

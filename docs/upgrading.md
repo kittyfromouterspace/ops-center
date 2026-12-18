@@ -1,0 +1,32 @@
+# Upgrading
+
+## v1.1.0: new migration baseline
+
+v1.1.0 replaces every earlier database migration with one baseline migration
+(`priv/repo/migrations/20261218000000_baseline_v1_1.exs`). The baseline:
+
+- creates the whole schema on an empty database;
+- does nothing on a database that already ran every pre-v1.1.0 migration
+  (it finds the last of them, `20261217200453`, in `schema_migrations`);
+- refuses to run on a database with an older OpsCenter schema, with an error
+  that points here.
+
+A pre-v1.1.0 installation cannot be upgraded in place. Either:
+
+1. Bring the database to the final pre-v1.1.0 schema, compare it with a fresh
+   v1.1.0 schema (`pg_dump --schema-only` of both, then `diff`), and when they
+   match, record the baseline as applied:
+   `INSERT INTO schema_migrations (version, inserted_at) VALUES (20261218000000, now());`
+2. Or install v1.1.0 on a fresh database and move your data across
+   (`pg_dump --data-only` from the old database, restore into the new one).
+
+Back up the database before either path.
+
+## Later releases
+
+New schema changes ship as ordinary migrations after the baseline; never edit
+the baseline itself.
+
+The Recollect tables are at upstream Recollect migration `20261109400000`.
+Generate the next Recollect upgrade with
+`mix recollect.gen.upgrade --from 20261109400000`.

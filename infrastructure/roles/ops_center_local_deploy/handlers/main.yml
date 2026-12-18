@@ -1,0 +1,6 @@
+---
+- name: Restart ops_center
+  ansible.builtin.systemd:
+    name: ops_center
+    state: restarted
+    daemon_reload: yes

@@ -1,0 +1,74 @@
+---
+# Redeploy the build agent inside the build VM by re-running the in-VM
+# init hook. Used to:
+#   * Roll forward to the latest build_agent code (git fetch + rebuild)
+#   * Recover a wedged QueuePoller
+#   * Push new deploy keys or env (after pushing them with
+#     update-build-agent-env.yml or similar)
+#
+# /etc/init-extra.sh is idempotent: it fetches the latest main, rebuilds
+# only if _build is missing, stops the old daemon, starts a fresh one,
+# waits for /health. Documented in build-agent-rebuild.md.
+#
+# Usage:
+#   ansible-playbook playbooks/redeploy-build-agent.yml
+
+- name: Redeploy build agent (in-VM init-extra rerun)
+  hosts: server1
+  become: true
+  gather_facts: false
+  vars:
+    enable_static_build_agent_fallback: false
+    build_vm_ip: "172.20.1.11"
+    build_vm_key: "/var/lib/firecracker/ssh/exec_key"
+  pre_tasks:
+    - name: Require explicit static build-agent fallback opt-in
+      ansible.builtin.assert:
+        that:
+          - enable_static_build_agent_fallback | bool
+        fail_msg: >
+          redeploy-build-agent.yml targets the retired static build-agent VM.
+          build_agent now self-deploys through the pipeline; rerun with
+          -e enable_static_build_agent_fallback=true only for cold-start fallback.
+  tasks:
+    - name: Upload latest init-extra hook to server1
+      ansible.builtin.copy:
+        src: "{{ playbook_dir }}/../roles/build_container/files/init-extra.sh"
+        dest: /tmp/build-agent-init-extra.sh
+        owner: root
+        group: root
+        mode: "0755"
+
+    - name: Install latest init-extra hook inside the build VM
+      ansible.builtin.shell: |
+        scp -i {{ build_vm_key }} \
+            -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null \
+            /tmp/build-agent-init-extra.sh root@{{ build_vm_ip }}:/etc/init-extra.sh
+        ssh -i {{ build_vm_key }} \
+            -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null \
+            root@{{ build_vm_ip }} 'chmod 0755 /etc/init-extra.sh'
+      changed_when: true
+
+    - name: Run /etc/init-extra.sh inside the build VM
+      ansible.builtin.shell: |
+        ssh -i {{ build_vm_key }} \
+            -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null \
+            root@{{ build_vm_ip }} '/etc/init-extra.sh'
+      register: result
+      changed_when: true
+
+    - name: Show last 15 lines of init-extra output
+      ansible.builtin.debug:
+        msg: "{{ result.stdout_lines[-15:] }}"
+
+    - name: Probe build agent /health from server1
+      ansible.builtin.shell: |
+        curl -sf http://{{ build_vm_ip }}:4001/health
+      register: health
+      retries: 30
+      delay: 5
+      until: health.rc == 0
+
+    - name: Show health
+      ansible.builtin.debug:
+        msg: "build_agent health: {{ health.stdout }}"

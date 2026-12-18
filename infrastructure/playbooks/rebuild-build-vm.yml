@@ -1,0 +1,149 @@
+---
+# Rebuild the build-agent VM from scratch using the post-2026-05-23
+# rootfs+sidecar architecture (see manifest §2.2,
+# infrastructure/runbooks/build-agent-rebuild.md).
+#
+# Default behaviour: rebuild the rootfs, keep the sidecar (and therefore
+# the asdf install + all project clones + _build caches). This is the
+# common case — fast (~5 min), no data loss.
+#
+# With `-e wipe_cache=true`: also wipe the sidecar, forcing a full
+# bootstrap (toolchain compile, repo clones, build_agent build). Slow
+# (~15 min). Use only when the sidecar itself is suspect (e.g. corrupt
+# ext4 journal, or you want a clean slate).
+#
+# Usage:
+#   ansible-playbook playbooks/rebuild-build-vm.yml
+#   ansible-playbook playbooks/rebuild-build-vm.yml -e wipe_cache=true
+
+- name: Rebuild build-agent VM
+  hosts: server1
+  become: true
+  vars:
+    wipe_cache: false
+    build_cache_path: /var/lib/build_agent/cache.ext4
+  pre_tasks:
+    - name: Load secrets
+      ansible.builtin.include_vars:
+        file: "{{ playbook_dir }}/../group_vars/vault.yml"
+      tags: [always]
+
+  tasks:
+    # --- Stop the running VM cleanly ---
+
+    - name: Stop fusebox-vm-build-agent transient unit
+      ansible.builtin.systemd:
+        name: fusebox-vm-build-agent.service
+        state: stopped
+      failed_when: false
+
+    - name: Stop top-level build-agent oneshot
+      ansible.builtin.systemd:
+        name: build-agent.service
+        state: stopped
+      failed_when: false
+
+    - name: Tell fusebox to drop its VM record (releases sockets cleanly)
+      ansible.builtin.command:
+        cmd: /usr/local/bin/fusebox-ctl stop build-agent --force
+      failed_when: false
+      changed_when: false
+
+    - name: Reset failed state on transient unit
+      ansible.builtin.command: systemctl reset-failed fusebox-vm-build-agent.service
+      failed_when: false
+      changed_when: false
+
+    - name: Remove stale firecracker.sock if present
+      ansible.builtin.file:
+        path: /var/lib/firecracker/instances/build-agent/firecracker.sock
+        state: absent
+
+    # The build-agent VM is marked persistent so Fusebox doesn't re-copy
+    # the rootfs on every restart. But for a REBUILD we explicitly want
+    # the new rootfs to be picked up; remove the per-instance copy so
+    # Fusebox.VM.Instance falls through to File.cp! and reads the fresh
+    # canonical image. Sidecar at /var/lib/build_agent/cache.ext4 is
+    # untouched — that's where all the persistent state actually lives.
+    - name: Remove stale instance-dir rootfs (forces Fusebox to copy fresh canonical)
+      ansible.builtin.file:
+        path: /var/lib/firecracker/instances/build-agent/rootfs.ext4
+        state: absent
+
+    # --- Detach any leftover loop devices we can ---
+    # losetup -d sets the auto-clear flag but the kernel only actually
+    # releases when refcount hits zero. If something is still holding the
+    # loop (or the kernel just hasn't gotten around to it), we don't
+    # block — we work around it by moving the backing file out of the way
+    # (see next step). The kernel keeps the loop pinned to the OLD inode;
+    # the new file lands at the same path with a new inode.
+
+    - name: Best-effort detach of loop devices pointing at our files
+      ansible.builtin.shell:
+        cmd: |
+          set +e
+          for f in /var/lib/firecracker/images/build-container.ext4 "$CACHE"; do
+            for d in $(losetup -j "$f" 2>/dev/null | cut -d: -f1); do
+              echo "Detaching $d (backing $f)"
+              losetup -d "$d" 2>&1 || true
+            done
+          done
+          exit 0
+      environment:
+        CACHE: "{{ build_cache_path }}"
+      changed_when: true
+
+    # --- Move the old rootfs aside (preserves any dangling loop's inode) ---
+    # We do NOT rm — that would invalidate the operator's last-good copy
+    # if the rebuild fails. The .stale.<ts> name is harmless and
+    # cleanup can happen later with `find /var/lib/firecracker/images -name '*.stale.*' -mtime +7 -delete`.
+
+    - name: Get current timestamp for stale-rename
+      ansible.builtin.set_fact:
+        rebuild_ts: "{{ ansible_facts.date_time.iso8601_basic_short }}"
+
+    - name: Move old rootfs aside (so its inode keeps any dangling loop happy)
+      ansible.builtin.shell: |
+        if [ -f /var/lib/firecracker/images/build-container.ext4 ]; then
+          mv /var/lib/firecracker/images/build-container.ext4 \
+             /var/lib/firecracker/images/build-container.ext4.stale.{{ rebuild_ts }}
+        fi
+      changed_when: true
+
+    # --- Wipe the sidecar if requested (uses the same stale-rename trick) ---
+
+    - name: Move old sidecar aside (preserves any dangling loop's inode)
+      ansible.builtin.shell: |
+        if [ -f {{ build_cache_path }} ]; then
+          mv {{ build_cache_path }} {{ build_cache_path }}.stale.{{ rebuild_ts }}
+        fi
+      when: wipe_cache | bool
+      changed_when: true
+
+    # --- Rebuild the rootfs from scratch ---
+    # No need to remove anything — the rename above moved it out of the way.
+
+    - name: Run the build_container role end-to-end
+      ansible.builtin.include_role:
+        name: build_container
+      vars:
+        build_container_force_rebuild: true
+        enable_static_build_agent_fallback: true
+
+    - name: Final health check
+      ansible.builtin.shell: |
+        ssh -i /var/lib/firecracker/ssh/exec_key \
+          -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null \
+          root@{{ build_vm_ip | default('172.20.1.11') }} \
+          'curl -sf http://127.0.0.1:4001/health' && echo OK
+      register: final_health
+      retries: 60
+      delay: 10
+      until: "'OK' in final_health.stdout"
+      failed_when: false
+
+    - name: Final status
+      ansible.builtin.debug:
+        msg: >
+          {{ 'BUILD-AGENT REBUILT AND HEALTHY' if 'OK' in final_health.stdout
+             else 'BUILD-AGENT NOT YET HEALTHY — check journalctl -u build-agent on server1 + /var/log/init-extra.log inside the VM' }}

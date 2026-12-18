@@ -1,0 +1,48 @@
+---
+# B-850 decision 1. One watchdog per declared pinned VM, named after the VM so a
+# host can carry several without them colliding.
+
+- name: Install the pinned-VM watchdog scripts
+  ansible.builtin.template:
+    src: pinned-vm-watchdog.sh.j2
+    dest: "/usr/local/bin/pinned-vm-watchdog-{{ item.vm_name }}"
+    owner: root
+    group: root
+    mode: "0755"
+  loop: "{{ pinned_vm_watchdogs }}"
+  loop_control:
+    label: "{{ item.vm_name }}"
+
+- name: Install the pinned-VM watchdog service units
+  ansible.builtin.template:
+    src: pinned-vm-watchdog.service.j2
+    dest: "/etc/systemd/system/pinned-vm-watchdog-{{ item.vm_name }}.service"
+    owner: root
+    group: root
+    mode: "0644"
+  loop: "{{ pinned_vm_watchdogs }}"
+  loop_control:
+    label: "{{ item.vm_name }}"
+  register: pinned_vm_watchdog_services
+
+- name: Install the pinned-VM watchdog timer units
+  ansible.builtin.template:
+    src: pinned-vm-watchdog.timer.j2
+    dest: "/etc/systemd/system/pinned-vm-watchdog-{{ item.vm_name }}.timer"
+    owner: root
+    group: root
+    mode: "0644"
+  loop: "{{ pinned_vm_watchdogs }}"
+  loop_control:
+    label: "{{ item.vm_name }}"
+  register: pinned_vm_watchdog_timers
+
+- name: Enable and start the pinned-VM watchdog timers
+  ansible.builtin.systemd:
+    name: "pinned-vm-watchdog-{{ item.vm_name }}.timer"
+    state: started
+    enabled: true
+    daemon_reload: "{{ pinned_vm_watchdog_services.changed or pinned_vm_watchdog_timers.changed }}"
+  loop: "{{ pinned_vm_watchdogs }}"
+  loop_control:
+    label: "{{ item.vm_name }}"

@@ -1,0 +1,12 @@
+; {{ ansible_managed }}
+; B-593: SCRAM auth for the build-host PgBouncer. server6 has no local pg_authid
+; to sync from (the compute PgBouncer's path), so verifiers come from vault
+; plaintext — PgBouncer derives the scram-sha-256 verifier from the plaintext at
+; load and also uses it to authenticate upstream to the leader. A DB-password
+; rotation therefore requires re-running this role on the build host.
+{# Iterates the role's OWN list, not `postgresql_users` — that name resolves to
+   two different lists depending on whether vault.yml has been included, and the
+   one this role sees is missing build_agent_writer. See defaults/main.yml. #}
+{% for u in build_host_pgbouncer_userlist %}
+"{{ u.name }}" "{{ u.password }}"
+{% endfor %}

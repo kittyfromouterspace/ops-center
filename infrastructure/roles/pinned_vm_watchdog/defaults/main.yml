@@ -1,0 +1,27 @@
+---
+# B-850 decision 1: the local, fail-independent repair for a pinned VM whose
+# launcher unit is LYING about it.
+#
+# Written for one pinned VM after one outage, then generalised: the mechanism
+# is not VM-specific and the next pinned
+# VM should inherit it rather than get its own copy — that "one bespoke
+# mechanism per thing, written after it breaks" pattern is the whole reason the
+# B-820 registry exists.
+#
+# Each entry needs the VM's name (as fusebox and the kernel know it) and the
+# systemd unit that launches it. `description` is free text, used only in the
+# unit's Description= so `systemctl list-timers` reads sensibly.
+#
+# Deliberately EMPTY by default: a host gets a watchdog because something
+# declares one, never because it included the role.
+pinned_vm_watchdogs: []
+#   - vm_name: chat
+#     unit: chat-vm.service
+#     description: XMPP node
+
+# Two minutes. The VM this was written for was destroyed and then absent for 44
+# HOURS with systemd reporting its launcher `active` the whole time, so the
+# outage window wants to be bounded by minutes rather than days. The check is
+# two cheap local reads (a pgrep, and only on a miss one fusebox-ctl call), so
+# running it often costs nothing.
+pinned_vm_watchdog_interval: "2min"

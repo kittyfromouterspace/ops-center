@@ -1,0 +1,62 @@
+---
+# Tear down a per-project VXLAN overlay network.
+#
+# Required variables:
+#   project_slug - project name (e.g. "ops-center")
+#   wireguard_ip - this server's WireGuard IP (for firewall rule removal)
+
+- name: Set project network facts for teardown
+  ansible.builtin.set_fact:
+    _vxlan_dev: "vx-{{ project_slug }}"
+    _bridge_dev: "br-{{ project_slug }}"
+
+- name: Bring down bridge device
+  ansible.builtin.command:
+    cmd: ip link set {{ _bridge_dev }} down
+  register: _result
+  changed_when: _result.rc == 0
+  failed_when: _result.rc != 0 and 'Cannot find device' not in (_result.stderr | default(''))
+
+- name: Delete bridge device
+  ansible.builtin.command:
+    cmd: ip link delete {{ _bridge_dev }}
+  register: _result
+  changed_when: _result.rc == 0
+  failed_when: _result.rc != 0 and 'Cannot find device' not in (_result.stderr | default(''))
+
+- name: Bring down VXLAN device
+  ansible.builtin.command:
+    cmd: ip link set {{ _vxlan_dev }} down
+  register: _result
+  changed_when: _result.rc == 0
+  failed_when: _result.rc != 0 and 'Cannot find device' not in (_result.stderr | default(''))
+
+- name: Delete VXLAN device
+  ansible.builtin.command:
+    cmd: ip link delete {{ _vxlan_dev }}
+  register: _result
+  changed_when: _result.rc == 0
+  failed_when: _result.rc != 0 and 'Cannot find device' not in (_result.stderr | default(''))
+
+- name: Remove FORWARD rule for bridge
+  ansible.builtin.shell:
+    cmd: >-
+      iptables -C FORWARD -i {{ _bridge_dev }} -o {{ _bridge_dev }} -j ACCEPT 2>/dev/null &&
+      iptables -D FORWARD -i {{ _bridge_dev }} -o {{ _bridge_dev }} -j ACCEPT || true
+  changed_when: false
+
+- name: Remove INPUT DROP rule for bridge
+  ansible.builtin.shell:
+    cmd: >-
+      iptables -C INPUT -i {{ _bridge_dev }} -j DROP 2>/dev/null &&
+      iptables -D INPUT -i {{ _bridge_dev }} -j DROP || true
+  changed_when: false
+
+- name: Remove VXLAN UDP INPUT rule
+  ansible.builtin.shell:
+    cmd: >-
+      iptables -C INPUT -p udp --dport {{ cluster_vxlan_port | default(4789) }}
+      -d {{ wireguard_ip }} -j ACCEPT 2>/dev/null &&
+      iptables -D INPUT -p udp --dport {{ cluster_vxlan_port | default(4789) }}
+      -d {{ wireguard_ip }} -j ACCEPT || true
+  changed_when: false

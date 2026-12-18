@@ -1,0 +1,353 @@
+---
+# Bootstrap playbook for Firecracker VM-based deployments.
+# Sets up the complete infrastructure and deploys OpsCenter in a VM.
+#
+# Usage:
+#   ansible-playbook -i inventories/production/hosts.yml playbooks/bootstrap-vms.yml \
+#     --vault-password-file /path/to/vault-password
+#
+# This playbook:
+# 1. Sets up all core infrastructure (WireGuard, HAProxy, PostgreSQL, PgBouncer, VictoriaLogs)
+# 2. Sets up Firecracker + Podman on all servers
+# 3. Builds the runtime-base and build-container images
+# 4. Starts the persistent build VM
+# 5. Builds OpsCenter in the build VM
+# 6. Deploys OpsCenter in a Firecracker VM on each server
+# HAProxy routing is handled by Fusebox (backend registration)
+
+- name: Core infrastructure
+  import_playbook: deploy-core.yml
+
+- name: Setup Firecracker on all servers
+  hosts: all
+  become: true
+  pre_tasks:
+    - name: Load secrets
+      ansible.builtin.include_vars:
+        file: "{{ playbook_dir }}/../group_vars/vault.yml"
+      tags: [always]
+  roles:
+    - firecracker
+    - podman
+
+- name: Build base images on server1
+  hosts: server1
+  become: true
+  pre_tasks:
+    - name: Load secrets
+      ansible.builtin.include_vars:
+        file: "{{ playbook_dir }}/../group_vars/vault.yml"
+      tags: [always]
+  tasks:
+    - name: Build runtime-base image (Alpine for musl, smaller + faster boot)
+      ansible.builtin.include_role:
+        name: firecracker_image
+      vars:
+        firecracker_image_name: runtime-base
+        firecracker_image_base: "alpine:3.21"
+        firecracker_image_output_dir: /var/lib/firecracker/images
+        firecracker_image_size_mb: 512
+        firecracker_image_force_build: true
+        firecracker_image_layers:
+          - name: runtime
+            packages:
+              - bash
+              - coreutils
+              - curl
+              - openssl
+              - ca-certificates
+              - ncurses-libs
+              - libstdc++
+              - libgcc
+              - zlib
+              - openssh-server
+              - postgresql-client
+            env:
+              LANG: en_US.UTF-8
+            commands:
+              - "mkdir -p /opt/app/bin /var/log/app /run/sshd"
+              - "ssh-keygen -A"
+
+    - name: Copy runtime-base to server2
+      ansible.builtin.shell: |
+        scp -o StrictHostKeyChecking=no \
+          /var/lib/firecracker/images/runtime-base.ext4 \
+          {{ hostvars['server2']['wireguard_ip'] }}:/var/lib/firecracker/images/runtime-base.ext4
+      when: groups['all'] | length > 1
+      changed_when: true
+
+- name: Start static build-agent fallback on server1
+  hosts: server1
+  become: true
+  vars:
+    enable_static_build_agent_fallback: false
+  pre_tasks:
+    - name: Load secrets
+      ansible.builtin.include_vars:
+        file: "{{ playbook_dir }}/../group_vars/vault.yml"
+      tags: [always]
+  tasks:
+    - name: Run static build-agent fallback role
+      ansible.builtin.include_role:
+        name: build_container
+      when: enable_static_build_agent_fallback | bool
+
+- name: Build and deploy OpsCenter
+  hosts: server1
+  become: true
+  pre_tasks:
+    - name: Load secrets
+      ansible.builtin.include_vars:
+        file: "{{ playbook_dir }}/../group_vars/vault.yml"
+      tags: [always]
+  vars:
+    fc_ssh_key: /var/lib/firecracker/ssh/exec_key
+    deploy_version: "{{ lookup('pipe', 'date +%Y%m%d%H%M%S') }}"
+  tasks:
+    - name: Create release directory
+      ansible.builtin.file:
+        path: /var/lib/firecracker/releases/ops_center
+        state: directory
+        mode: "0755"
+
+    - name: Build OpsCenter in build VM
+      ansible.builtin.shell: |
+        ssh -i {{ fc_ssh_key }} -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null \
+          root@{{ build_vm_ip }} 'bash -s' <<'BUILD'
+        set -e
+        export MIX_ENV=prod
+        export HEX_HOME=/build/.hex
+        export MIX_HOME=/build/.mix
+        for f in /etc/profile.d/*.sh; do [ -f "$f" ] && . "$f"; done
+
+        cd /build
+        if [ ! -d ops_center ]; then
+          git clone git@github.com:{{ github_org }}/ops_center.git ops_center
+        fi
+        cd ops_center
+        git fetch origin
+        git checkout main
+        git reset --hard origin/main
+
+        mix deps.get --only prod
+        mix compile
+        mix assets.setup 2>/dev/null || true
+        mix assets.deploy
+        mix release --overwrite
+
+        tar -czf /build/releases/ops_center_{{ deploy_version }}.tar.gz -C _build/prod/rel ops_center/
+        echo "BUILD_OK"
+        BUILD
+      register: build_result
+      changed_when: "'BUILD_OK' in build_result.stdout"
+
+    - name: Copy release from build VM to host
+      ansible.builtin.shell: |
+        scp -i {{ fc_ssh_key }} -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null \
+          root@{{ build_vm_ip }}:/build/releases/ops_center_{{ deploy_version }}.tar.gz \
+          /var/lib/firecracker/releases/ops_center/ops_center_{{ deploy_version }}.tar.gz
+      changed_when: true
+
+    - name: Create OpsCenter VM image
+      ansible.builtin.shell: |
+        fusebox-ctl image-inject \
+          /var/lib/firecracker/images/runtime-base.ext4 \
+          /var/lib/firecracker/releases/ops_center/ops_center_{{ deploy_version }}.tar.gz \
+          /var/lib/firecracker/images/ops_center_{{ deploy_version }}.ext4
+      changed_when: true
+
+    # Manifest §1.3 bans -current.ext4 mutable refs. Bootstrap leaves the
+    # content-addressed image on disk; Fusebox autostart picks it up via
+    # recovery.json on next boot. Legacy symlink step removed 2026-05-21.
+
+    - name: Create OpsCenter env file directory
+      ansible.builtin.file:
+        path: /etc/firecracker
+        state: directory
+        mode: "0700"
+
+    - name: Generate OpsCenter env file
+      ansible.builtin.template:
+        src: "{{ playbook_dir }}/../roles/firecracker/templates/ops-center.env.j2"
+        dest: /etc/firecracker/ops_center.env
+        mode: "0600"
+
+    - name: Setup cluster network for OpsCenter
+      ansible.builtin.include_role:
+        name: project_network
+      vars:
+        project_slug: ops-center
+        network_id: "{{ projects.ops_center.network_id }}"
+        wireguard_ip: "{{ hostvars[inventory_hostname].wireguard_ip }}"
+        peer_wireguard_ips: "{{ groups['compute'] | reject('equalto', inventory_hostname) | map('extract', hostvars, 'wireguard_ip') | list }}"
+      when: projects.ops_center.network_id is defined
+
+    # Post-Fusebox (2026-04-04) VM lifecycle is owned by fusebox.service
+    # via systemd-transient units (`fusebox-vm-<slug>-<hash>.service`),
+    # not a static `ops-center-vm.service`. Bootstrap leaves the env file
+    # + content-addressed image on disk; Fusebox autostart picks it up.
+
+    - name: Wait for VM SSH to be ready
+      ansible.builtin.shell: |
+        for i in $(seq 1 30); do
+          fusebox-ctl ssh ops-center-current "echo ok" 2>/dev/null && exit 0
+          sleep 2
+        done
+        exit 1
+      changed_when: false
+
+    - name: Push OpsCenter env file
+      ansible.builtin.shell: "fusebox-ctl push-env ops-center-current /etc/firecracker/ops_center.env"
+      changed_when: true
+
+    - name: Inject per-server cluster env vars
+      ansible.builtin.shell: |
+        fusebox-ctl ssh ops-center-current \
+          "echo 'CLUSTER_IP={{ cluster_network_prefix }}.{{ projects.ops_center.network_id }}.{{ server_index }}' >> /etc/app.env && \
+           echo 'RELEASE_NODE=ops_center@{{ cluster_network_prefix }}.{{ projects.ops_center.network_id }}.{{ server_index }}' >> /etc/app.env"
+      changed_when: true
+      when: projects.ops_center.network_id is defined
+
+    - name: Inject SSH host key into OpsCenter VM
+      ansible.builtin.shell: |
+        scp -i /var/lib/firecracker/ssh/exec_key -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null \
+          /var/lib/firecracker/ssh/exec_key root@{{ ops_center_vm_ip }}:/root/.ssh/host_key
+        fusebox-ctl ssh ops-center-current "chmod 600 /root/.ssh/host_key"
+      changed_when: true
+
+    - name: Inject fusebox user SSH key into VM authorized_keys
+      ansible.builtin.shell: |
+        FUSEBOX_PUBKEY=$(cat /opt/fusebox/.ssh/id_ed25519.pub 2>/dev/null || cat /var/lib/firecracker/ssh/exec_key.pub)
+        fusebox-ctl ssh ops-center-current \
+          "mkdir -p /root/.ssh && grep -qF \"${FUSEBOX_PUBKEY}\" /root/.ssh/authorized_keys 2>/dev/null || echo \"${FUSEBOX_PUBKEY}\" >> /root/.ssh/authorized_keys"
+      changed_when: true
+
+    - name: Restart OpsCenter app to load environment
+      ansible.builtin.shell: |
+        fusebox-ctl ssh ops-center-current \
+          "pkill -f beam.smp; sleep 2; /opt/app/bin/ops_center start &"
+      changed_when: true
+
+    - name: Wait for OpsCenter to be ready
+      ansible.builtin.uri:
+        url: "http://{{ ops_center_vm_ip }}:4000/health"
+        status_code: 200
+      register: health_check
+      retries: 30
+      delay: 2
+      until: health_check.status == 200
+
+    # NOTE: HAProxy service registration is handled by Fusebox
+    # during the deploy pipeline.
+
+- name: Deploy OpsCenter to server2
+  hosts: server2
+  become: true
+  pre_tasks:
+    - name: Load secrets
+      ansible.builtin.include_vars:
+        file: "{{ playbook_dir }}/../group_vars/vault.yml"
+      tags: [always]
+  vars:
+    deploy_version: "{{ hostvars['server1']['deploy_version'] }}"
+  tasks:
+    - name: Create release and config directories
+      ansible.builtin.file:
+        path: "{{ item }}"
+        state: directory
+        mode: "{{ '0755' if item != '/etc/firecracker' else '0700' }}"
+      loop:
+        - /var/lib/firecracker/releases/ops_center
+        - /etc/firecracker
+
+    - name: Copy release from server1
+      ansible.builtin.shell: |
+        scp -o StrictHostKeyChecking=no \
+          {{ hostvars['server1']['wireguard_ip'] }}:/var/lib/firecracker/releases/ops_center/ops_center_{{ deploy_version }}.tar.gz \
+          /var/lib/firecracker/releases/ops_center/ops_center_{{ deploy_version }}.tar.gz
+      changed_when: true
+
+    - name: Create OpsCenter VM image
+      ansible.builtin.shell: |
+        fusebox-ctl image-inject \
+          /var/lib/firecracker/images/runtime-base.ext4 \
+          /var/lib/firecracker/releases/ops_center/ops_center_{{ deploy_version }}.tar.gz \
+          /var/lib/firecracker/images/ops_center_{{ deploy_version }}.ext4
+      changed_when: true
+
+    # Manifest §1.3 — no mutable -current.ext4 refs (content-addressed only).
+    # Legacy symlink step removed 2026-05-21.
+
+    - name: Generate OpsCenter env file
+      ansible.builtin.template:
+        src: "{{ playbook_dir }}/../roles/firecracker/templates/ops-center.env.j2"
+        dest: /etc/firecracker/ops_center.env
+        mode: "0600"
+
+    - name: Setup cluster network for OpsCenter
+      ansible.builtin.include_role:
+        name: project_network
+      vars:
+        project_slug: ops-center
+        network_id: "{{ projects.ops_center.network_id }}"
+        wireguard_ip: "{{ hostvars[inventory_hostname].wireguard_ip }}"
+        peer_wireguard_ips: "{{ groups['compute'] | reject('equalto', inventory_hostname) | map('extract', hostvars, 'wireguard_ip') | list }}"
+      when: projects.ops_center.network_id is defined
+
+    # Post-Fusebox (2026-04-04) VM lifecycle is owned by fusebox.service
+    # via systemd-transient units (`fusebox-vm-<slug>-<hash>.service`),
+    # not a static `ops-center-vm.service`. Bootstrap leaves the env file
+    # + content-addressed image on disk; Fusebox autostart picks it up.
+
+    - name: Wait for VM SSH to be ready
+      ansible.builtin.shell: |
+        for i in $(seq 1 30); do
+          fusebox-ctl ssh ops-center-current "echo ok" 2>/dev/null && exit 0
+          sleep 2
+        done
+        exit 1
+      changed_when: false
+
+    - name: Push OpsCenter env file
+      ansible.builtin.shell: "fusebox-ctl push-env ops-center-current /etc/firecracker/ops_center.env"
+      changed_when: true
+
+    - name: Inject per-server cluster env vars
+      ansible.builtin.shell: |
+        fusebox-ctl ssh ops-center-current \
+          "echo 'CLUSTER_IP={{ cluster_network_prefix }}.{{ projects.ops_center.network_id }}.{{ server_index }}' >> /etc/app.env && \
+           echo 'RELEASE_NODE=ops_center@{{ cluster_network_prefix }}.{{ projects.ops_center.network_id }}.{{ server_index }}' >> /etc/app.env"
+      changed_when: true
+      when: projects.ops_center.network_id is defined
+
+    - name: Inject SSH host key into OpsCenter VM
+      ansible.builtin.shell: |
+        scp -i /var/lib/firecracker/ssh/exec_key -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null \
+          /var/lib/firecracker/ssh/exec_key root@{{ ops_center_vm_ip }}:/root/.ssh/host_key
+        fusebox-ctl ssh ops-center-current "chmod 600 /root/.ssh/host_key"
+      changed_when: true
+
+    - name: Inject fusebox user SSH key into VM authorized_keys
+      ansible.builtin.shell: |
+        FUSEBOX_PUBKEY=$(cat /opt/fusebox/.ssh/id_ed25519.pub 2>/dev/null || cat /var/lib/firecracker/ssh/exec_key.pub)
+        fusebox-ctl ssh ops-center-current \
+          "mkdir -p /root/.ssh && grep -qF \"${FUSEBOX_PUBKEY}\" /root/.ssh/authorized_keys 2>/dev/null || echo \"${FUSEBOX_PUBKEY}\" >> /root/.ssh/authorized_keys"
+      changed_when: true
+
+    - name: Restart OpsCenter app to load environment
+      ansible.builtin.shell: |
+        fusebox-ctl ssh ops-center-current \
+          "pkill -f beam.smp; sleep 2; /opt/app/bin/ops_center start &"
+      changed_when: true
+
+    - name: Wait for OpsCenter to be ready
+      ansible.builtin.uri:
+        url: "http://{{ ops_center_vm_ip }}:4000/health"
+        status_code: 200
+      register: health_check
+      retries: 30
+      delay: 2
+      until: health_check.status == 200
+
+    # NOTE: HAProxy service registration is handled by Fusebox
+    # during the deploy pipeline.

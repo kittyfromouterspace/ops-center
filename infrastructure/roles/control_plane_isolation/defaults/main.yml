@@ -1,0 +1,40 @@
+---
+# B-100: isolate the host control plane from tenant (Firecracker VM) load.
+#
+# Two systemd slices with asymmetric CPU/IO weight. Under contention the
+# kernel's CFS/io schedulers hand the control-plane slice ~weight/Σweight of
+# the resource, so a tenant CPU/IO storm (the 2026-06-06 B-094 indexing burst
+# that drove server1 to load ~24/8 cores) can no longer delay the daemons that
+# keep the fleet alive — fusebox, Patroni's Raft heartbeat (B-098), PgBouncer,
+# HAProxy. Weight is proportional, not a hard cap: when the control plane is
+# idle, tenants still get the whole machine. That is deliberate — see
+# tenant_cpu_quota below for the (off-by-default) hard cap.
+
+control_plane_slice_name: control-plane.slice
+tenant_slice_name: firecracker.slice
+
+# Max CPUWeight is 10000, default is 100. A 10000:50 ratio means under full
+# contention the control plane can claim ~99.5% if it needs it (it rarely needs
+# more than a few %), while tenants get everything the control plane isn't using.
+control_plane_cpu_weight: 10000
+control_plane_io_weight: 10000
+
+tenant_cpu_weight: 50
+tenant_io_weight: 50
+
+# Optional HARD cap on total tenant CPU across all VMs, in systemd CPUQuota
+# syntax (percent of ONE core: "600%" = 6 of 8 cores). Empty = no hard cap.
+#
+# Default OFF on purpose: weight-only isolation already guarantees the control
+# plane wins under contention WITHOUT throttling legitimate tenant throughput.
+# A hard quota would also cap build_agent (B-086: 12 GB / 4 vCPU) and the
+# Meilisearch reindex (B-094) into failure. Set this only if you need a
+# guaranteed loadavg ceiling and have sized it above legitimate peak demand.
+tenant_cpu_quota: ""
+
+# Control-plane services moved into the protected slice via drop-ins.
+control_plane_services:
+  - fusebox.service
+  - patroni.service
+  - pgbouncer.service
+  - haproxy.service

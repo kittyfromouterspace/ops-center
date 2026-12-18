@@ -1,0 +1,103 @@
+---
+# Create a per-project VXLAN overlay network for Elixir clustering.
+#
+# Required variables:
+#   project_slug        - project name (e.g. "ops-center")
+#   network_id          - unique integer 1-255
+#   wireguard_ip        - this server's WireGuard IP
+#   peer_wireguard_ips  - list of peer server WireGuard IPs
+
+- name: Validate network_id range
+  ansible.builtin.assert:
+    that:
+      - network_id | int >= 1
+      - network_id | int <= 255
+    fail_msg: "network_id must be between 1 and 255, got {{ network_id }}"
+
+- name: Set project network facts
+  ansible.builtin.set_fact:
+    _vxlan_dev: "vx-{{ project_slug }}"
+    _bridge_dev: "br-{{ project_slug }}"
+    _server_idx: "{{ wireguard_ip.split('.')[-1] }}"
+    _bridge_ip: "{{ cluster_network_prefix }}.{{ network_id }}.{{ _server_idx }}/24"
+
+- name: Check if VXLAN device exists
+  ansible.builtin.command:
+    cmd: ip link show {{ _vxlan_dev }}
+  register: _vxlan_exists
+  changed_when: false
+  failed_when: false
+
+- name: Create VXLAN device
+  ansible.builtin.command:
+    cmd: >-
+      ip link add {{ _vxlan_dev }} type vxlan
+      id {{ network_id }}
+      local {{ wireguard_ip }}
+      dstport {{ cluster_vxlan_port }}
+  when: _vxlan_exists.rc != 0
+
+- name: Set VXLAN MTU
+  ansible.builtin.command:
+    cmd: ip link set {{ _vxlan_dev }} mtu {{ cluster_vxlan_mtu }}
+  changed_when: true
+  when: _vxlan_exists.rc != 0
+
+- name: Add FDB entries for peer WireGuard IPs
+  ansible.builtin.command:
+    cmd: bridge fdb append 00:00:00:00:00:00 dev {{ _vxlan_dev }} dst {{ item }}
+  loop: "{{ peer_wireguard_ips }}"
+  register: _fdb_result
+  changed_when: _fdb_result.rc == 0
+  failed_when: _fdb_result.rc != 0 and 'already exists' not in (_fdb_result.stderr | default(''))
+
+- name: Check if bridge device exists
+  ansible.builtin.command:
+    cmd: ip link show {{ _bridge_dev }}
+  register: _bridge_exists
+  changed_when: false
+  failed_when: false
+
+- name: Create bridge device
+  ansible.builtin.command:
+    cmd: ip link add {{ _bridge_dev }} type bridge
+  when: _bridge_exists.rc != 0
+
+- name: Disable STP on bridge
+  ansible.builtin.command:
+    cmd: ip link set {{ _bridge_dev }} type bridge stp_state 0
+  changed_when: true
+  when: _bridge_exists.rc != 0
+
+- name: Set bridge MTU
+  ansible.builtin.command:
+    cmd: ip link set {{ _bridge_dev }} mtu {{ cluster_vxlan_mtu }}
+  changed_when: true
+  when: _bridge_exists.rc != 0
+
+- name: Attach VXLAN device to bridge
+  ansible.builtin.command:
+    cmd: ip link set {{ _vxlan_dev }} master {{ _bridge_dev }}
+  register: _attach_result
+  changed_when: _attach_result.rc == 0
+  failed_when: _attach_result.rc != 0 and 'already a member' not in (_attach_result.stderr | default(''))
+
+- name: Assign IP to bridge
+  ansible.builtin.command:
+    cmd: ip addr add {{ _bridge_ip }} dev {{ _bridge_dev }}
+  register: _addr_result
+  changed_when: _addr_result.rc == 0
+  failed_when: _addr_result.rc != 0 and 'already' not in (_addr_result.stderr | default(''))
+
+- name: Bring up VXLAN device
+  ansible.builtin.command:
+    cmd: ip link set {{ _vxlan_dev }} up
+  changed_when: true
+
+- name: Bring up bridge device
+  ansible.builtin.command:
+    cmd: ip link set {{ _bridge_dev }} up
+  changed_when: true
+
+- name: Configure firewall rules
+  ansible.builtin.include_tasks: firewall.yml

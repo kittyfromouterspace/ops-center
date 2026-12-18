@@ -1,0 +1,34 @@
+#!/bin/bash
+# Certbot deploy hook — combines fullchain + privkey into HAProxy PEM format,
+# reloads the LOCAL HAProxy, then distributes the cert to peer hosts via Fusebox.
+# Runs on the ACME authority host after certbot issues/renews a cert.
+# Managed by Ansible — do not edit manually
+
+set -euo pipefail
+
+for domain in $RENEWED_DOMAINS; do
+    cat "/etc/letsencrypt/live/$domain/fullchain.pem" \
+        "/etc/letsencrypt/live/$domain/privkey.pem" \
+        > "/etc/haproxy/certs/$domain.pem"
+    chgrp fusebox "/etc/haproxy/certs/$domain.pem"
+    chmod 640 "/etc/haproxy/certs/$domain.pem"
+    logger -t certbot-haproxy "Renewed certificate for $domain"
+done
+
+systemctl reload haproxy
+
+# Distribute renewed certs to peer Fusebox hosts over BEAM distribution
+# (Fusebox.HAProxy.distribute_cert/1 streams the pem + reloads the peer's
+# HAProxy). Replaces the old inter-host root-SSH + rsync cert-sync. Best
+# effort: a cluster hiccup is logged but does not fail the renewal — the
+# local cert is already valid and the peer retries on its next renewal sync.
+# `fusebox-ctl eval` does not print bare return values, so wrap the call in
+# IO.inspect to capture the :ok / {:error, …} result for accurate logging.
+for domain in $RENEWED_DOMAINS; do
+    out="$(fusebox-ctl eval "IO.inspect(Fusebox.HAProxy.distribute_cert(\"$domain\"))" 2>&1 || true)"
+    if echo "$out" | grep -q ':ok'; then
+        logger -t certbot-haproxy "Distributed $domain to peers via Fusebox"
+    else
+        logger -t certbot-haproxy "WARN: Fusebox cert distribution for $domain: ${out}"
+    fi
+done

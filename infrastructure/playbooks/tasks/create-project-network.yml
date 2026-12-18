@@ -1,0 +1,62 @@
+---
+# Create a single project's VXLAN + bridge network.
+# Called from setup-cluster-networks.yml via include_tasks.
+#
+# Required vars: project_slug, network_id, bridge_name, vxlan_name,
+#                bridge_ip, local_wg_ip, peer_wg_ips, vxlan_port
+
+- name: "Create VXLAN device {{ vxlan_name }} (VNI {{ network_id }})"
+  ansible.builtin.shell: |
+    if ! ip link show {{ vxlan_name }} >/dev/null 2>&1; then
+      ip link add {{ vxlan_name }} type vxlan \
+        id {{ network_id }} \
+        local {{ local_wg_ip }} \
+        dstport {{ vxlan_port }} && \
+      echo "CREATED"
+    else
+      echo "EXISTS"
+    fi
+  args:
+    executable: /bin/bash
+  register: vxlan_result
+  changed_when: "'CREATED' in vxlan_result.stdout"
+
+- name: "Create bridge {{ bridge_name }}"
+  ansible.builtin.shell: |
+    if ! ip link show {{ bridge_name }} &>/dev/null; then
+      ip link add {{ bridge_name }} type bridge stp_state 0
+      echo "CREATED"
+    else
+      echo "EXISTS"
+    fi
+  register: bridge_result
+  changed_when: "'CREATED' in bridge_result.stdout"
+
+- name: "Set MTU and attach VXLAN to bridge"
+  ansible.builtin.shell: |
+    ip link set {{ vxlan_name }} master {{ bridge_name }} 2>/dev/null || true
+    ip link set {{ vxlan_name }} mtu {{ cluster_vxlan_mtu }}
+    ip link set {{ bridge_name }} mtu {{ cluster_vxlan_mtu }}
+    ip link set {{ vxlan_name }} up
+    ip link set {{ bridge_name }} up
+    ip addr add {{ bridge_ip }}/24 dev {{ bridge_name }} 2>/dev/null || true
+  changed_when: true
+
+- name: "Add VXLAN FDB entries for peer servers (idempotent — append duplicates flood targets)"
+  ansible.builtin.shell: |
+    if bridge fdb show dev {{ vxlan_name }} | grep -q "00:00:00:00:00:00 dst {{ item }} "; then
+      echo "EXISTS"
+    else
+      bridge fdb append 00:00:00:00:00:00 dev {{ vxlan_name }} dst {{ item }} && echo "ADDED"
+    fi
+  loop: "{{ peer_wg_ips }}"
+  register: fdb_result
+  changed_when: "'ADDED' in fdb_result.stdout"
+
+# Note: The intra-bridge FORWARD rule (iif "{{ bridge_name }}" oif "{{ bridge_name }}" accept)
+# is declared in the nftables role template (nftables.conf.j2) via fusebox_cluster_bridges.
+# Add the bridge to fusebox_cluster_bridges in hosts.yml and re-run the nftables playbook.
+# Do not apply iptables rules imperatively here — they are flushed on every nftables re-apply.
+#
+# Note: No INPUT DROP on project bridges — host needs ARP on the bridge for VXLAN.
+# VM isolation is provided by per-project VXLAN segments.

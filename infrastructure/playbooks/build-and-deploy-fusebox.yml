@@ -1,0 +1,366 @@
+---
+# Build fusebox release and deploy it atomically to both servers.
+#
+# ESCAPE HATCH ONLY. Fusebox self-deploys through the standard pipeline: a git
+# push to your-org/fusebox triggers a webhook → build_agent build →
+# reconciler-driven atomic swap, exactly like any other project. Use this
+# playbook ONLY when the pipeline can't (fusebox/build_agent down, or a
+# catastrophic bare-metal recovery). In normal operation, just push to main.
+#
+# NORMAL RECOVERY PATH (use this when fusebox is down):
+#   1. Check if build agent VM is still running (Firecracker VMs persist
+#      independently of Fusebox):
+#        ssh -p 22 root@<server1-ip> 'systemctl is-active fusebox-vm-build-agent.service'
+#   2. If running, SSH in and build there (ASDF is at /root/.asdf):
+#        ssh -p 22 root@<server1-ip>
+#        ssh 172.20.1.11   # build agent VM
+#        cd /build/fusebox && git pull && . /root/.asdf/asdf.sh
+#        MIX_ENV=prod mix release --overwrite
+#        tar czf /tmp/fusebox-release.tar.gz -C _build/prod/rel fusebox/
+#      Then SCP the tarball to /tmp/fusebox-release.tar.gz on server1.
+#   3. Run this playbook — it skips the build phase if the tarball exists:
+#        ansible-playbook playbooks/build-and-deploy-fusebox.yml
+#
+# CHROOT BUILD (last resort — enable_chroot_build=true required):
+#   Only use if the build agent IMAGE is itself corrupt (rare). The chroot
+#   bind-mounts /dev, /proc, /sys from the host — it is not sandboxed.
+#   Run only when there is no alternative:
+#     ansible-playbook playbooks/build-and-deploy-fusebox.yml -e enable_chroot_build=true
+#
+# See also: infrastructure/runbooks/build-and-deploy.md §Fusebox Emergency Recovery
+
+- name: Build fusebox release via chroot on server1
+  hosts: server1
+  become: true
+  gather_facts: false
+  vars:
+    build_image: "/var/lib/firecracker/images/build-container.ext4"
+    build_cache_image: "/var/lib/build_agent/cache.ext4"
+    chroot_dir: "/mnt/build_chroot"
+    enable_chroot_build: false
+
+  tasks:
+    - name: Check if tarball already pre-staged
+      ansible.builtin.stat:
+        path: /tmp/fusebox-release.tar.gz
+      register: prebuilt_tarball
+
+    - name: Fail with recovery instructions if no tarball and chroot disabled
+      ansible.builtin.fail:
+        msg: |
+          No pre-staged tarball at /tmp/fusebox-release.tar.gz and enable_chroot_build=false.
+
+          CORRECT RECOVERY (see playbook header for full steps):
+            1. Check build agent VM: systemctl is-active fusebox-vm-build-agent.service
+            2. SSH into VM at 172.20.1.11, build there (ASDF at /root/.asdf, not /root/asdf)
+            3. SCP tarball to /tmp/fusebox-release.tar.gz on server1
+            4. Re-run this playbook
+
+          Only pass -e enable_chroot_build=true if the build agent image is corrupt.
+      when: not prebuilt_tarball.stat.exists and not enable_chroot_build
+
+    - name: Ensure chroot mount point exists
+      ansible.builtin.file:
+        path: "{{ chroot_dir }}"
+        state: directory
+        mode: "0755"
+      when: not prebuilt_tarball.stat.exists and enable_chroot_build
+
+    - name: Mount build-container.ext4 as loop
+      ansible.posix.mount:
+        path: "{{ chroot_dir }}"
+        src: "{{ build_image }}"
+        fstype: ext4
+        opts: loop,rw
+        state: mounted
+      when: not prebuilt_tarball.stat.exists and enable_chroot_build
+
+    - name: Mount build cache volume into chroot
+      ansible.posix.mount:
+        path: "{{ chroot_dir }}/root"
+        src: "{{ build_cache_image }}"
+        fstype: ext4
+        opts: loop,rw
+        state: mounted
+      when: not prebuilt_tarball.stat.exists and enable_chroot_build
+
+    - name: Bind-mount /dev, /proc, /sys into chroot
+      ansible.posix.mount:
+        path: "{{ chroot_dir }}/{{ item }}"
+        src: "/{{ item }}"
+        opts: bind
+        state: mounted
+        fstype: none
+      loop:
+        - dev
+        - proc
+        - sys
+      when: not prebuilt_tarball.stat.exists and enable_chroot_build
+
+    - name: Stage /etc/resolv.conf into chroot (DNS for git fetch / hex.pm)
+      ansible.builtin.copy:
+        src: /etc/resolv.conf
+        dest: "{{ chroot_dir }}/etc/resolv.conf"
+        remote_src: true
+        mode: "0644"
+      when: not prebuilt_tarball.stat.exists and enable_chroot_build
+
+    - name: Pull fusebox main and build release inside chroot
+      ansible.builtin.shell: |
+        set -e
+        chroot {{ chroot_dir }} /bin/sh -c '
+          set -e
+          export HOME=/root
+          export ASDF_DIR=/root/asdf
+          export PATH=/root/asdf/shims:/root/asdf/bin:$PATH
+
+          # Ensure repo present and up to date
+          if [ ! -d /build/fusebox/.git ]; then
+            rm -rf /build/fusebox
+            git clone git@github.com:your-org/fusebox.git /build/fusebox
+          fi
+          cd /build/fusebox
+          git fetch origin
+          git checkout main
+          git reset --hard origin/main
+          echo "fusebox HEAD: $(git rev-parse HEAD)"
+
+          . /root/asdf/asdf.sh
+          rm -rf _build/prod/rel
+          MIX_ENV=prod mix deps.get --only prod
+          MIX_ENV=prod mix release --overwrite
+
+          cd _build/prod/rel
+          tar -czf /tmp/fusebox-release.tar.gz fusebox/
+          ls -la /tmp/fusebox-release.tar.gz
+        '
+      args:
+        executable: /bin/bash
+      register: build_result
+      when: not prebuilt_tarball.stat.exists and enable_chroot_build
+
+    - name: Show build output (last 30 lines)
+      ansible.builtin.debug:
+        msg: "{{ build_result.stdout_lines[-30:] }}"
+      when:
+        - not prebuilt_tarball.stat.exists
+        - enable_chroot_build
+        - build_result.stdout_lines is defined
+
+    - name: Copy tarball out of chroot to host /tmp
+      ansible.builtin.copy:
+        src: "{{ chroot_dir }}/tmp/fusebox-release.tar.gz"
+        dest: /tmp/fusebox-release.tar.gz
+        remote_src: true
+        mode: "0644"
+      when: not prebuilt_tarball.stat.exists and enable_chroot_build
+
+    - name: Unmount chroot bind mounts (reverse order)
+      ansible.posix.mount:
+        path: "{{ chroot_dir }}/{{ item }}"
+        state: unmounted
+      loop:
+        - sys
+        - proc
+        - dev
+      failed_when: false
+      when: not prebuilt_tarball.stat.exists and enable_chroot_build
+
+    - name: Unmount build cache volume
+      ansible.posix.mount:
+        path: "{{ chroot_dir }}/root"
+        state: unmounted
+      failed_when: false
+      when: not prebuilt_tarball.stat.exists and enable_chroot_build
+
+    - name: Unmount build-container loop
+      ansible.posix.mount:
+        path: "{{ chroot_dir }}"
+        state: unmounted
+      failed_when: false
+      when: not prebuilt_tarball.stat.exists and enable_chroot_build
+
+    - name: Verify tarball staged on server1
+      ansible.builtin.stat:
+        path: /tmp/fusebox-release.tar.gz
+      register: srv1_tarball
+      failed_when: not srv1_tarball.stat.exists
+
+- name: Distribute fusebox tarball from server1 to other servers
+  hosts: compute
+  become: true
+  gather_facts: false
+  tasks:
+    # The legacy "peer scp's from server1" pattern silently failed
+    # because peer roots have no SSH key to server1 — the trailing
+    # `ls` masked scp's `Permission denied` and Ansible reported
+    # changed=true. Server1's root also has no key for outbound scp.
+    # The reliable path is: fetch to the control machine (which has
+    # both keys), then copy to each peer.
+    - name: Fetch built tarball from server1 to control machine
+      ansible.builtin.fetch:
+        src: /tmp/fusebox-release.tar.gz
+        dest: /tmp/fusebox-release.tar.gz
+        flat: true
+      run_once: true
+      delegate_to: server1
+
+    - name: Push tarball from control machine to peer
+      ansible.builtin.copy:
+        src: /tmp/fusebox-release.tar.gz
+        dest: /tmp/fusebox-release.tar.gz
+        mode: "0644"
+      when: inventory_hostname != "server1"
+
+    - name: Verify staged tarball on peer
+      ansible.builtin.stat:
+        path: /tmp/fusebox-release.tar.gz
+      register: peer_tarball
+      failed_when: not peer_tarball.stat.exists
+      when: inventory_hostname != "server1"
+
+- name: Deploy fusebox (rolling, secondaries first)
+  hosts: compute
+  become: true
+  serial: 1
+  order: reverse_inventory
+  vars_files:
+    - ../group_vars/all.yml
+    - ../roles/fusebox/defaults/main.yml
+  pre_tasks:
+    - name: Load secrets
+      ansible.builtin.include_vars:
+        file: "{{ playbook_dir }}/../group_vars/vault.yml"
+      tags: [always]
+  tasks:
+    - name: Verify tarball exists
+      ansible.builtin.stat:
+        path: /tmp/fusebox-release.tar.gz
+      register: tarball
+      failed_when: not tarball.stat.exists
+
+    - name: Update fusebox env file
+      ansible.builtin.template:
+        src: ../roles/fusebox/templates/env.j2
+        dest: /etc/fusebox/env
+        owner: fusebox
+        group: fusebox
+        mode: "0640"
+
+    - name: Stop fusebox gracefully (VMs keep running in systemd)
+      ansible.builtin.systemd:
+        name: fusebox
+        state: stopped
+      register: stop_result
+      failed_when: false
+
+    # B-037: atomic extraction — extract to staging, verify integrity,
+    # atomic rename. Never writes over the live /opt/fusebox directory.
+    # Preserves the previous release at /opt/fusebox-prev for ExecStartPre
+    # rollback and for manual operator rollback.
+    - name: Extract fusebox release to staging dir (atomic)
+      ansible.builtin.shell: |
+        set -e
+
+        # Extract to a fresh staging directory — never touches live /opt/fusebox
+        rm -rf /opt/fusebox-next
+        mkdir -p /opt/fusebox-next
+        tar xzf /tmp/fusebox-release.tar.gz --strip-components=1 -C /opt/fusebox-next
+        chown -R fusebox:fusebox /opt/fusebox-next
+
+        # Verify .beam bytecode files (FOR1 magic = 0x464F5231)
+        bad=0
+        while IFS= read -r f; do
+          if [ ! -s "$f" ]; then
+            echo "INTEGRITY FAIL (empty): $f"; bad=$((bad+1)); break
+          fi
+          magic=$(od -An -N4 -tx1 "$f" 2>/dev/null | tr -d ' \n')
+          if [ "$magic" != "464f5231" ]; then
+            echo "INTEGRITY FAIL (.beam bad magic): $f (magic=$magic)"; bad=$((bad+1)); break
+          fi
+        done < <(find /opt/fusebox-next/lib -name "*.beam" 2>/dev/null)
+
+        # Verify ERTS binary (ELF magic = 0x7F454C46)
+        erts_bin=$(find /opt/fusebox-next/erts-*/bin -name beam.smp 2>/dev/null | head -1)
+        if [ -n "$erts_bin" ]; then
+          elf=$(od -An -N4 -tx1 "$erts_bin" 2>/dev/null | tr -d ' \n')
+          if [ "$elf" != "7f454c46" ]; then
+            echo "INTEGRITY FAIL (ERTS binary corrupt): $erts_bin (magic=$elf)"
+            bad=$((bad+1))
+          fi
+        else
+          echo "INTEGRITY FAIL: beam.smp not found in extracted release"
+          bad=$((bad+1))
+        fi
+
+        if [ "$bad" -gt 0 ]; then
+          echo "ABORTING: integrity check failed ($bad bad files) — /opt/fusebox NOT touched"
+          rm -rf /opt/fusebox-next
+          exit 1
+        fi
+        echo "Integrity OK: all .beam files and ERTS binary valid"
+
+        # Atomic swap: save previous for rollback, then rename staging into place
+        if [ -d /opt/fusebox ]; then
+          mv /opt/fusebox /opt/fusebox-prev
+        fi
+        mv /opt/fusebox-next /opt/fusebox
+        echo "Atomic swap complete. Previous release preserved at /opt/fusebox-prev"
+      args:
+        executable: /bin/bash
+
+    - name: Start fusebox
+      ansible.builtin.systemd:
+        name: fusebox
+        state: started
+        daemon_reload: true
+
+    - name: Compute and write deployed_hash
+      ansible.builtin.shell: |
+        sha256sum /tmp/fusebox-release.tar.gz | awk '{print $1}' > /etc/fusebox/deployed_hash
+        chown fusebox:fusebox /etc/fusebox/deployed_hash
+        chmod 644 /etc/fusebox/deployed_hash
+      args:
+        executable: /bin/bash
+
+    - name: Wait for fusebox HTTP API
+      ansible.builtin.uri:
+        url: "http://{{ fusebox_http_bind_ip }}:9090/"
+        status_code: [200, 404]
+        timeout: 30
+      register: wait_result
+      retries: 10
+      delay: 3
+      until: wait_result.status in [200, 404]
+      failed_when: false
+
+    - name: Roll back to previous release if fusebox fails to start
+      ansible.builtin.shell: |
+        if [ -d /opt/fusebox-prev ]; then
+          echo "ROLLBACK: restoring previous release from /opt/fusebox-prev"
+          mv /opt/fusebox /opt/fusebox-failed-$(date +%s)
+          mv /opt/fusebox-prev /opt/fusebox
+        else
+          echo "WARNING: no /opt/fusebox-prev — cannot auto-rollback"
+        fi
+      args:
+        executable: /bin/bash
+      when: wait_result is failed or (wait_result.attempts is defined and wait_result.attempts >= 10)
+
+    - name: Fail if fusebox did not come up
+      ansible.builtin.fail:
+        msg: "Fusebox failed to start within 30s. Rolled back to /opt/fusebox-prev if available."
+      when: wait_result is failed or (wait_result.attempts is defined and wait_result.attempts >= 10)
+
+    - name: Verify fusebox node via RPC (eval starts a separate BEAM — nonode@nohost is expected)
+      ansible.builtin.shell: |
+        set -a && source /etc/fusebox/env && set +a
+        HOME=/opt/fusebox /opt/fusebox/bin/fusebox rpc 'IO.puts(Node.self())'
+      register: node_name
+      args:
+        executable: /bin/bash
+      failed_when: false
+
+    - name: Show node
+      ansible.builtin.debug:
+        msg: "{{ inventory_hostname }}: {{ node_name.stdout | default('unknown') }}"

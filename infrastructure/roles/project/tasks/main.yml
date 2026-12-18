@@ -1,0 +1,53 @@
+---
+- name: Create project user
+  ansible.builtin.user:
+    name: "{{ project_item.key }}"
+    shell: /bin/bash
+    create_home: yes
+    system: no
+
+- name: Create project directories
+  ansible.builtin.file:
+    path: "{{ item }}"
+    state: directory
+    owner: "{{ project_item.key }}"
+    group: "{{ project_item.key }}"
+    mode: "0755"
+  with_items:
+    - "/home/{{ project_item.key }}/{{ project_item.key }}"
+    - "/var/lib/firecracker/images"
+    - "/var/lib/firecracker/releases/{{ project_item.key }}"
+    - "/var/log/{{ project_item.key }}"
+
+- name: Set up SSH key for git access
+  ansible.builtin.copy:
+    src: "{{ project_git_key | default('id_ed25519') }}"
+    dest: "/home/{{ project_item.key }}/.ssh/id_ed25519"
+    owner: "{{ project_item.key }}"
+    group: "{{ project_item.key }}"
+    mode: "0600"
+  when: project_git_key is defined
+
+- name: Clone project repository
+  become_user: "{{ project_item.key }}"
+  ansible.builtin.git:
+    repo: "git@github.com:{{ project_item.value.repo }}.git"
+    dest: "/home/{{ project_item.key }}/{{ project_item.key }}"
+    version: "{{ project_item.value.branch }}"
+    update: no
+    accept_newhostkey: yes
+  ignore_errors: yes
+
+- name: Create project runtime config
+  ansible.builtin.template:
+    src: runtime.exs.j2
+    dest: "/home/{{ project_item.key }}/config/runtime.exs"
+    owner: "{{ project_item.key }}"
+    group: "{{ project_item.key }}"
+    mode: "0640"
+  vars:
+    project_name: "{{ project_item.key }}"
+    project_config: "{{ project_item.value }}"
+
+# NOTE: HAProxy service registration is handled by Fusebox
+# during the deploy pipeline.

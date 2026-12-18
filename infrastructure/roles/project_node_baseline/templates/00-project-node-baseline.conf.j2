@@ -1,0 +1,16 @@
+# Managed by Ansible — roles/project_node_baseline (B-1450). Do not edit on host.
+# 00- so these win over 50-cloud-init.conf and over everything in the main
+# sshd_config after its Include line: sshd keeps the FIRST value per keyword.
+PasswordAuthentication no
+KbdInteractiveAuthentication no
+PermitEmptyPasswords no
+PermitRootLogin prohibit-password
+PubkeyAuthentication yes
+MaxAuthTries 3
+X11Forwarding no
+AllowAgentForwarding no
+AllowTcpForwarding no
+AllowStreamLocalForwarding no
+GatewayPorts no
+PermitTunnel no
+PermitUserEnvironment no

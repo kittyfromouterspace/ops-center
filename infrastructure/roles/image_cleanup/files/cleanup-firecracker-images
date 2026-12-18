@@ -1,0 +1,159 @@
+#!/usr/bin/env bash
+#
+# cleanup-firecracker-images — Remove stale Firecracker VM images and releases.
+#
+# Keeps: running VM images, current symlink targets, 1 previous version per project,
+# base/prebaked/build images. Deletes everything else.
+#
+# Run daily by systemd timer.
+#
+set -euo pipefail
+
+IMAGE_DIR="/var/lib/firecracker/images"
+RELEASES_DIR="/var/lib/firecracker/releases"
+LOG_TAG="cleanup-firecracker-images"
+DRY_RUN="${1:-}"
+KEEP_VERSIONS="${KEEP_VERSIONS:-2}"
+
+log() { echo "$(date -u +%Y-%m-%dT%H:%M:%SZ) [$LOG_TAG] $*"; }
+
+# Collect images that must NOT be deleted
+declare -A keep_images
+
+# 1. Images used by running VMs (via systemd transient units)
+for unit in $(systemctl list-units 'fusebox-vm-*.service' --plain --no-legend | awk '{print $1}'); do
+    # Extract VM name from unit: fusebox-vm-<name>.service
+    vm_name=$(echo "$unit" | sed 's/^fusebox-vm-//; s/\.service$//')
+
+    # Check the unit's ExecStart for the rootfs path
+    rootfs=$(systemctl show "$unit" -p ExecStart 2>/dev/null | grep -oP '/var/lib/firecracker/[^ ]+\.ext4' | head -1 || true)
+    if [[ -n "$rootfs" && -f "$rootfs" ]]; then
+        keep_images["$rootfs"]=1
+        log "KEEP (running VM $vm_name): $(basename "$rootfs")"
+    fi
+
+    # Also keep the instance rootfs copy
+    instance_rootfs="/var/lib/firecracker/instances/$vm_name/rootfs.ext4"
+    if [[ -f "$instance_rootfs" ]]; then
+        keep_images["$instance_rootfs"]=1
+    fi
+done
+
+# 2. Current symlink targets
+for symlink in "$IMAGE_DIR"/*-current.ext4 "$IMAGE_DIR"/*-latest.ext4; do
+    [[ -L "$symlink" ]] || continue
+    target=$(readlink -f "$symlink" 2>/dev/null || true)
+    if [[ -n "$target" && -f "$target" ]]; then
+        keep_images["$target"]=1
+        log "KEEP (symlink $(basename "$symlink")): $(basename "$target")"
+    fi
+done
+
+# 3. Base, prebaked, and build images (by name pattern)
+for img in "$IMAGE_DIR"/runtime-base*.ext4 "$IMAGE_DIR"/*-prebaked.ext4 "$IMAGE_DIR"/build-*.ext4; do
+    [[ -f "$img" ]] || continue
+    keep_images["$img"]=1
+    log "KEEP (base/build/prebaked): $(basename "$img")"
+done
+
+# 4. Keep N most recent versioned images per project slug
+declare -A slug_images
+for img in "$IMAGE_DIR"/*.ext4; do
+    [[ -f "$img" ]] || continue
+    [[ -L "$img" ]] && continue  # skip symlinks
+    [[ -n "${keep_images[$img]+x}" ]] && continue  # already kept
+
+    basename=$(basename "$img")
+    # Extract slug: everything before the last _<timestamp>.ext4 or _<version>.ext4
+    slug=$(echo "$basename" | sed -E 's/[_-](v?[0-9]{14}|[0-9]+\.[0-9]+\.[0-9]+|manual-[0-9]+|final)\.ext4$//')
+
+    # Skip if slug extraction failed (no version pattern)
+    [[ "$slug" == "$basename" ]] && continue
+    [[ "$slug" == "${basename%.ext4}" ]] && continue
+
+    slug_images["$slug"]+="$img"$'\n'
+done
+
+for slug in "${!slug_images[@]}"; do
+    # Sort by modification time (newest first), keep top N
+    count=0
+    while IFS= read -r img; do
+        [[ -z "$img" ]] && continue
+        count=$((count + 1))
+        if [[ $count -le $KEEP_VERSIONS ]]; then
+            keep_images["$img"]=1
+            log "KEEP (recent #$count for $slug): $(basename "$img")"
+        fi
+    done < <(echo -n "${slug_images[$slug]}" | xargs ls -t 2>/dev/null)
+done
+
+# 5. Delete images not in keep set
+deleted=0
+freed=0
+for img in "$IMAGE_DIR"/*.ext4; do
+    [[ -f "$img" ]] || continue
+    [[ -L "$img" ]] && continue  # never delete symlinks here
+    [[ -n "${keep_images[$img]+x}" ]] && continue
+
+    size=$(stat -c%s "$img" 2>/dev/null || echo 0)
+    size_mb=$((size / 1024 / 1024))
+
+    if [[ "$DRY_RUN" == "--dry-run" ]]; then
+        log "WOULD DELETE: $(basename "$img") (${size_mb}MB)"
+    else
+        log "DELETE: $(basename "$img") (${size_mb}MB)"
+        rm -f "$img"
+    fi
+    deleted=$((deleted + 1))
+    freed=$((freed + size_mb))
+done
+
+log "Images: deleted $deleted files, freed ${freed}MB"
+
+# 6. Clean up stale releases (keep latest N per project)
+release_deleted=0
+release_freed=0
+for slug_dir in "$RELEASES_DIR"/*/; do
+    [[ -d "$slug_dir" ]] || continue
+    slug=$(basename "$slug_dir")
+
+    # Keep latest N tarballs
+    count=0
+    while IFS= read -r tarball; do
+        [[ -z "$tarball" ]] && continue
+        count=$((count + 1))
+        if [[ $count -gt $KEEP_VERSIONS ]]; then
+            size=$(stat -c%s "$tarball" 2>/dev/null || echo 0)
+            size_mb=$((size / 1024 / 1024))
+
+            if [[ "$DRY_RUN" == "--dry-run" ]]; then
+                log "WOULD DELETE release: $(basename "$tarball") (${size_mb}MB)"
+            else
+                log "DELETE release: $(basename "$tarball") (${size_mb}MB)"
+                rm -f "$tarball"
+            fi
+            release_deleted=$((release_deleted + 1))
+            release_freed=$((release_freed + size_mb))
+        fi
+    done < <(ls -t "$slug_dir"*.tar.gz 2>/dev/null)
+
+    # Also clean up stale .packages and _beams files (keep latest N)
+    for pattern in "*.packages" "*_beams.tar.gz"; do
+        count=0
+        while IFS= read -r f; do
+            [[ -z "$f" ]] && continue
+            count=$((count + 1))
+            if [[ $count -gt $KEEP_VERSIONS ]]; then
+                if [[ "$DRY_RUN" == "--dry-run" ]]; then
+                    log "WOULD DELETE: $(basename "$f")"
+                else
+                    log "DELETE: $(basename "$f")"
+                    rm -f "$f"
+                fi
+            fi
+        done < <(ls -t "$slug_dir"$pattern 2>/dev/null)
+    done
+done
+
+log "Releases: deleted $release_deleted files, freed ${release_freed}MB"
+log "Done."

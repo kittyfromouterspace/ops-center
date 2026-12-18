@@ -1,0 +1,56 @@
+---
+# B-100: control-plane resource isolation. Reproducible + reboot-safe — the
+# slices and drop-ins live on disk, so a clean reboot recreates the isolation
+# with no human intervention (manifest §1.5).
+
+- name: Install the protected control-plane slice
+  ansible.builtin.template:
+    src: control-plane.slice.j2
+    dest: /etc/systemd/system/control-plane.slice
+    owner: root
+    group: root
+    mode: "0644"
+  notify: Reload systemd daemon
+
+- name: Install the capped Firecracker tenant slice
+  ansible.builtin.template:
+    src: firecracker.slice.j2
+    dest: /etc/systemd/system/firecracker.slice
+    owner: root
+    group: root
+    mode: "0644"
+  notify: Reload systemd daemon
+
+- name: Ensure systemd drop-in dirs exist for control-plane services
+  ansible.builtin.file:
+    path: "/etc/systemd/system/{{ item }}.d"
+    state: directory
+    owner: root
+    group: root
+    mode: "0755"
+  loop: "{{ control_plane_services }}"
+
+- name: Assign control-plane services to the protected slice (drop-in)
+  ansible.builtin.copy:
+    dest: "/etc/systemd/system/{{ item }}.d/10-control-plane-slice.conf"
+    owner: root
+    group: root
+    mode: "0644"
+    content: |
+      # Managed by Ansible (roles/control_plane_isolation) — B-100.
+      [Service]
+      Slice={{ control_plane_slice_name }}
+  loop: "{{ control_plane_services }}"
+  notify: Reload systemd daemon
+
+# NOTE: a Slice= assignment only takes effect when the unit (re)starts. This
+# role intentionally does NOT restart Patroni/HAProxy/PgBouncer/fusebox — that
+# would be a disruptive, unannounced control-plane bounce on every site.yml run.
+# A fresh provision starts these services after the drop-in exists (they land in
+# the slice immediately); an existing fleet picks up the slice on the next
+# service restart or host reboot. Slice= is a unit-load-time property (NOT
+# runtime-settable via set-property), so applying it live needs
+# `systemctl daemon-reload && systemctl restart <unit>` per service — schedule in
+# a low-traffic window (Patroni: replica first, then switchover, then old leader).
+- name: Flush handlers so the slices are registered before later roles start services
+  ansible.builtin.meta: flush_handlers

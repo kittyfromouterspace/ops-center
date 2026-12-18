@@ -1,0 +1,15 @@
+# Managed by Ansible (roles/control_plane_isolation) — B-100. Do not edit by hand.
+[Unit]
+Description=Firecracker tenant VMs — weighted below the control plane (B-100)
+Before=slices.target
+
+[Slice]
+CPUWeight={{ tenant_cpu_weight }}
+IOWeight={{ tenant_io_weight }}
+CPUAccounting=yes
+IOAccounting=yes
+MemoryAccounting=yes
+{% if tenant_cpu_quota | length > 0 %}
+# Hard total-CPU cap across all tenant VMs (opt-in — see role defaults).
+CPUQuota={{ tenant_cpu_quota }}
+{% endif %}

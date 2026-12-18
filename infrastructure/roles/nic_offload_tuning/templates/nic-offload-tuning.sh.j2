@@ -1,0 +1,42 @@
+#!/bin/sh
+# MANAGED BY ANSIBLE — roles/nic_offload_tuning. Do not edit on the host.
+#
+# B-691: mitigate the e1000e "Detected Hardware Unit Hang" TX-ring wedge.
+#
+# On 2026-07-22 server7 fell off the network for ~32 minutes: the onboard
+# e1000e (0000:00:1f.6, I219 PCH) logged `Detected Hardware Unit Hang` every 2s
+# from 22:25:12 to the reboot (959 dumps), with the TX ring stuck
+# (TDH 0x9e / TDT 0x88, next_to_watch.status 0). The host itself stayed alive —
+# it kept logging and pgbouncer kept serving locally — but every path off the
+# box was dead: no WireGuard handshake, no ICMP, no SSH. A prior 426-dump
+# episode had self-recovered ~24 h earlier (Jul 21 22:31:52 -> 22:46:02).
+#
+# Disabling segmentation offload is the long-standing mitigation for this
+# erratum: the driver stops handing the NIC large TSO/GSO super-frames to
+# segment in hardware, which is the path that wedges the descriptor ring.
+#
+# Deliberately driver-gated: this runs on every Firecracker host, but only
+# takes effect on the NICs that actually carry the erratum.
+set -eu
+
+IFACE="${1:?usage: nic-offload-tuning.sh <iface>}"
+
+if [ ! -e "/sys/class/net/${IFACE}" ]; then
+  echo "nic-offload-tuning: ${IFACE} not present, nothing to do"
+  exit 0
+fi
+
+DRIVER="$(ethtool -i "${IFACE}" 2>/dev/null | awk '/^driver:/ {print $2}')"
+
+case "${DRIVER}" in
+{% for drv in nic_offload_target_drivers %}
+  {{ drv }}) ;;
+{% endfor %}
+  *)
+    echo "nic-offload-tuning: ${IFACE} driver=${DRIVER:-unknown} is not a targeted driver, skipping"
+    exit 0
+    ;;
+esac
+
+echo "nic-offload-tuning: ${IFACE} driver=${DRIVER} — disabling {{ nic_offload_disable_flags }}"
+ethtool -K "${IFACE}" {{ nic_offload_disable_flags }}

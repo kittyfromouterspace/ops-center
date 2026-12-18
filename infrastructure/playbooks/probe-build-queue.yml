@@ -1,0 +1,22 @@
+---
+# One-shot diagnostic: dump current BuildQueue state.
+- name: Probe BuildQueue
+  hosts: server1
+  become: true
+  gather_facts: false
+  tasks:
+    - name: Query build_queue rows (most recent 20)
+      ansible.builtin.shell: |
+        sudo -u postgres psql -d ops_center -At -c "
+          SELECT id, project_id, status, source_ref, claimed_by, claimed_at, error_message, inserted_at
+          FROM build_queue
+          ORDER BY inserted_at DESC
+          LIMIT 20;
+        "
+      args:
+        executable: /bin/bash
+      register: q
+
+    - name: Show
+      ansible.builtin.debug:
+        msg: "{{ q.stdout_lines }}"

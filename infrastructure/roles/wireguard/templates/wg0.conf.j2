@@ -1,0 +1,62 @@
+[Interface]
+PrivateKey = {{ vault_wireguard_private_key[inventory_hostname] | default('') }}
+Address = {{ wireguard_ip }}/16
+ListenPort = {{ wireguard_port }}
+
+{# B-239: core Firecracker-host peers. B-264: iterate `firecracker_hosts` #}
+{# (compute + build_hosts) not just `compute`, so a build host (server6) is a #}
+{# peer with its fc-bridge subnet too. == compute while build_hosts is empty, so #}
+{# byte-identical for server4/5. db_voters peers are added in the loop below. #}
+{% for host in groups['firecracker_hosts'] %}
+{% if host != inventory_hostname %}
+# Peer: {{ host }}
+[Peer]
+PublicKey = {{ hostvars[host].wireguard_public_key }}
+{# Include remote server's fc-bridge subnet for cross-server VM routing.
+   10.10.0.0/16 (per-project VM overlays) is deliberately NOT here: WireGuard
+   cryptokey routing assigns an overlapping prefix to exactly ONE peer (the
+   last configured), so with >2 servers the /16 lands on an arbitrary peer —
+   in prod (2026-06-12, B-173/B-174 findings) server4's copy routed the whole
+   overlay space to server5 and blackholed it. Cross-host 10.10.x traffic is
+   carried by the per-project VXLANs (UDP 4789 between the /32 WG addresses);
+   hosts reach overlay IPs via their local project bridges. #}
+{% set peer_fc_bridge = hostvars[host].fc_bridge_subnet | default('172.20.' ~ host[-1] ~ '.0/24') %}
+AllowedIPs = {{ hostvars[host].wireguard_ip }}/32, {{ peer_fc_bridge }}
+Endpoint = {{ hostvars[host].ansible_host }}:{{ wireguard_port }}
+PersistentKeepalive = 25
+{% endif %}
+{% endfor %}
+
+{% if wireguard_laptop_public_key | default('') | length > 0 %}
+# Peer: laptop (companion)
+[Peer]
+PublicKey = {{ wireguard_laptop_public_key }}
+AllowedIPs = {{ wireguard_laptop_ip }}/32
+{% endif %}
+
+{# B-206: db_voters peers (server3 — PG replica + raft voter). Mesh members but #}
+{# NOT Firecracker hosts, so AllowedIPs is the WG /32 ONLY (no fc-bridge subnet, #}
+{# unlike the compute loop above). Was the inline `patroni_witnesses` list. #}
+{% for host in groups['db_voters'] | default([]) %}
+{% if host != inventory_hostname %}
+# Peer: {{ host }} (db_voter — PG replica + raft voter, B-206)
+[Peer]
+PublicKey = {{ hostvars[host].wireguard_public_key }}
+AllowedIPs = {{ hostvars[host].wireguard_ip }}/32
+Endpoint = {{ hostvars[host].ansible_host }}:{{ wireguard_port }}
+PersistentKeepalive = 25
+{% endif %}
+{% endfor %}
+
+{% for peer in wireguard_extra_peers | default([]) %}
+# Peer: {{ peer.name }}
+[Peer]
+PublicKey = {{ peer.public_key }}
+AllowedIPs = {{ peer.allowed_ips }}
+{% if peer.endpoint is defined %}
+Endpoint = {{ peer.endpoint }}
+{% endif %}
+{% if peer.keepalive | default(false) %}
+PersistentKeepalive = 25
+{% endif %}
+{% endfor %}

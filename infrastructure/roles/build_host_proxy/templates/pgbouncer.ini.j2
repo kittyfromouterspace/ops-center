@@ -1,0 +1,44 @@
+; {{ ansible_managed }}
+; B-593: PgBouncer on the build host (server6). Multiplexes the example_app
+; build/parse app pools down to a small set of real backend connections, so the
+; app-side pool_size no longer maps 1:1 to leader connections (the B-512 trap).
+;
+; Topology: build VM -> {{ fc_bridge_ip }}:6432 (this PgBouncer, txn mode)
+;                    -> 127.0.0.1:6543 (build_host_proxy HAProxy, /leader-following)
+;                    -> current Patroni leader :5432
+;
+; databases.ini is STATIC (always -> 127.0.0.1:6543): the HAProxy layer beneath
+; handles failover, so unlike the compute PgBouncer this host needs no Patroni
+; leader-update callback/timer (server6 runs no Patroni).
+%include /etc/pgbouncer/databases.ini
+
+[pgbouncer]
+listen_addr = {{ fc_bridge_ip }}
+listen_port = 6432
+auth_type = scram-sha-256
+auth_file = /etc/pgbouncer/userlist.txt
+admin_users = postgres
+pool_mode = transaction
+max_client_conn = {{ pgbouncer_max_client_conn }}
+default_pool_size = 50
+min_pool_size = 5
+reserve_pool_size = 20
+reserve_pool_timeout = 3
+server_idle_timeout = 600
+server_reset_query = DISCARD ALL
+server_check_query = SELECT 1
+server_check_delay = 30
+
+; --- Dead-peer reaping (2026-08-08 incident) ---
+; Same defect as the compute PgBouncer (roles/pgbouncer): a swapped-out Firecracker
+; VM never FINs its client sockets, so PgBouncer holds them ESTABLISHED and each
+; deploy leaks client slots until max_client_conn is reached. Confirmed on this
+; tier too: the example_app `build` placement on server7 was reporting db_ok=false
+; with a probe pegged at the 4000ms timeout.
+; ~300 + 3*30 = ~6.5 minutes to reap a dead peer, vs the Linux default ~2h11m.
+tcp_keepalive = 1
+tcp_keepidle = 300
+tcp_keepintvl = 30
+tcp_keepcnt = 3
+logfile = /var/log/pgbouncer/pgbouncer.log
+pidfile = /var/run/pgbouncer/pgbouncer.pid

@@ -1,0 +1,32 @@
+---
+# Minimal access baseline for project nodes. Off-mesh hosts on the public
+# internet, so: key-only SSH, locked root password, inbound default-deny.
+# Deliberately NOT `ssh_hardening`: that role may move sshd to another port
+# and writes a 99- drop-in, which LOSES to cloud-init's 50-cloud-init.conf
+# (`PasswordAuthentication yes`) because sshd keeps the first value it reads
+# for each keyword. This role writes a 00- drop-in instead.
+
+project_node_ssh_port: 22
+
+# Forwarding exceptions, each scoped to one user and loopback targets only.
+# Global AllowTcpForwarding is `no`.
+#
+# root: operators reach loopback-only services on the node (e.g. a VNC or
+# debugging port) with `ssh -L <port>:127.0.0.1:<port> root@<node>`;
+# loopback-only keeps that working without letting the box be used as a jump
+# host into anything else.
+#
+# A pull-tunnel user (optional) may forward to specific loopback ports only.
+project_node_forwarding_exceptions:
+  - user: root
+    permit_open: ["127.0.0.1:*"]
+
+# Extra inbound TCP ports to allow besides SSH. Keep listeners on loopback
+# where possible.
+project_node_allowed_tcp_ports: []
+
+# How often the inbound firewall table is re-asserted. The table can be
+# deleted out-of-band while the systemd unit still reports active (because
+# RemainAfterExit never re-runs ExecStart); the reassert timer heals that
+# within minutes.
+project_node_firewall_reassert_interval: 15min

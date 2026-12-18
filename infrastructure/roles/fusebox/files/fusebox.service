@@ -1,0 +1,91 @@
+[Unit]
+Description=Fusebox - Firecracker Host Daemon
+# B-077: order after systemd-networkd (owner of fc-bridge) instead of the
+# retired firecracker-network.service.
+After=network.target systemd-networkd.service
+
+[Service]
+Type=exec
+User=fusebox
+Group=fusebox
+ExecStart=/opt/fusebox/bin/fusebox start
+# `bin/fusebox stop` RPCs into the running BEAM to request a clean
+# shutdown. If the BEAM is wedged (e.g. os_mon spinning on stat'ing
+# thousands of leaked mounts, as on 2026-05-17), the RPC times out
+# and exits non-zero, but the child beam.smp survives — heart respawns
+# it under run_erl, and that orphan keeps the epmd `fusebox@<ip>` name
+# registration. Every subsequent fresh start then hits
+# `Protocol 'inet_tcp': the name X seems to be in use by another
+# Erlang node` and exits, locking the service into a permanent
+# restart loop that systemd cannot break.
+#
+# Two-layer fix: keep the clean ExecStop but force-kill every
+# process in our cgroup on shutdown (KillMode=control-group +
+# SendSIGKILL), and on next start sweep any orphan beam.smp that
+# might be holding our -name before we let `bin/fusebox start` try
+# to register it.
+# Sweep zombie BEAMs left from a previous wedge before letting
+# `bin/fusebox start` try to register the epmd name. `pgrep -x`
+# matches the exact comm name (beam.smp / run_erl / heart) so we
+# don't accidentally match our own bash. Looks only for the fusebox
+# user's processes (`-u fusebox`) so we never touch project VMs'
+# BEAMs running inside Firecracker.
+ExecStartPre=/bin/bash -c 'for p in beam.smp run_erl heart; do pgrep -u fusebox -x $p >/dev/null 2>&1 && { echo "ExecStartPre: killing zombie $p"; pkill -KILL -u fusebox -x $p; }; done; sleep 1; true'
+# B-027 Fix 3 + 2026-05-27 extension: pre-boot integrity check.
+# Checks TWO artifact classes:
+#   1. .beam bytecode files — must start with FOR1 magic (0x464F5231)
+#   2. ERTS binary (beam.smp) — must start with ELF magic (0x7F454C46)
+# The 2026-05-26 crash loop was caused by a partially-written beam.smp
+# that passed the zero-size check and all .beam checks but had a truncated
+# ELF section header table, causing SIGSEGV at startup.
+# On any failure, roll back to /opt/fusebox-prev if it exists.
+ExecStartPre=/bin/bash -c '\
+  fail=; \
+  bad=$(find /opt/fusebox/lib -name "*.beam" -print 2>/dev/null | \
+    while IFS= read -r f; do \
+      if [ ! -s "$f" ]; then echo "$f"; break; fi; \
+      magic=$(od -An -N4 -tx1 "$f" 2>/dev/null | tr -d " \n"); \
+      if [ "$magic" != "464f5231" ]; then echo "$f"; break; fi; \
+    done); \
+  [ -n "$bad" ] && fail="corrupt .beam: $bad"; \
+  erts_bin=$(find /opt/fusebox/erts-*/bin -name beam.smp 2>/dev/null | head -1); \
+  if [ -n "$erts_bin" ]; then \
+    elf=$(od -An -N4 -tx1 "$erts_bin" 2>/dev/null | tr -d " \n"); \
+    [ "$elf" != "7f454c46" ] && fail="${fail:+$fail; }corrupt ERTS binary: $erts_bin (magic=$elf)"; \
+  else \
+    fail="${fail:+$fail; }beam.smp not found in /opt/fusebox/erts-*/bin"; \
+  fi; \
+  if [ -n "$fail" ]; then \
+    echo "FUSEBOX INTEGRITY FAILED: $fail"; \
+    if [ -d /opt/fusebox-prev/lib ]; then \
+      echo "Rolling back to previous release"; \
+      mv /opt/fusebox "/opt/fusebox-corrupt-$(date +%%s)"; \
+      mv /opt/fusebox-prev /opt/fusebox; \
+    else \
+      echo "WARNING: no previous release for rollback — startup will fail"; \
+    fi; \
+  fi'
+ExecStop=/opt/fusebox/bin/fusebox stop
+EnvironmentFile=/etc/fusebox/env
+Environment=HOME=/opt/fusebox
+Restart=always
+RestartSec=5
+LimitNOFILE=65535
+# KillMode=control-group: on SIGTERM/SIGKILL, send to every PID in the
+# cgroup, not just the main one. Catches heart, run_erl, beam.smp.
+# Without this, a clean ExecStop timeout leaves the BEAM children alive,
+# they keep the epmd `fusebox@<ip>` name registered, and every fresh
+# restart hits "name in use" and dies — the deadlock observed
+# 2026-05-17 after the mount-leak cascade.
+KillMode=control-group
+# B-097 #6: raised 30s → 90s. On 2026-06-06 a saturated host (load ~24) could
+# not complete fusebox's clean ExecStop (RPC into the BEAM) within 30s, so
+# systemd timed out at ~39s, SIGKILLed mid-shutdown, and the messy restart fed
+# the restart storm. 90s gives a loaded host room to stop cleanly. The original
+# zombie-cycle concern (a long timeout letting heart respawn the daemon) is
+# already covered by KillMode=control-group + SendSIGKILL on the whole cgroup
+# and the ExecStartPre zombie sweep above — so a longer stop timeout is safe.
+TimeoutStopSec=90
+
+[Install]
+WantedBy=multi-user.target

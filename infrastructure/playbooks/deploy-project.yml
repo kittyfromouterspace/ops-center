@@ -1,0 +1,8 @@
+---
+- name: Deploy single project
+  hosts: all
+  become: true
+  roles:
+    - project
+  vars:
+    project_name: "{{ project }}"

@@ -1,0 +1,169 @@
+#!/bin/sh
+# External public-endpoint prober (B-118). Probes the fleet's public domains
+# from genuinely OUTSIDE the mesh and reports the batch back to ops_center via
+# the public HAProxy edge. Managed by Ansible (role external_monitor) — do NOT
+# edit on host.
+#
+# Usage: external-monitor [ENV_FILE]
+set -eu
+
+CONF="${1:-{{ external_monitor_dir }}/external-monitor.env}"
+# shellcheck disable=SC1090
+. "$CONF"
+
+: "${INTERNAL_API_TOKEN:?missing INTERNAL_API_TOKEN}"
+: "${REPORT_URLS:?missing REPORT_URLS}"
+: "${DOMAINS_FILE:?missing DOMAINS_FILE}"
+probe_timeout="${PROBE_TIMEOUT:-10}"
+
+probed_at="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+tmp="$(mktemp)"
+trap 'rm -f "$tmp"' EXIT INT TERM
+
+total=0
+down=0
+
+# Each line of DOMAINS_FILE is "<domain> <project_slug>" (blank lines ignored).
+# NB: redirected (not piped) so counters persist in this shell.
+while read -r domain slug _rest; do
+    [ -n "${domain:-}" ] || continue
+    case "$domain" in \#*) continue ;; esac
+    total=$((total + 1))
+
+    # Probe the public edge from outside. -k is deliberately NOT used: a TLS
+    # failure (expired/invalid cert) is a real outage we want to catch.
+    #
+    # B-255: cache-bust the request so a CDN (Cloudflare) can't serve a cached
+    # 200 over a DOWN origin — the 2026-06-17 blog outage, where blog.example.org returned
+    # 467 cached 200s through an 8.5 h origin crash-loop and SLI-A never fired. A
+    # unique query string misses CF's default URL-keyed cache → origin fetch, so a
+    # dead origin surfaces as 5xx/000. (Residual: a "Cache Everything + Ignore
+    # Query String" rule defeats this — see B-255 for the origin-direct option.)
+    #
+    # B-2836: probe /health, not the root — the fleet-standard pre-router plug
+    # (OpsCenter.Runtime.HealthPlug) answers 200 without redirects on every live app,
+    # ~1KB instead of the root page, and no redirects can masquerade as 3xx "up"
+    # when the app behind the edge is actually broken. Reachability semantics
+    # unchanged: same domain → edge → backend → app path, 2xx/3xx = reachable.
+    cb="$(date +%s%N 2>/dev/null || date +%s)"
+    out="$(curl -sS -o /dev/null -w '%{http_code} %{time_total}' \
+        -H 'Cache-Control: no-cache' -H 'Pragma: no-cache' \
+        --max-time "$probe_timeout" "https://${domain}/health?__originprobe=${cb}" 2>/dev/null || echo '000 0')"
+    code="${out%% *}"
+    secs="${out##* }"
+    latency="$(awk "BEGIN { printf \"%d\", ${secs} * 1000 }" 2>/dev/null || echo 0)"
+
+    # Reachable = the edge answered with 2xx/3xx (a redirect still means the
+    # edge is up and routing). 000 = no connection. 4xx/5xx = error (real).
+    if [ "$code" = "000" ]; then
+        outcome="error"; code_json="null"; err_json='"connection failed"'; down=$((down + 1))
+    elif [ "$code" -ge 200 ] && [ "$code" -lt 400 ]; then
+        outcome="ok"; code_json="$code"; err_json="null"
+    else
+        outcome="error"; code_json="$code"; err_json="null"; down=$((down + 1))
+    fi
+
+    printf '{"domain":"%s","project_slug":"%s","outcome":"%s","status_code":%s,"latency_ms":%s,"probed_at":"%s","error":%s}\n' \
+        "$domain" "$slug" "$outcome" "$code_json" "$latency" "$probed_at" "$err_json" >>"$tmp"
+done <"$DOMAINS_FILE"
+
+# Nothing probed (empty domains file) — succeed quietly.
+[ -s "$tmp" ] || exit 0
+
+payload="{\"results\":[$(paste -sd, "$tmp")]}"
+
+posted=0
+for url in $REPORT_URLS; do
+    if curl -sS -m 10 -X POST "${url}/api/internal/probe-results" \
+        -H "Authorization: Bearer ${INTERNAL_API_TOKEN}" \
+        -H "Content-Type: application/json" \
+        -d "$payload" >/dev/null 2>&1; then
+        posted=1
+        break
+    fi
+done
+
+if [ "$posted" -ne 1 ]; then
+    echo "external-monitor: could not report to any of: $REPORT_URLS" >&2
+fi
+
+# --------------------------------------------------------------------------
+# Out-of-band deadman (B-118). Page the operator DIRECTLY — bypassing
+# ops_center — when server3 can reach neither core node AND there is
+# independent evidence of a real outage (all public endpoints down, or no
+# Patroni leader). This is the path that survives a total control-plane outage:
+# the normal feed above already routes through ops_center, so a page must not.
+# --------------------------------------------------------------------------
+
+deadman() {
+    [ -n "${DEADMAN_WEBHOOK:-}" ] || { [ "$posted" -eq 1 ] && exit 0 || exit 1; }
+
+    state_dir="${DEADMAN_STATE_DIR:-/var/lib/external-monitor}"
+    mkdir -p "$state_dir" 2>/dev/null || true
+    count_file="$state_dir/deadman.count"
+    paged_file="$state_dir/deadman.paged_at"
+    min_cycles="${DEADMAN_MIN_CYCLES:-2}"
+    repage="${DEADMAN_REPAGE_SEC:-1800}"
+    now="$(date +%s)"
+
+    cluster_unreachable=0
+    [ "$posted" -ne 1 ] && cluster_unreachable=1
+
+    endpoints_all_down=0
+    [ "$total" -gt 0 ] && [ "$down" -ge "$total" ] && endpoints_all_down=1
+
+    # Is there a Patroni leader? GET /leader returns 200 only on the leader.
+    leader_found=0
+    for purl in ${PATRONI_REST_URLS:-}; do
+        pcode="$(curl -sS -o /dev/null -w '%{http_code}' -m 5 "${purl}/leader" 2>/dev/null || echo 000)"
+        [ "$pcode" = "200" ] && { leader_found=1; break; }
+    done
+    no_leader=0
+    [ -n "${PATRONI_REST_URLS:-}" ] && [ "$leader_found" -eq 0 ] && no_leader=1
+
+    # The gate: in-cluster path is down AND a second, independent signal agrees.
+    condition=0
+    if [ "$cluster_unreachable" -eq 1 ] && { [ "$endpoints_all_down" -eq 1 ] || [ "$no_leader" -eq 1 ]; }; then
+        condition=1
+    fi
+
+    prev_count="$(cat "$count_file" 2>/dev/null || echo 0)"
+    paged_at="$(cat "$paged_file" 2>/dev/null || echo 0)"
+    case "$prev_count" in *[!0-9]*) prev_count=0 ;; esac
+    case "$paged_at" in *[!0-9]*) paged_at=0 ;; esac
+
+    if [ "$condition" -eq 1 ]; then
+        count=$((prev_count + 1))
+        echo "$count" >"$count_file"
+
+        if [ "$count" -ge "$min_cycles" ] && { [ "$paged_at" -eq 0 ] || [ $((now - paged_at)) -ge "$repage" ]; }; then
+            reasons=""
+            [ "$endpoints_all_down" -eq 1 ] && reasons="all ${total} public endpoints DOWN"
+            [ "$no_leader" -eq 1 ] && reasons="${reasons:+$reasons; }no Patroni leader reachable"
+            msg="🚨 [DEADMAN] server3 cannot reach ops_center AND ${reasons}. The in-cluster monitor is likely down — investigate the core pair directly (HAProxy / Patroni / fusebox). This page came straight from server3, bypassing ops_center."
+            deadman_post "$msg" && echo "$now" >"$paged_file"
+        fi
+    else
+        # Condition clear. If we had paged, send one recovery note, then reset.
+        if [ "$prev_count" -ge "$min_cycles" ] && [ "$paged_at" -gt 0 ]; then
+            deadman_post "✅ [DEADMAN OK] server3 can reach ops_center again (or a leader/endpoints recovered). Cluster-level outage cleared."
+        fi
+        echo 0 >"$count_file"
+        echo 0 >"$paged_file"
+    fi
+}
+
+deadman_post() {
+    curl -sS -m 10 -H 'Content-Type: application/json' \
+        -d "$(printf '{"content":%s}' "$(json_escape "$1")")" \
+        "$DEADMAN_WEBHOOK" >/dev/null 2>&1
+}
+
+# Minimal JSON string escaper (backslash, double-quote).
+json_escape() {
+    printf '"%s"' "$(printf '%s' "$1" | sed -e 's/\\/\\\\/g' -e 's/"/\\"/g')"
+}
+
+deadman
+
+[ "$posted" -eq 1 ] && exit 0 || exit 1

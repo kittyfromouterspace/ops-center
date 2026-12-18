@@ -1,0 +1,100 @@
+---
+# ZFS tunables for the SSD/ZFS boxes.
+#
+# Cap the ARC. Uncapped, ZFS takes up to 50% of RAM (≈31 GB on the 62 GB
+# boxes) — directly contending with PostgreSQL shared_buffers and the
+# Firecracker VMs (build_agent alone is 8 GB). 16 GB leaves ample room for
+# PG + VMs + Meilisearch + OS while keeping a healthy read cache.
+#
+zfs_arc_max_gib: 16
+
+# --- Data dataset/zvol layout (B-163) ---------------------------------------
+#
+# Pools + the root/boot datasets are created ONCE by
+# your host bootstrap (e.g. a root-on-ZFS install from rescue mode). This role owns
+# the *data* datasets/zvols on top of an installed pool, so the layout is
+# reproducible and the golden/instance/cache substrate (B-187/B-188) is
+# declared, not hand-made. It never creates or destroys pools.
+#
+# The per-host dataset→pool mapping differs (server4 = single rpool;
+# server5 = tiered rpool/hot/cold), so the lists live in host_vars/<host>.yml.
+# Empty here → a host with no layout defined is a clean no-op.
+zfs_datasets: []
+zfs_zvols: []
+
+# B-899: datasets this role applies PROPERTIES to but must never create,
+# because something else owns their lifecycle (today: the Meili ZFS transport's
+# receive base and the clone it serves from). Same shape as `zfs_datasets`
+# minus `mountpoint` — the owner sets that. Absent datasets are skipped, not
+# created. See the probe/apply pair in tasks/main.yml for why this is separate.
+zfs_dataset_policies: []
+
+# Common policy applied to every managed dataset unless the dataset overrides
+# it. Kept deliberately minimal: xattr=sa / acltype=posixacl / compression are
+# already set at pool-create time and inherited correctly, so re-asserting them
+# here would only churn inherited→local with no benefit. atime is the one
+# documented-policy gap — the boxes were created with relatime=on, the B-163
+# spec wants it off (VM images/artifacts/PG never need access-time writes).
+zfs_common_props:
+  atime: "off"
+
+# B-188: fs labels of zvols the fusebox daemon (non-root) must access. The zvol
+# block device is root:disk 0660 by default — firecracker (root) can open it,
+# but fusebox's BEAM runs the e2fsck sidecar preflight as the `fusebox` user and
+# needs access too. A udev rule scoped by label hands those devices to fusebox.
+# Empty by default; the build host sets [build-cache] in host_vars.
+zfs_fusebox_zvol_labels: []
+
+# B-2724: pool feature-flag guard. The play fails if any pool has an ACTIVE
+# feature not listed here. Default: the OpenZFS 2.3 Linux feature set (the
+# `openzfs-2.3-linux` compatibility file), so pools stay importable and
+# receivable by 2.3 hosts — e.g. a Debian host on the stock trixie OpenZFS while
+# others run 2.4 from backports. New pools pin `compatibility=` at creation
+# (scripts/bootstrap/root-on-zfs-bootstrap.sh). Never `zpool upgrade`.
+zfs_feature_guard: true
+# Unioned with the allowlist below when present on the host.
+zfs_feature_compat_file: openzfs-2.3-linux
+zfs_feature_allowlist:
+  - allocation_classes
+  - async_destroy
+  - blake3
+  - block_cloning
+  - bookmark_v2
+  - bookmark_written
+  - bookmarks
+  - device_rebuild
+  - device_removal
+  - draid
+  - edonr
+  - embedded_data
+  - empty_bpobj
+  - enabled_txg
+  - encryption
+  - extensible_dataset
+  - fast_dedup
+  - filesystem_limits
+  - head_errlog
+  - hole_birth
+  - large_blocks
+  - large_dnode
+  - large_microzap
+  - livelist
+  - log_spacemap
+  - longname
+  - lz4_compress
+  - multi_vdev_crash_dump
+  - obsolete_counts
+  - project_quota
+  - raidz_expansion
+  - redacted_datasets
+  - redaction_bookmarks
+  - resilver_defer
+  - sha512
+  - skein
+  - spacemap_histogram
+  - spacemap_v2
+  - userobj_accounting
+  - vdev_zaps_v2
+  - zilsaxattr
+  - zpool_checkpoint
+  - zstd_compress

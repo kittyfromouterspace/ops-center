@@ -1,0 +1,3 @@
+# Managed by Ansible (roles/zfs) — do not edit by hand.
+# Cap the ZFS ARC so it does not contend with PostgreSQL + Firecracker VMs.
+options zfs zfs_arc_max={{ (zfs_arc_max_gib | int) * 1073741824 }}

@@ -1,0 +1,79 @@
+---
+# Restart the OpsCenter VM on a target server (defaults to server1).
+# Used to recover a hung BEAM that's still running under systemd but
+# not serving HTTP. The systemd-transient unit name is detected at
+# runtime so we don't have to know the version timestamp.
+#
+# Usage:
+#   ansible-playbook playbooks/restart-ops-center-vm.yml
+#   ansible-playbook playbooks/restart-ops-center-vm.yml --limit server2
+
+- name: Restart OpsCenter VM
+  hosts: server1
+  become: true
+  gather_facts: false
+  tasks:
+    - name: Find current ops-center VM systemd unit
+      ansible.builtin.shell: |
+        systemctl list-units --type=service --no-legend --all 'fusebox-vm-ops-center-*' \
+          | grep -oE 'fusebox-vm-ops-center-[A-Za-z0-9._-]+\.service' \
+          | head -1
+      args:
+        executable: /bin/bash
+      register: unit
+      changed_when: false
+
+    - name: Show unit
+      ansible.builtin.debug:
+        msg: "{{ unit.stdout }}"
+
+    - name: Probe before
+      ansible.builtin.uri:
+        url: "http://{{ fc_bridge_ip | regex_replace('\\.1$', '.12') }}:4000/health"
+        status_code: [200, 502, 503, -1]
+        timeout: 5
+      register: before
+      failed_when: false
+
+    - name: Show before
+      ansible.builtin.debug:
+        msg: "before: status={{ before.status | default('???') }}"
+
+    - name: Stop the unit (so we can clean stale sock)
+      ansible.builtin.systemd:
+        name: "{{ unit.stdout }}"
+        state: stopped
+      when: unit.stdout | length > 0
+      failed_when: false
+
+    - name: Compute instance dir from unit name
+      ansible.builtin.set_fact:
+        vm_name: "{{ unit.stdout | regex_replace('^fusebox-vm-', '') | regex_replace('\\.service$', '') }}"
+
+    - name: Remove stale firecracker.sock + api.sock if any
+      ansible.builtin.file:
+        path: "/var/lib/firecracker/instances/{{ vm_name }}/{{ item }}"
+        state: absent
+      loop:
+        - firecracker.sock
+        - api.sock
+      when: vm_name | length > 0
+
+    - name: Start the unit again
+      ansible.builtin.systemd:
+        name: "{{ unit.stdout }}"
+        state: started
+      when: unit.stdout | length > 0
+
+    - name: Wait for OpsCenter VM HTTP to be ready
+      ansible.builtin.uri:
+        url: "http://{{ fc_bridge_ip | regex_replace('\\.1$', '.12') }}:4000/health"
+        return_content: yes
+      register: health
+      retries: 24
+      delay: 5
+      until: health.status == 200
+
+    - name: Show health
+      ansible.builtin.debug:
+        msg: "{{ health.json | default(health.content) }}"

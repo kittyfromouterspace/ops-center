@@ -1,0 +1,20 @@
+#jinja2: trim_blocks: True, lstrip_blocks: True
+# MANAGED BY ANSIBLE — roles/pgbouncer, do not edit by hand.
+#
+# Plain-text PgBouncer server-login credentials, for the roles listed in
+# `pgbouncer_plaintext_auth_users` (see group_vars/all.yml for why any role is
+# on that list, and roles/pgbouncer/files/pgbouncer-userlist-sync for the full
+# rationale — B-1148).
+#
+# Format: <rolname>TAB<password>. Tab-separated on purpose: no quoting or
+# escaping rules apply to the password, so a '/' or '"' in a vault entry cannot
+# corrupt the file. Consumed ONLY by pgbouncer-userlist-sync, which verifies
+# each password against the role's live pg_authid SCRAM verifier before it is
+# allowed anywhere near userlist.txt.
+#
+# Mode 0600 root:root (B-2027) — read only by pgbouncer-userlist-sync, which
+# runs as root. userlist.txt (0640 postgres, PgBouncer must read it) and
+# /etc/firecracker/*.env (0600) hold these same credentials on this host.
+{% for user in pgbouncer_plaintext_auth_users | default([]) %}
+{{ user.name }}	{{ user.password }}
+{% endfor %}

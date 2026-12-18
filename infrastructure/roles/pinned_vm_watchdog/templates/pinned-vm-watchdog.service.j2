@@ -1,0 +1,6 @@
+[Unit]
+Description=Check that pinned VM {{ item.vm_name }} still exists ({{ item.description | default('pinned VM') }}) (B-726/B-850)
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/bin/pinned-vm-watchdog-{{ item.vm_name }}

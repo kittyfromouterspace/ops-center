@@ -1,0 +1,35 @@
+#!/usr/sbin/nft -f
+# Managed by Ansible — roles/project_node_baseline (B-1450). Do not edit on host.
+#
+# Inbound default-deny for an off-mesh project node. Own table and NO
+# `flush ruleset`, so it coexists with any other table on the host. The empty
+# `table` line + `delete table` makes re-loading idempotent.
+table inet project_node_baseline
+delete table inet project_node_baseline
+table inet project_node_baseline {
+    chain input {
+        type filter hook input priority filter; policy drop;
+
+        iif "lo" accept
+        ct state established,related accept
+        ct state invalid drop
+
+        # ICMP (PMTU discovery, ping) and ICMPv6 (neighbour discovery, RA):
+        # IPv6 does not work without the latter.
+        meta l4proto icmp accept
+        meta l4proto ipv6-icmp accept
+
+        # DHCP replies. Many cloud providers hand out IPv4 by DHCP and the offer is
+        # not reliably matched by conntrack; dropping it loses the address at
+        # lease renewal.
+        udp sport 67 udp dport 68 accept
+        udp sport 547 udp dport 546 accept
+
+        tcp dport {{ project_node_ssh_port }} accept
+{% for port in project_node_allowed_tcp_ports %}
+        tcp dport {{ port }} accept
+{% endfor %}
+
+        counter comment "dropped by project_node_baseline"
+    }
+}

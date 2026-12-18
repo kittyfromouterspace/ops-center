@@ -1,0 +1,116 @@
+# Framework profiles
+
+A project's `stack` selects how OpsCenter builds it, which env it gets,
+and how it runs. The reconciler/swap/health machinery is stack-agnostic;
+everything stack-shaped lives in three places: builder pipeline
+(ops-center-builder), `EnvBuilder` profiles (here), and the guest
+`bin/<slug>` contract (below).
+
+| Stack | Family | Default port | DB engine default | Guest runtime |
+|---|---|---|---|---|
+| `:phoenix` | elixir | 4000 | postgresql | OTP release (unchanged) |
+| `:otp` | elixir | 4000 | postgresql | headless BEAM, heartbeat health |
+| `:laravel` | php | 8080 | mariadb | php84 image (fpm+nginx or FrankenPHP) |
+| `:php_plain` | php | 8080 | mariadb | php84 image (no framework) |
+| `:flask` | python | 8000 | postgresql | python image, gunicorn |
+| `:nextjs` | node | 3000 | mariadb | node22 musl, `next start` standalone |
+| `:static` | — | 8080 | none | static file server in guest |
+| `:custom` | — | 4000 | by `config["db_engine"]` | BYO builder + contract |
+
+`:phoenix` is the default every pre-profile project already is; its env
+output is byte-identical to the pre-profile core map.
+
+## Env profiles (EnvBuilder)
+
+Core keys per stack (bindings, heartbeat, platform URLs, observation
+vars are stack-agnostic and always present):
+
+- **phoenix/otp**: `PHX_SERVER`, `PHX_HOST`, `PORT`, `SERVER_NAME`,
+  `SYSLOG_HOST`, `VICTORIALOGS_URL` + BEAM cluster (`RELEASE_NODE`,
+  `CLUSTER_NODES`, cookie…).
+- **laravel**: `APP_ENV=production`, `APP_URL`, `LOG_CHANNEL=syslog`,
+  `PORT`, `SERVER_NAME`, `SYSLOG_HOST`, `VICTORIALOGS_URL`. DB as
+  discrete `DB_CONNECTION=mysql`, `DB_HOST` (fc-gateway MariaDB
+  frontend), `DB_PORT=3306`, `DB_DATABASE`, `DB_USERNAME`, `DB_PASSWORD`
+  **plus** `DATABASE_URL=mysql://…` for URL-native tooling.
+- **php_plain**: laravel's DB keys plus `DB_SERVER`/`DB_NAME` shim names
+  for getenv-bridged constants-style apps.
+- **nextjs**: `NODE_ENV=production`, `HOSTNAME=0.0.0.0`, `PORT`,
+  `DATABASE_URL=mysql://…` (Prisma).
+- **flask**: `PYTHONUNBUFFERED=1`, `PORT`, `DATABASE_URL` with the
+  scheme for its engine (`postgresql://` default, `mysql://` when
+  `db_engine` says mariadb).
+- **static**: `PORT`, `SERVER_NAME` only.
+- **custom**: generic baseline (`PORT`, `SERVER_NAME`, syslog/VL URLs).
+
+DB engine resolution: `Project.config["db_engine"]`
+(`"mariadb"|"mysql"|"postgresql"`) wins; else stack default above.
+`Database.engine` mirrors it for monitoring/provisioning routing.
+Cluster env is emitted **only** for elixir stacks. The PostgreSQL
+read-replica URL remains PostgreSQL-only (MariaDB replicas sit behind
+the same `:3306` frontend).
+
+## Host services: MariaDB + Redis (roles/mariadb, roles/redis)
+
+Modelled on Meilisearch: one quadlet container per compute host,
+ZFS-backed data dir, cgroup ceilings, HAProxy frontend on the
+fc-bridge gateway, peer routing over WireGuard.
+
+- **MariaDB**: primary on compute-1, async GTID replica on compute-2.
+  Guests always dial local `:3306`; replica-host frontend routes to
+  the primary. Failover = fence + promote + frontend follows.
+- **Redis**: single logical master (never active/active — queues),
+  async replica, `volatile-lru` (queue keys are non-volatile and are
+  never evicted), AOF persistence. Per-project ACL users + prefixes
+  are provisioned by ops-center (next step, with the provisioning
+  client); PVC-free fleets get `:6379` frontend with auth via bindings.
+
+Provisioning is implemented (`DatabaseProvisioner` + `MariaDBAdmin`/
+`RedisAdmin`, monitored by `DatabaseMonitor`'s MariaDB sweep), and the
+builder ships per-stack pipelines that bundle a `.fusebox-packages`
+manifest (stack defaults ∪ project `packages` file) into every
+artifact — Fusebox installs/verifies it at image assembly and the
+nightly prebake consumes the same list. PHP/Python runtime libs provide the
+same integration as the Elixir one.
+
+## The guest contract (every stack)
+
+- `bin/<slug> daemon` — fork the server, write its pid to
+  `/run/app.pid`, return (the non-BEAM analogue of the OTP release
+  daemon; fusebox's generic restart script supervises via that
+  pidfile: appear-within-60s + stable-pid checks)
+- `bin/<slug> stop` — graceful stop (TERM, bounded)
+- `bin/prestart` (optional) — prepare runtime state that depends on
+  the per-server env (Laravel `config:cache` et al.); failure aborts
+  the start loudly
+- `bin/migrate` — idempotent, advisory-locked, non-zero exit on real
+  failure (`artisan migrate --force`, `prisma migrate deploy`,
+  `flask db upgrade`, DDL bundle for php_plain)
+- `GET /health` on the project port (or heartbeat health strategy for
+  portless workers)
+
+Reference shims live in
+`infrastructure/firecracker_image/files/shim-examples/`. Fusebox image
+assembly verifies the layout per stack (laravel: front controller +
+artisan; nextjs: `server.js`; flask: configured entry/`wsgi.py`/`app.py`;
+static: `index.html`; custom: operator contract, unchecked) and the
+actuator passes `stack`/`flask_entry` through `apply_version`.
+- Framework integration libs (`opscenter-runtime` Elixir today;
+  `ops-center/runtime` PHP and `opscenter-runtime` Python in progress)
+  provide sealed-secret bootstrap, heartbeat (`migrations_pending`,
+  `drain_safe`), health and metrics — or the guest runner sidecar
+  provides the same for FPM/ephemeral models.
+
+### Role and capability env
+
+When a VM has a role (from its placement, or pinned by the deployment's
+`:project_env_profiles` config) the guest receives:
+
+- `APP_ROLE` — the node's role, e.g. `web`, `ingest`, `build`.
+- `APP_CAPS` — optional comma-separated additive capabilities.
+- `PLACEMENT_NAME` — only for a non-default placement.
+
+Apps derive behaviour from these rather than from per-slug flags. A
+deployment migrating from older app-specific names can dual-emit them with
+`config :ops_center, :legacy_role_env, role: [...], caps: [...]` (off by
+default).

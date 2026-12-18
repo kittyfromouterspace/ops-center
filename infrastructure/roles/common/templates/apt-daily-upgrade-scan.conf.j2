@@ -1,0 +1,20 @@
+# B-1071 — managed by Ansible (roles/common). Do not edit on the host.
+#
+# Re-scan IMMEDIATELY after an unattended upgrade, instead of waiting for the
+# hourly timer.
+#
+# Observed on server6, 2026-09-07: the 06:01 run installed 47 packages and left
+# cron, dbus, pgbouncer, podman and systemd-manager running superseded
+# libraries. The last scan had been at 05:36 — 25 minutes BEFORE the upgrade —
+# so `services_need_restart` read `[]` for the next 37 minutes while five
+# services genuinely needed restarting.
+#
+# The freshness guard cannot save us here: 55 minutes is well inside the 3h
+# bound, so the rule correctly trusted data that was simply taken too early.
+# The window is closed at the source rather than by shortening the timer, which
+# would just make the same race rarer and more confusing.
+#
+# `After=` in the scan unit only orders the two IF both are started in the same
+# transaction; it does not trigger anything. `OnSuccess=` does.
+[Unit]
+OnSuccess=fleet-package-scan.service

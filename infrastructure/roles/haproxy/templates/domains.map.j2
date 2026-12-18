@@ -1,0 +1,16 @@
+# HAProxy domain → backend map (B-602 skeleton; runtime-owned by ops_center, B-604).
+#
+# The static edge frontend routes with:
+#   use_backend %[req.hdr(host),lower,map(/etc/haproxy/domains.map)]
+#
+# Entries are `<host> be_<slug>`, one per line. ops_center populates + maintains
+# this at RUNTIME over the stats socket (`add map` / `set map` / `del map`, B-604)
+# from Project.domain + Project.domains — so adding a domain is a socket op, not
+# a reload, and a domainless project (e.g. fusebox) simply has no entry (fixes the
+# B-600 phantom be_fusebox ACL). Ansible deploys this file only to seed a header
+# and guarantee the map path exists for the static `map()` reference; it does NOT
+# enumerate domains (that data lives in the ops_center DB, not the inventory).
+#
+# NOTE: exact-host keys only. Suffix/wildcard hosts (e.g. *.other.example.org,
+# *.llf.sh) need a second map_end/map_dom pass or explicit subdomain entries —
+# owned by B-604 when it wires the runtime population.

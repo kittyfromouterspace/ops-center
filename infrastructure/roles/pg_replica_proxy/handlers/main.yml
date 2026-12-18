@@ -1,0 +1,9 @@
+---
+- name: Reload systemd
+  ansible.builtin.systemd:
+    daemon_reload: yes
+
+- name: Restart pg_replica_proxy
+  ansible.builtin.systemd:
+    name: pg-replica-proxy
+    state: restarted

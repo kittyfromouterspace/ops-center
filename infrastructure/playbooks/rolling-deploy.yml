@@ -1,0 +1,83 @@
+---
+# Rolling Deploy Playbook
+#
+# TODO: This playbook is a work-in-progress. The actual deploy flow is handled
+# by OpsCenter via Fusebox RPC (see deploy-vm.yml for the current working
+# deployment playbook).
+#
+# This file is retained as a reference for future rolling deploy support
+# across multiple servers. With HAProxy, drain/ready is handled by
+# disabling/enabling backends via the HAProxy admin socket.
+
+- name: Rolling deploy
+  hosts: all
+  serial: 1
+  vars:
+    deploy_version: "{{ lookup('pipe', 'date +%Y%m%d%H%M%S') | default(omit) }}"
+  tasks:
+    - name: Build new release in build VM
+      ansible.builtin.shell:
+        cmd: |
+          ssh {{ build_vm_ip }} "
+            cd /build/{{ project_name }} &&
+            git pull origin {{ project_branch | default('main') }} &&
+            mix deps.get --only prod &&
+            MIX_ENV=prod mix release --overwrite &&
+            tar -czf /build/releases/{{ project_name }}_{{ deploy_version }}.tar.gz _build/prod/rel/
+          "
+      delegate_to: localhost
+
+    - name: Copy release to target server
+      ansible.builtin.copy:
+        src: "/var/lib/firecracker/releases/{{ project_name }}_{{ deploy_version }}.tar.gz"
+        dest: "/var/lib/firecracker/releases/{{ project_name }}/"
+        remote_src: yes
+
+    - name: Build new VM image
+      ansible.builtin.include_role:
+        name: firecracker_image
+      vars:
+        firecracker_image_name: "{{ project_name }}_{{ deploy_version }}"
+        firecracker_image_output_dir: /var/lib/firecracker/images
+        firecracker_image_size_mb: "{{ project_memory_mb | default(512) }}"
+        firecracker_image_layers:
+          - name: app
+            base_image: /var/lib/firecracker/images/base-elixir.ext4
+            files:
+              - src: /var/lib/firecracker/releases/{{ project_name }}/
+                dest: /opt/app
+            commands:
+              - "chmod +x /opt/app/bin/server"
+
+    - name: Disable HAProxy backend to stop routing (drain)
+      ansible.builtin.shell:
+        cmd: "echo 'disable server {{ project_name }}/local' | socat stdio /run/haproxy/admin.sock || true"
+
+    - name: Wait for connections to drain
+      ansible.builtin.pause:
+        seconds: 10
+
+    - name: Stop VM instance
+      ansible.builtin.shell:
+        cmd: "fusebox-ctl stop {{ project_name }}"
+
+    - name: Start new VM with new image
+      ansible.builtin.shell:
+        cmd: |
+          fusebox-ctl start {{ project_name }} \
+            --image /var/lib/firecracker/images/{{ project_name }}_{{ deploy_version }}.ext4 \
+            --memory {{ project_memory_mb | default(512) }} \
+            --cpu {{ project_cpu_units | default(1) }}
+
+    - name: Wait for health check
+      ansible.builtin.uri:
+        url: "http://localhost:4000{{ project_health_path | default('/health') }}"
+        method: GET
+        status_code: 200
+      register: health_result
+      until: health_result.status == 200
+      retries: 30
+      delay: 2
+
+    # NOTE: HAProxy backend is re-enabled by Fusebox after
+    # successful health check during the deploy pipeline.

@@ -1,0 +1,11 @@
+# Managed by Ansible (role external_monitor). B-118.
+# "<domain> <project_slug>" per line. Sourced from group_vars/all.yml `projects`.
+# Non-web records (apex zones in external_monitor_skip_domains, mta-sts.*, _*)
+# are excluded — they are not HTTPS endpoints.
+{% for name, p in projects.items() %}
+{% for d in ([p.domain] + (p.domains | default([]))) %}
+{% if d and not d.startswith('mta-sts.') and not d.startswith('_') and d not in (external_monitor_skip_domains | default([])) %}
+{{ d }} {{ name }}
+{% endif %}
+{% endfor %}
+{% endfor %}

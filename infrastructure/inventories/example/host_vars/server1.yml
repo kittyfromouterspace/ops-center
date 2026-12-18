@@ -1,0 +1,22 @@
+---
+# EXAMPLE host_vars for a compute host: ZFS layout. Adapt sizes to your disks.
+zfs_datasets:
+  - { name: rpool/firecracker, mountpoint: /var/lib/firecracker }
+  - { name: rpool/artifacts,   mountpoint: /var/lib/firecracker/artifacts }
+  - { name: rpool/vlogs,       mountpoint: "{{ victorialogs_data_dir }}" }
+  - name: rpool/postgres
+    mountpoint: /var/lib/postgresql
+    properties: { recordsize: 16K, refreservation: 60G }
+  - { name: rpool/firecracker/golden,    mountpoint: none, properties: { canmount: "off" } }
+  - { name: rpool/firecracker/instances, mountpoint: none, properties: { canmount: "off" } }
+  - { name: rpool/build,                 mountpoint: none, properties: { canmount: "off" } }
+  - { name: rpool/scratch,               mountpoint: none, properties: { canmount: "off" } }
+zfs_dataset_policies:
+  - { name: rpool/meili_recvbase, properties: { recordsize: 16K } }
+  - { name: rpool/var/lib, properties: { refreservation: 5G } }
+  - { name: rpool/var/log, properties: { refreservation: 5G } }
+zfs_zvols:
+  - { name: rpool/build/cache, size: 40G }
+zfs_fusebox_zvol_labels:
+  - build-cache
+fusebox_zfs_clone_rootfs_slugs: build_agent,ops_center

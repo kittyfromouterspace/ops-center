@@ -1,0 +1,13 @@
+# B-852: twice daily, offset from the 02:00 nightly pg_dump so the two backup
+# mechanisms never contend for the same disks.
+[Unit]
+Description=Local cross-pool ZFS replication timer (B-852)
+
+[Timer]
+OnCalendar=*-*-* 05,17:20:00
+RandomizedDelaySec=5min
+Persistent=true
+Unit=zfs-replicate.service
+
+[Install]
+WantedBy=timers.target

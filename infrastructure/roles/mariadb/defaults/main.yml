@@ -1,0 +1,44 @@
+---
+# MariaDB host service (B-4732): one quadlet container per compute host,
+# serving every MariaDB-backed project on the fleet (Laravel/PHP/Next.js
+# stacks; PostgreSQL remains the Elixir/Python default — see
+# Database.engine). Modelled on roles/meilisearch.
+#
+# Topology v1: a single logical cluster — primary on the first compute
+# host, async GTID replica on the second. Guests always dial their LOCAL
+# fc-bridge gateway :3306; the HAProxy TCP frontend on the replica host
+# routes to the primary peer (fc-bridge subnets are routed over wg0), so
+# writes are single-master correct from every replica. Failover =
+# promote the replica (SET GLOBAL read_only=off after fencing the old
+# primary) + let the frontend follow — an operator/agent action via
+# ManagedService, documented in docs/profiles.md. No Galera in v1.
+#
+# Replication bootstrap (dump seed + CHANGE MASTER) runs via the
+# DatabaseProvisioner (`mix ops_center.db.bootstrap_replication`) using
+# the procedure documented in docs/profiles.md under "Dataplane
+# replication + failover proofs" (incl. the sql_log_bin=0 dump-load
+# trap). This role lays down the server, its HAProxy frontend and its
+# resource ceilings.
+#
+# Retirement: `mariadb_enabled: false` stops/disables like meilisearch
+# (data untouched; drop the ZFS dataset deliberately to destroy).
+mariadb_enabled: true
+
+mariadb_image: "docker.io/library/mariadb:11"
+mariadb_container_name: "mariadb"
+mariadb_data_dir: "/var/lib/mariadb/data"
+mariadb_backup_dir: "/var/lib/mariadb/backups"
+# Container binds fc_bridge_ip:3307 directly (meili :7701 pattern);
+# guests use the HAProxy frontend :3306 on the same IP.
+mariadb_container_port: 3307
+mariadb_haproxy_port: 3306
+# primary | replica (host_vars). The first compute host is primary.
+mariadb_role: primary
+# Per-host server-id for GTID replication (host_vars: 1, 2, …).
+mariadb_server_id: 1
+# Root password from the vault (group_vars/vault.yml, dummy in this repo).
+mariadb_root_password: "{{ vault_mariadb_root_password }}"
+# OOM guard (meili pattern): soft MemoryHigh + hard MemoryMax ceilings so
+# the database can never OOM the host's app VMs.
+mariadb_memory_high: "8G"
+mariadb_memory_max: "12G"

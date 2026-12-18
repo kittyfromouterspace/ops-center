@@ -1,0 +1,50 @@
+import Config
+
+if System.get_env("PHX_SERVER") do
+  config :{{ project_name }}, {{ project_name | title }}Web.Endpoint, server: true
+end
+
+config :{{ project_name }}, {{ project_name | title }}Web.Endpoint,
+  http: [port: String.to_integer(System.get_env("PORT", "4000"))]
+
+if config_env() == :prod do
+  database_url =
+    System.get_env("DATABASE_URL") ||
+      "postgres://{{ project_config.database }}:{{ vault_postgres_users[project_config.database] | urlencode }}@localhost:6432/{{ project_config.database }}"
+
+  maybe_ipv6 = if System.get_env("ECTO_IPV6") in ~w(true 1), do: [:inet6], else: []
+
+  config :{{ project_name }}, {{ project_name | title }}.Repo,
+    url: database_url,
+    pool_size: String.to_integer(System.get_env("POOL_SIZE") || "15"),
+    queue_target: String.to_integer(System.get_env("DB_QUEUE_TARGET") || "200"),
+    queue_interval: String.to_integer(System.get_env("DB_QUEUE_INTERVAL") || "2000"),
+    socket_options: maybe_ipv6
+
+  secret_key_base =
+    System.get_env("SECRET_KEY_BASE") ||
+      "{{ vault_secret_key_base | default('change_me') }}"
+
+  host = System.get_env("PHX_HOST") || "{{ project_config.domain }}"
+
+  config :{{ project_name }}, :dns_cluster_query, System.get_env("DNS_CLUSTER_QUERY")
+
+  config :{{ project_name }}, {{ project_name | title }}Web.Endpoint,
+    url: [host: host, port: 443, scheme: "https"],
+    http: [
+      ip: {0, 0, 0, 0, 0, 0, 0, 0}
+    ],
+    secret_key_base: secret_key_base
+
+  {% if project_config.env is defined and project_config.env.TOKEN_SIGNING_SECRET is defined %}
+  config :{{ project_name }},
+    token_signing_secret: "{{ project_config.env.TOKEN_SIGNING_SECRET }}"
+  {% endif %}
+
+  {% if project_config.env is defined and project_config.env.CLOAK_KEY is defined %}
+  config :{{ project_name }}, {{ project_name | title }}.Vault,
+    ciphers: [
+      default: {Cloak.Ciphers.AES.GCM, tag: "AES.GCM.V1", key: Base.decode64!("{{ project_config.env.CLOAK_KEY }}")}
+    ]
+  {% endif %}
+end

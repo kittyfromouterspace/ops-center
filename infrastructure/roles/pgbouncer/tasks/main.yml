@@ -1,0 +1,245 @@
+---
+# B-2252: PgBouncer comes from the PGDG repo on EVERY pooler host, not just the
+# ones that also run the postgresql role. server6/server7 (build_hosts) only ran
+# this role, so they were stuck on Ubuntu's archive build (1.25.1) while
+# server4/server5 had 1.25.2 and PGDG already shipped 1.26.1 with six CVE fixes —
+# three affecting SCRAM, which is our auth_type. Same key + deb822 source as
+# roles/postgresql (same `name: pgdg`, so on a host that runs both it is one file).
+- name: Download PostgreSQL (PGDG) GPG key
+  ansible.builtin.get_url:
+    url: https://www.postgresql.org/media/keys/ACCC4CF8.asc
+    dest: /usr/share/keyrings/postgresql.asc
+    mode: "0644"
+
+- name: Add PostgreSQL (PGDG) repository
+  ansible.builtin.deb822_repository:
+    name: pgdg
+    types: [deb]
+    uris:
+      - http://apt.postgresql.org/pub/repos/apt
+    suites:
+      - "{{ ansible_facts.distribution_release }}-pgdg"
+    components:
+      - main
+    signed_by: /usr/share/keyrings/postgresql.asc
+    state: present
+    enabled: true
+
+# Fleet policy: run the latest release. `state: latest` (not `present`) so a
+# re-run upgrades instead of leaving a host behind forever. The package's own
+# pgbouncer.ini conffile is the file the "Configure pgbouncer" task below owns,
+# so keep the installed one (force-confold) — our template then re-asserts it.
+- name: Install PgBouncer (latest)
+  ansible.builtin.apt:
+    name: pgbouncer
+    state: "{{ pgbouncer_package_state | default('latest') }}"
+    update_cache: true
+    dpkg_options: "force-confdef,force-confold"
+
+- name: Create pgbouncer directories
+  ansible.builtin.file:
+    path: "{{ item }}"
+    state: directory
+    owner: postgres
+    group: postgres
+    mode: "0755"
+  with_items:
+    - /etc/pgbouncer
+    - /var/log/pgbouncer
+    - /var/run/pgbouncer
+
+- name: Create tmpfiles.d config for pgbouncer pidfile directory
+  ansible.builtin.copy:
+    content: "d /var/run/pgbouncer 0755 postgres postgres -\n"
+    dest: /etc/tmpfiles.d/pgbouncer.conf
+    owner: root
+    group: root
+    mode: "0644"
+
+# B-2525: majority leader resolution across all Patroni voters. Deployed BEFORE
+# the leader-update script, which calls it.
+- name: Deploy patroni-quorum-leader helper
+  ansible.builtin.copy:
+    src: patroni-quorum-leader
+    dest: /usr/local/bin/patroni-quorum-leader
+    owner: root
+    group: root
+    mode: "0755"
+
+- name: Deploy pgbouncer-leader-update script
+  ansible.builtin.template:
+    src: pgbouncer-leader-update.sh.j2
+    dest: /usr/local/bin/pgbouncer-leader-update
+    owner: root
+    group: root
+    mode: "0755"
+
+- name: Allow postgres user to reload pgbouncer (for Patroni callbacks)
+  ansible.builtin.copy:
+    content: "postgres ALL=(root) NOPASSWD: /usr/bin/systemctl reload pgbouncer, /usr/bin/systemctl restart pgbouncer\n"
+    dest: /etc/sudoers.d/pgbouncer-leader-update
+    owner: root
+    group: root
+    mode: "0440"
+    validate: "visudo -cf %s"
+
+- name: Generate initial databases.ini from Patroni leader
+  ansible.builtin.command: /usr/local/bin/pgbouncer-leader-update
+  args:
+    creates: /etc/pgbouncer/databases.ini
+  ignore_errors: yes
+
+- name: Ensure databases.ini exists with fallback
+  ansible.builtin.copy:
+    content: |
+      [databases]
+      {% for db in postgresql_databases %}
+      {{ db.name }} = host=127.0.0.1 port=5432 dbname={{ db.name }}
+      {% endfor %}
+    dest: /etc/pgbouncer/databases.ini
+    owner: postgres
+    group: postgres
+    mode: "0640"
+    force: no
+
+- name: Configure pgbouncer
+  ansible.builtin.template:
+    src: pgbouncer.ini.j2
+    dest: /etc/pgbouncer/pgbouncer.ini
+    owner: postgres
+    group: postgres
+    mode: "0640"
+  notify: Restart pgbouncer
+
+# B-157 / 2026-06-13 incident: the userlist used to be templated from the
+# `vault_postgres_users` map, so pgbouncer's stored SCRAM verifiers could drift
+# from the roles' ACTUAL passwords in `pg_authid`. On the new boxes the verifiers
+# for ops_center/app_c/example_app did not match, so every app got `SASL
+# authentication failed` AT PGBOUNCER even though the password authenticated
+# fine against Postgres directly — the control plane went down when the only
+# correctly-configured replica was drained. Generate the userlist straight from
+# `pg_authid` instead: the postgres role still SETS the passwords (from the
+# vault), this READS the result, so the two cannot drift.
+#
+# B-1148 (2026-08-17): that generation now lives in ONE script shared by this
+# role AND the 30 s leader-update timer, because BOTH write userlist.txt and a
+# divergence between the two copies is a silent revert — the timer would undo
+# whatever this role just wrote, within 30 s. The script also merges the
+# plain-text entries required for server-side auth (see the plaintext task
+# below). Refuses to write an empty file (which would lock out every client)
+# and retries while Postgres finishes starting on a fresh provision.
+- name: Deploy pgbouncer-userlist-sync (single writer of userlist.txt)
+  ansible.builtin.copy:
+    src: pgbouncer-userlist-sync
+    dest: /usr/local/bin/pgbouncer-userlist-sync
+    owner: root
+    group: root
+    mode: "0755"
+
+# B-1148: plain-text server-login credentials for the roles that cannot use
+# SCRAM pass-through. Rendered before the sync runs, because the sync reads it.
+# An empty `pgbouncer_plaintext_auth_users` yields a comments-only file and the
+# userlist stays pure-verifier, exactly as B-157 left it.
+#
+# no_log: passwords must never reach the Ansible log (manifest R12).
+#
+# B-2027: root-only. Its single reader is pgbouncer-userlist-sync, which runs as
+# root (from this role and from the root pgbouncer-leader-update timer);
+# PgBouncer itself reads only userlist.txt. 0640 postgres made the plain text
+# readable by the postgres account for no reason.
+- name: Deploy plain-text PgBouncer server-login credentials (B-1148)
+  ansible.builtin.template:
+    src: userlist-plaintext.tsv.j2
+    dest: /etc/pgbouncer/userlist-plaintext.tsv
+    owner: root
+    group: root
+    mode: "0600"
+  no_log: true
+
+# B-2027: hand-made userlist backups from the June B-157 incident were still on
+# server4/server5, two of them holding LIVE plain-text passwords (other_app,
+# example_app and the postgres superuser). Nothing reads them — the userlist is
+# regenerated from pg_authid every 30 s — so they are deleted, and this keeps any
+# future hand-made copy from lingering.
+- name: Find stale userlist backups
+  ansible.builtin.find:
+    paths: /etc/pgbouncer
+    patterns:
+      - "userlist.txt.*"
+      - "userlist*.bak*"
+  register: pgbouncer_userlist_backups
+
+- name: Remove stale userlist backups (B-2027)
+  ansible.builtin.file:
+    path: "{{ item.path }}"
+    state: absent
+  loop: "{{ pgbouncer_userlist_backups.files }}"
+  loop_control:
+    label: "{{ item.path }}"
+
+- name: Generate pgbouncer userlist from pg_authid (single source of truth — no vault drift)
+  ansible.builtin.command: /usr/local/bin/pgbouncer-userlist-sync
+  register: pgb_userlist
+  until: pgb_userlist.rc == 0
+  retries: 12
+  delay: 5
+  changed_when: "'CHANGED' in pgb_userlist.stdout"
+  notify: Reload pgbouncer
+
+- name: Deploy pgbouncer-leader-update systemd units
+  ansible.builtin.template:
+    src: "{{ item }}"
+    dest: "/etc/systemd/system/{{ item | replace('.j2', '') }}"
+    owner: root
+    group: root
+    mode: "0644"
+  with_items:
+    - pgbouncer-leader-update.service.j2
+    - pgbouncer-leader-update.timer.j2
+  notify: Reload systemd for pgbouncer
+
+- name: Create pgbouncer systemd override directory
+  ansible.builtin.file:
+    path: /etc/systemd/system/pgbouncer.service.d
+    state: directory
+    owner: root
+    group: root
+    mode: "0755"
+
+- name: Deploy pgbouncer systemd override (boot ordering + leader update)
+  ansible.builtin.template:
+    src: pgbouncer-override.conf.j2
+    dest: /etc/systemd/system/pgbouncer.service.d/leader-update.conf
+    owner: root
+    group: root
+    mode: "0644"
+  notify:
+    - Reload systemd for pgbouncer
+    - Restart pgbouncer
+
+- name: Enable and start pgbouncer
+  ansible.builtin.systemd:
+    name: pgbouncer
+    enabled: yes
+    state: started
+
+- name: Enable and start pgbouncer-leader-update timer
+  ansible.builtin.systemd:
+    name: pgbouncer-leader-update.timer
+    enabled: yes
+    state: started
+
+# B-1004: publish the client-slot ceiling where the unprivileged fusebox user
+# can read it. /etc/pgbouncer/pgbouncer.ini is 0640 postgres:postgres, so the
+# host-facts pump cannot read the limit it is reporting usage against; this file
+# is rendered from the SAME variable, so the two cannot drift.
+- name: Publish PgBouncer client-slot limit for fusebox host-facts (B-1004)
+  ansible.builtin.template:
+    src: pgbouncer-limits.env.j2
+    dest: /etc/fusebox/pgbouncer-limits.env
+    owner: fusebox
+    group: fusebox
+    mode: "0644"
+  # A host that runs a pooler but not fusebox is legitimate; do not fail the play.
+  failed_when: false
+  tags: [pgbouncer, provision, facts]

@@ -1,0 +1,6 @@
+---
+cluster_network_prefix: "10.10"
+cluster_vxlan_port: 4789
+# Derived from the fleet anchor wireguard_mtu (group_vars/all.yml, B-655):
+# VXLAN adds 50B of encapsulation over wg0, so 1420 − 50 = 1370.
+cluster_vxlan_mtu: "{{ wireguard_mtu - 50 }}"

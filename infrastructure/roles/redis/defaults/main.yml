@@ -1,0 +1,34 @@
+---
+# Redis host service (B-4732): one quadlet container per compute host,
+# serving every Redis-backed project (Laravel Horizon/cache, Next.js
+# BullMQ queues, Flask caches). Modelled on roles/meilisearch, with one
+# semantic difference: unlike search, a QUEUE cannot be active/active.
+#
+# Topology v1: single logical master — primary on the first compute
+# host, async replica on the second (native Redis replication). Guests
+# dial their LOCAL fc-bridge gateway :6379; the HAProxy TCP frontend
+# routes to wherever the master currently is (local on the primary,
+# peer-routed over wg0 on the replica). Failover = promote the replica
+# (REPLICAOF NO ONE after fencing the old master) + frontend follows.
+# Policy volatile-lru: BullMQ/Horizon queue keys are non-volatile and
+# are never evicted; only cache/session keys are.
+#
+# Isolation: per-project ACL users + key prefixes are provisioned by
+# ops-center (RedisProvisioner, B-4732 follow-up); the instance itself
+# is unauthenticated but nftables-restricted to the mesh/guest sources.
+#
+# Retirement: `redis_enabled: false` (data untouched, meili pattern).
+redis_enabled: true
+
+redis_image: "docker.io/library/redis:7-alpine"
+redis_container_name: "redis"
+redis_data_dir: "/var/lib/redis/data"
+# Container binds fc_bridge_ip:6380; guests use HAProxy frontend :6379.
+redis_container_port: 6380
+redis_haproxy_port: 6379
+# primary | replica (host_vars). The first compute host is primary.
+redis_role: primary
+# Hard maxmemory ceiling for the instance (policy volatile-lru below).
+redis_maxmemory: "4gb"
+redis_memory_high: "6G"
+redis_memory_max: "8G"

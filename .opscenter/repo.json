@@ -1,0 +1,41 @@
+{
+  "schema": 1,
+  "name": "ops_center",
+  "ops_project": "ops_center",
+  "gate": {
+    "command": "scripts/quality.sh gate",
+    "fix_command": "scripts/quality.sh fix",
+    "test_command": "scripts/quality.sh test",
+    "attest": false
+  },
+  "docs": {
+    "agents": "AGENTS.md",
+    "development": "docs/development.md",
+    "architecture": "docs/architecture.md"
+  },
+  "risk_paths": [
+    "priv/repo/migrations/**",
+    "priv/resource_snapshots/**",
+    "lib/ops_center/accounts/**",
+    "lib/ops_center/accounts.ex",
+    "lib/ops_center/secrets.ex",
+    "lib/ops_center/vault.ex",
+    "lib/ops_center/security/**",
+    "lib/ops_center/oauth2_server.ex",
+    "lib/ops_center/control_plane/**",
+    "lib/ops_center/domain.ex",
+    "lib/ops_center_web/router.ex",
+    "lib/ops_center_web/endpoint.ex",
+    "lib/ops_center_web/plugs/**",
+    "lib/ops_center_web/live_user_auth.ex",
+    "infrastructure/**",
+    "config/runtime.exs",
+    "config/prod.exs",
+    "rel/**",
+    "mix.lock"
+  ],
+  "deploy": {
+    "strategy": "self_deploy",
+    "health_path": "/health"
+  }
+}

@@ -1,0 +1,11 @@
+# Managed by Ansible (roles/control_plane_isolation) — B-100. Do not edit by hand.
+[Unit]
+Description=Control plane (fusebox, Patroni, PgBouncer, HAProxy) — protected from tenant load (B-100)
+Before=slices.target
+
+[Slice]
+CPUWeight={{ control_plane_cpu_weight }}
+IOWeight={{ control_plane_io_weight }}
+CPUAccounting=yes
+IOAccounting=yes
+MemoryAccounting=yes

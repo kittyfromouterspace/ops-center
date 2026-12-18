@@ -1,0 +1,9 @@
+[Unit]
+Description=Rebuild pre-baked Firecracker VM images
+After=network-online.target
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/bin/prebake-images
+StandardOutput=journal
+StandardError=journal

@@ -1,0 +1,61 @@
+---
+# Re-attach orphaned VM service taps to fc-bridge.
+#
+# When fc-bridge is destroyed and recreated (e.g. someone ran
+# `systemctl restart firecracker-network` — its ExecStop is
+# `ip link delete fc-bridge`), all VM `t-<slug>-*` taps lose their
+# bridge master and the VMs become unreachable from the host
+# (HAProxy → 503, heartbeats stop). The taps themselves stay UP.
+#
+# Each running VM stores its tap name in
+# `/var/lib/firecracker/instances/<vm>/recovery.json`. This playbook
+# reads each recovery.json and runs `ip link set <tap> master fc-bridge`
+# for any tap that is currently orphaned (no master).
+#
+# Idempotent: VMs with taps already on the correct bridge are no-ops.
+
+- name: Re-attach orphaned VM taps to fc-bridge
+  hosts: compute
+  become: true
+  vars_files:
+    - ../group_vars/all.yml
+  tasks:
+    - name: Ensure fc-bridge is up
+      ansible.builtin.command: ip link set fc-bridge up
+      changed_when: false
+
+    - name: Find recovery.json files for running VMs
+      ansible.builtin.find:
+        paths: /var/lib/firecracker/instances
+        patterns: recovery.json
+        recurse: true
+      register: recoveries
+
+    - name: Load recovery.json contents
+      ansible.builtin.slurp:
+        src: "{{ item.path }}"
+      loop: "{{ recoveries.files }}"
+      loop_control:
+        label: "{{ item.path }}"
+      register: recovery_contents
+
+    - name: Re-attach taps to fc-bridge (idempotent)
+      vars:
+        rec: "{{ item.content | b64decode | from_json }}"
+      ansible.builtin.shell: |
+        set -e
+        tap="{{ rec.tap | default('') }}"
+        [ -z "$tap" ] && exit 0
+        ip link show "$tap" >/dev/null 2>&1 || exit 0
+        current_master=$(ip -d link show "$tap" | awk '/master/ {for(i=1;i<=NF;i++) if($i=="master") print $(i+1); exit}')
+        if [ "$current_master" = "fc-bridge" ]; then
+          echo "already attached: $tap"
+        else
+          ip link set "$tap" master fc-bridge
+          echo "attached: $tap"
+        fi
+      register: attach_result
+      changed_when: "'attached:' in attach_result.stdout"
+      loop: "{{ recovery_contents.results }}"
+      loop_control:
+        label: "{{ (item.content | b64decode | from_json).name | default('?') }}"

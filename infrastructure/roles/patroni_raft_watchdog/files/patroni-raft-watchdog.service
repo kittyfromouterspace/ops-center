@@ -1,0 +1,11 @@
+# Managed by Ansible — roles/patroni_raft_watchdog (B-2525).
+[Unit]
+Description=Restart Patroni if its raft thread has wedged (B-2525 backstop)
+After=patroni.service network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/bin/patroni-raft-watchdog
+# One check makes a few HTTP calls; it must never pile up behind itself.
+TimeoutStartSec=60

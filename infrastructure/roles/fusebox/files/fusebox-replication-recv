@@ -1,0 +1,24 @@
+#!/bin/bash
+# B-194 forced-command for the fusebox meili-replication SSH key (in root's
+# authorized_keys). The key may run ONLY the receive half of a `zfs send | ssh
+# peer zfs recv` pipe — nothing else, even though it authenticates as root.
+#
+# The client's requested command arrives in $SSH_ORIGINAL_COMMAND; we whitelist
+# `zfs recv …` and exec it. `set -f` disables globbing so a dataset arg can't
+# expand; `exec $cmd` (not `eval`) means shell metacharacters in the arg become
+# literal args to zfs, not new commands — no injection. Combined with
+# `restrict` + `from=<wg-cidr>` on the authorized_keys line, the blast radius is
+# exactly "zfs recv from the wg mesh".
+set -euf -o pipefail
+
+cmd="${SSH_ORIGINAL_COMMAND:-}"
+
+case "$cmd" in
+  "zfs recv "* | "zfs receive "* | "/usr/sbin/zfs recv "* | "/usr/sbin/zfs receive "*)
+    exec $cmd
+    ;;
+  *)
+    echo "fusebox-replication-recv: refused (only 'zfs recv' permitted): ${cmd}" >&2
+    exit 1
+    ;;
+esac

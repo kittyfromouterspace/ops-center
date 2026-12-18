@@ -1,0 +1,4 @@
+---
+# GitHub users whose public keys (https://github.com/<user>.keys) may SSH to
+# project nodes. Empty by default.
+github_ssh_key_users: []

@@ -1,0 +1,109 @@
+---
+- name: Create sshd_config.d directory for drop-in config
+  file:
+    path: /etc/ssh/sshd_config.d
+    state: directory
+    mode: "0755"
+
+- name: Deploy SSH hardening drop-in configuration
+  template:
+    src: sshd_config_hardening.j2
+    dest: /etc/ssh/sshd_config.d/99-hardening.conf
+    owner: root
+    group: root
+    mode: "0600"
+  register: sshd_dropin
+  notify: Restart sshd
+
+# B-2727: two listener topologies. Ubuntu (22.10+) socket-activates sshd and
+# ssh.socket owns the ports; Debian runs ssh.service directly and reads `Port`
+# from the drop-in above. `ssh_hardening_socket_activation` picks one (default
+# by distro, see defaults/main.yml). Both keep the B-119 transition port.
+- name: Create ssh.socket override directory
+  file:
+    path: /etc/systemd/system/ssh.socket.d
+    state: directory
+    mode: "0755"
+  when: ssh_hardening_socket_activation | bool
+
+- name: Deploy ssh.socket override for custom port
+  template:
+    src: ssh_socket_override.j2
+    dest: /etc/systemd/system/ssh.socket.d/override.conf
+    owner: root
+    group: root
+    mode: "0644"
+  register: socket_override
+  when: ssh_hardening_socket_activation | bool
+
+# A socket override left behind on a service-topology host would have systemd
+# fight sshd for the ports the next time anything starts ssh.socket.
+- name: Remove ssh.socket override (service topology)
+  ansible.builtin.file:
+    path: /etc/systemd/system/ssh.socket.d/override.conf
+    state: absent
+  register: socket_override_removed
+  when: not (ssh_hardening_socket_activation | bool)
+
+# Validate config BEFORE touching the live listener — a bad drop-in must abort
+# here, not after we've already restarted sshd onto a port nobody can reach.
+- name: Ensure sshd_config is valid
+  ansible.builtin.command: sshd -t
+  changed_when: false
+
+# ssh is socket-activated on Ubuntu: ssh.socket owns the listen ports and
+# ssh.service depends on it (DO NOT mask the socket — that kills the service and
+# leaves NO listener; the 2026-06-10 B-119 lockout). The fragile part is the
+# restart: `restart ssh.socket` while sshd still holds the ports lands the socket
+# in a FAILED state. Fix: stop BOTH listeners first so nothing holds the ports,
+# then start the socket and let it socket-activate the service. Stopping the
+# listeners does not drop established SSH sessions (sshd forks per connection),
+# so this is safe over the live deploy connection.
+- name: Apply socket override (stop both listeners → start socket → resume service)
+  ansible.builtin.shell: |
+    set -e
+    systemctl daemon-reload
+    systemctl stop ssh.socket ssh.service 2>/dev/null || true
+    systemctl start ssh.socket
+    systemctl start ssh.service 2>/dev/null || true
+  when:
+    - ssh_hardening_socket_activation | bool
+    - socket_override.changed or sshd_dropin.changed
+
+# Debian topology: ssh.service binds the drop-in's Port lines itself. A
+# socket unit that is enabled anyway is turned off FIRST so it cannot hold a
+# port sshd then fails to bind. Restarting ssh.service keeps established
+# sessions (sshd forks per connection), and the transition port is still in the
+# drop-in, so the verify step below is recoverable over the old port.
+- name: Apply sshd config (service topology)
+  ansible.builtin.shell: |
+    set -e
+    systemctl daemon-reload
+    if systemctl is-enabled --quiet ssh.socket 2>/dev/null; then
+      systemctl disable --now ssh.socket
+    fi
+    systemctl enable ssh.service
+    systemctl restart ssh.service
+  when:
+    - not (ssh_hardening_socket_activation | bool)
+    - sshd_dropin.changed or socket_override_removed.changed
+
+# Confirm a listener actually came up locally. This checks the host's own sockets
+# (not through the firewall), so it isolates "sshd didn't bind" from "firewall
+# blocks the port". nftables has already opened ssh_port (role order in
+# sentinel.yml) AND the transition port is still listening, so a failure here is
+# recoverable over the old port rather than a lockout.
+- name: Verify sshd is listening on the configured port
+  ansible.builtin.wait_for:
+    port: "{{ ssh_port }}"
+    host: 127.0.0.1
+    timeout: 15
+
+- name: Show active SSH listeners (diagnostic)
+  ansible.builtin.shell: "ss -ltnp | grep -E 'sshd|ssh.socket' || true"
+  changed_when: false
+  register: ssh_listeners
+
+- name: Report SSH listeners
+  ansible.builtin.debug:
+    msg: "{{ ssh_listeners.stdout_lines }}"

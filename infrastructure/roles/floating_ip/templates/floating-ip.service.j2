@@ -1,0 +1,31 @@
+[Unit]
+# Managed by Ansible (roles/floating_ip) — do not edit manually.
+#
+# the hosting provider ROUTES a floating IP to the server, but the kernel drops packets for
+# an address the host does not own, so the address has to be added locally too.
+# That second half is the whole of this unit. Measured 2026-09-11: with the IP
+# routed but not bound, 203.0.113.128 and 203.0.113.156 were dark to ICMP and to
+# TCP 80/443; `ip addr add` alone made both answer, and no HAProxy or nftables
+# change was needed — HAProxy binds 0.0.0.0:80 and :443, and the nftables input
+# rule admits by INTERFACE (`iif "eth0" tcp dport { 80, 443, 22 }`), not by
+# destination address.
+#
+# Deliberately NOT netplan: netplan owns eth0 with `dhcp4: true` and a bad
+# `netplan apply` on a remote bare-metal box takes the primary address with it.
+# A separate oneshot leaves the primary configuration untouched.
+Description=Bind the hosting provider floating IP {{ floating_ip }} to {{ floating_ip_iface }}
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+# `replace` rather than `add`: idempotent, so a re-run or a restart after a
+# partial boot does not fail with EEXIST.
+ExecStart=/usr/sbin/ip addr replace {{ floating_ip }}/32 dev {{ floating_ip_iface }}
+# Stopping the unit RELEASES the address. That is the point: failing the IP over
+# to the peer means stopping it here first, so two hosts never both answer for it.
+ExecStop=/usr/sbin/ip addr del {{ floating_ip }}/32 dev {{ floating_ip_iface }}
+
+[Install]
+WantedBy=multi-user.target

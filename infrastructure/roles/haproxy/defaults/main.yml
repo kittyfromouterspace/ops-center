@@ -1,0 +1,169 @@
+---
+haproxy_version: "2.8"
+haproxy_maxconn: 50000
+haproxy_stats_socket: /var/run/haproxy.sock
+
+# 2026-06-25 (exampleapp outage amplifier): persist + reload server states so a
+# reload preserves healthy backends' check state instead of resetting every
+# server to "down until rise 2". During the outage the deriver's reloads (as a
+# bad backend flapped) repeatedly reset checks, knocking the good VM out of
+# rotation too. fusebox dumps `show servers state` here before each reload;
+# `load-server-state-from-file global` (set in haproxy-base.cfg.j2) reloads it.
+haproxy_server_state_file: /var/lib/haproxy/server-state
+
+# TLS mode: 'acme' (certbot Let's Encrypt) or 'default_cert' (self-signed)
+haproxy_tls_mode: "acme"
+haproxy_acme_email: "admin@example.com"
+
+# Default fallback certificate (B-338). The `:443` bind loads a cert DIRECTORY;
+# for an SNI that matches no cert HAProxy serves whichever cert sorts first
+# alphabetically — which was leaking an unrelated project's cert (api.cafemanager.ai)
+# to any unmatched host (e.g. api.app.example.com, which has no origin ACL). Pin the
+# control-plane cert as the explicit default instead: a known-good, operator-owned
+# cert is the right thing to present for unknown/misconfigured SNI. Must be a file
+# present under /etc/haproxy/certs/ on every HAProxy host (ops-center.example.com is
+# issued by the ACME authority and distributed fleet-wide via Fusebox).
+haproxy_default_cert: "ops-center.example.com.pem"
+
+# ACME authority: the SINGLE host that runs certbot and issues every cert.
+# Round-robin DNS + Let's Encrypt multi-perspective validation means one host
+# must answer all challenges; the peer routes /.well-known/acme-challenge/ to
+# this host over WireGuard (see haproxy-base.cfg.j2 be_certbot) and receives
+# issued certs via Fusebox (deploy hook → Fusebox.HAProxy.distribute_cert/1).
+# Moved server1 → server4 on 2026-06-13 (server-refresh cutover): server4 is the
+# new build/DE box that inherits server1's role; server1 is being decommissioned
+# (B-168). /etc/letsencrypt state (accounts + renewal confs) was transferred to
+# server4; the other boxes forward ACME challenges to mgmt_host_ips[server4].
+haproxy_acme_authority: "server4"
+haproxy_acme_http01_port: 8888
+
+# Non-project service domains that also need a Let's Encrypt cert issued +
+# distributed by the same authority/Fusebox flow (B-517). Each is issued as a
+# single-domain cert (matching the deploy-hook's one-domain-per-cert model) and
+# lands as /etc/haproxy/certs/<domain>.pem fleet-wide. The XMPP bus (B-513):
+#   * upload.chat.example.com   — HAProxy :443 SNI for HTTP file upload
+haproxy_service_domains:
+  - "chat.example.com"
+  - "upload.chat.example.com"
+
+# B-2176: Cloudflare's published edge ranges (https://www.cloudflare.com/ips-v4
+# and ips-v6, fetched 2026-10-21). `ft_https` deletes an incoming
+# CF-Connecting-IP unless the TCP peer is in this list: :443 is public on every
+# HAProxy host (round-robin DNS for ops-center.example.com), so a client that
+# reaches the origin directly could otherwise choose the address a tenant app
+# reads as the client IP (example_app's RemoteIp trusts the header) and step
+# around every IP-based rate limit.
+#
+# B-2203: this list is only the SEED for a new host. The role writes the file
+# once and never overwrites it; `OpsCenter.Jobs.CloudflareRangesRefresh` keeps
+# it (and HAProxy's in-memory copy) equal to what Cloudflare publishes, every
+# 6 h. Editing this list does not change a running host.
+haproxy_cloudflare_ips_file: /etc/haproxy/cloudflare-ips.lst
+haproxy_cloudflare_ranges:
+  - 173.245.48.0/20
+  - 103.21.244.0/22
+  - 103.22.200.0/22
+  - 103.31.4.0/22
+  - 141.101.64.0/18
+  - 108.162.192.0/18
+  - 190.93.240.0/20
+  - 188.114.96.0/20
+  - 197.234.240.0/22
+  - 198.41.128.0/17
+  - 162.158.0.0/15
+  - 104.16.0.0/13
+  - 104.24.0.0/14
+  - 172.64.0.0/13
+  - 131.0.72.0/22
+  - 2400:cb00::/32
+  - 2606:4700::/32
+  - 2803:f800::/32
+  - 2405:b500::/32
+  - 2405:8100::/32
+  - 2a06:98c0::/29
+  - 2c0f:f248::/32
+
+# Timeouts (tuned for LiveView WebSocket)
+haproxy_timeout_connect: 5s
+haproxy_timeout_client: 60s
+haproxy_timeout_server: 60s
+haproxy_timeout_tunnel: 3600s
+haproxy_timeout_http_keep_alive: 60s
+haproxy_timeout_http_request: 10s
+
+# Logging
+haproxy_log_level: "info"
+haproxy_access_log: true
+# B-318: also ship HAProxy logs to this host's VictoriaLogs over TCP (syslog
+# ingest is tcp-only). Makes the 503-decider observable in VL. Set false to keep
+# logs journal-only.
+haproxy_victorialogs_log: true
+# B-3235: append Host, CF-Connecting-IP, CF-IPCountry, Referer and User-Agent to
+# every ft_https request line (`{…|…}` captures) for traffic analytics
+# (OpsCenter.Traffic). Set false to log the bare httplog line again.
+haproxy_traffic_captures: true
+# Paths the public ft_https frontend refuses with a 404 for every tenant: internal
+# endpoints an app may mount on its public port (OpsCenter.Runtime.MetricsPlug's
+# /metrics leaked BEAM stats + internal IPs until 2026-11-29). Exact path and
+# everything beneath it.
+haproxy_edge_denied_paths:
+  - /metrics
+# Redirect every www.<domain> to https://<domain> (301, path + query kept) on
+# both frontends, ACME challenges excepted. Fleet rule: www is never served.
+haproxy_www_to_apex: true
+
+# Forwarded headers
+haproxy_forwarded_headers: true
+
+# ── B-602: static edge / runtime-membership model (B-599 Part 2) ──────────────
+# Ships DORMANT. When false (default) the edge behaves exactly as today: fusebox
+# writes per-tenant services.d/<slug>.cfg snippets and reloads on every swap.
+#
+# When true (flipped per-host at the B-605 canary cutover, AFTER B-603 removes
+# fusebox's file writes on that host):
+#   * tenant backends are declared HERE as static `server-template` slot pools
+#     (this file → services.d/00-tenant-backends.cfg), and fusebox fills the
+#     slots via the Runtime API (B-603) — NO file write, NO reload on a swap;
+#   * domain routing is a runtime `domains.map` (populated by ops_center over
+#     the socket, B-604) instead of assembled per-domain ACLs.
+# Result: the main haproxy reloads ~never, so a web deploy stops being
+# collateral to XMPP/meili and stops risking the reload-drop / rogue-on-reload
+# classes (B-359/B-473/B-598 + the 2026-07-14 fusebox-restart window).
+#
+# NOTE: the rendered static config needs `haproxy -c` validation on a canary
+# before the toggle is flipped — that gate lives in B-605.
+haproxy_static_edge: false
+
+# server-template pool size per tenant backend. Must be >= 2× replicas so a
+# swap's old + new VM can coexist as distinct slots during make-before-break
+# (B-598), plus headroom. 8 covers today's 2-replica web tenants generously.
+haproxy_backend_slots: 8
+
+# Web tenants whose `be_<slug>` the static edge declares as server-template slot
+# pools. This list MUST equal fusebox's `:fusebox_authored_backends` on the host
+# (the backends fusebox slot-fills over the socket, B-603) — a mismatch declares a
+# slot pool nobody fills, or duplicates a `backend` that another writer owns, and
+# `haproxy -c` rejects the assembled config.
+#
+# Deliberately EXCLUDED (verified on server5 2026-07-14, `haproxy -v` = 3.2.9):
+#   * fusebox   — bare-metal, no web VM (no phantom domainless backend, B-600).
+#   * ops_center — authored by fusebox's DEDICATED pump (register_ops_center_
+#     cluster writes a concrete `be_ops_center`), not the slot-filler. It stays a
+#     file backend and is still routed by the domain map (the map keys a host to a
+#     backend NAME regardless of how the backend is declared) — no duplicate.
+#   * build_agent — server4-only, no public web VM on the edge; no route.
+# Migrating ops_center to a slot pool (so its rare swaps are also reload-free) is
+# a follow-up, not required for the first canary.
+haproxy_tenants:
+  - example_app
+haproxy_tenant_port: 4000
+haproxy_tenant_health_path: /health
+# Per-backend key HAProxy uses to auto-derive a stable cookie per server from its
+# address, so server-template slots get session affinity without per-slot cookie
+# values (which dynamic slots can't carry). Any stable secret; per-host is fine.
+haproxy_dynamic_cookie_key: "opscenter-edge-{{ inventory_hostname }}"
+haproxy_domains_map: /etc/haproxy/domains.map
+# Wildcard/suffix routing map (HAProxy `map_end`) for `*.x` domains — the fleet's
+# `*.llf.sh` / `*.other.example.org` subdomains. Runtime-populated by ops_center
+# (B-604) alongside the exact map.
+haproxy_domains_wildcard_map: /etc/haproxy/domains-wildcard.map

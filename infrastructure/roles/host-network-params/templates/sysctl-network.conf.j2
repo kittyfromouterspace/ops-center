@@ -1,0 +1,31 @@
+# Managed by Ansible — see infrastructure/roles/nftables/
+# Kernel networking parameters for the perfect-world network stack.
+
+# IP forwarding for WireGuard and VM NAT
+net.ipv4.ip_forward = 1
+
+# Disable reverse path filtering (handled in nftables)
+net.ipv4.conf.all.rp_filter = 0
+net.ipv4.conf.default.rp_filter = 0
+
+# Disable bridge netfilter — bridged traffic stays in L2
+# This eliminates the bridge+iptables RST bug class.
+net.bridge.bridge-nf-call-iptables = 0
+net.bridge.bridge-nf-call-ip6tables = 0
+net.bridge.bridge-nf-call-arptables = 0
+
+# TCP optimization for HAProxy backends
+net.ipv4.tcp_tw_reuse = 1
+net.core.somaxconn = 65535
+
+# Security: do not accept ICMP redirects
+net.ipv4.conf.all.accept_redirects = 0
+net.ipv4.conf.all.send_redirects = 0
+
+# MPTCP off as standing attack-surface reduction. It was first disabled for
+# CVE-2026-98432 (whose only known exploit used an MPTCP listener); the kernel
+# fix landed in 7.0.0-43 and the interim nftables drop was removed 2026-11-25
+# (B-2421), but nothing in the fleet uses MPTCP (MPCapableSYNRX = 0 on every
+# host), so it stays off. New MPTCP sockets fail with ENOPROTOOPT and Go falls
+# back to plain TCP.
+net.mptcp.enabled = 0

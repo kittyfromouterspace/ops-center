@@ -1,0 +1,10 @@
+# Guest Alpine packages for the ops-center control-plane VM.
+# Bundled into every release tarball as .fusebox-packages by the
+# builder's Phoenix pipeline and installed/verified at Fusebox image
+# assembly (see ops-center-host Fusebox.Image.ensure_packages/2).
+#
+# mariadb-client: provides mariadb-dump/mariadb binaries used by
+# MariaDBAdmin.seed_replica/3 + `mix ops_center.db.bootstrap_replication`
+# (B-4732 follow-up). Without it, seeding fails with
+# {:error, :dump_tool_missing}.
+mariadb-client

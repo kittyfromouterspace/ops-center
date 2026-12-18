@@ -1,0 +1,189 @@
+---
+- name: Deploy ops_center release
+  hosts: server1
+  become: true
+  vars_files:
+    - ../group_vars/all.yml
+    - ../group_vars/vault.yml
+    # B-1063: `../group_vars/postgres.yml` removed. It was a THIRD copy of the DB
+    # roster that had drifted — missing coding_agent_memory, and carrying
+    # `patroni_scope: ops_infra_cluster` when the live cluster is `ops_infra`.
+    # This play was its only consumer and does not reference any of its variables.
+    # (This play also still targets `hosts: server1`, decommissioned 2026-06-17.)
+  vars:
+    release_version: "{{ lookup('env', 'RELEASE_VERSION') | default(ansible_facts.date_time.epoch) }}"
+    local_release_path: "{{ playbook_dir }}/../../_build/prod/rel/ops_center-release.tar.gz"
+    remote_app_dir: /opt/ops_center
+    releases_dir: /opt/ops_center/releases
+
+  tasks:
+    - name: Create application directories
+      ansible.builtin.file:
+        path: "{{ item }}"
+        state: directory
+        owner: root
+        group: root
+        mode: "0755"
+      loop:
+        - "{{ remote_app_dir }}"
+        - "{{ releases_dir }}"
+        - /var/log/ops_center
+
+    - name: Create release directory
+      ansible.builtin.file:
+        path: "{{ releases_dir }}/{{ release_version }}"
+        state: directory
+        owner: root
+        group: root
+        mode: "0755"
+
+    - name: Check if release artifact exists locally
+      ansible.builtin.stat:
+        path: "{{ local_release_path }}"
+      register: release_artifact
+      delegate_to: localhost
+      become: false
+      run_once: true
+
+    - name: Fail if release artifact doesn't exist
+      ansible.builtin.fail:
+        msg: "Release artifact not found at {{ local_release_path }}. Run build-release.sh first."
+      when: not release_artifact.stat.exists
+      delegate_to: localhost
+      become: false
+      run_once: true
+
+    - name: Fail if release artifact doesn't exist
+      ansible.builtin.fail:
+        msg: "Release artifact not found at {{ local_release_path }}. Run build-release.sh first."
+      when: not release_artifact.stat.exists
+      run_once: true
+
+    - name: Copy release artifact to server
+      ansible.builtin.copy:
+        src: "{{ local_release_path }}"
+        dest: "/tmp/ops_center-{{ release_version }}.tar.gz"
+        owner: root
+        group: root
+        mode: "0644"
+
+    - name: Extract release
+      ansible.builtin.unarchive:
+        src: "/tmp/ops_center-{{ release_version }}.tar.gz"
+        dest: "{{ releases_dir }}/{{ release_version }}"
+        remote_src: yes
+        owner: root
+        group: root
+
+    - name: Create current symlink
+      ansible.builtin.file:
+        src: "{{ releases_dir }}/{{ release_version }}/ops_center"
+        dest: "{{ remote_app_dir }}/current"
+        state: link
+        force: yes
+
+    - name: Create runtime config directory
+      ansible.builtin.file:
+        path: "{{ remote_app_dir }}/current/var"
+        state: directory
+        owner: root
+        group: root
+        mode: "0755"
+
+    - name: Deploy runtime configuration
+      ansible.builtin.template:
+        src: runtime.exs.j2
+        dest: "{{ remote_app_dir }}/current/var/runtime.exs"
+        owner: root
+        group: root
+        mode: "0640"
+      vars:
+        project_name: "ops_center"
+        project_config: "{{ projects.ops_center }}"
+      notify: Restart ops_center
+
+    - name: Create ops_center systemd service
+      ansible.builtin.template:
+        src: ops_center.service.j2
+        dest: /etc/systemd/system/ops_center.service
+        mode: "0644"
+      notify:
+        - Reload systemd
+        - Restart ops_center
+
+    - name: Ensure ops_center is enabled
+      ansible.builtin.systemd:
+        name: ops_center
+        enabled: yes
+        daemon_reload: yes
+
+    - name: Start ops_center
+      ansible.builtin.systemd:
+        name: ops_center
+        state: started
+      register: ops_center_start
+
+    - name: Wait for ops_center to be ready
+      ansible.builtin.wait_for:
+        port: 4000
+        delay: 5
+        timeout: 120
+      when: ops_center_start.changed
+
+    - name: Run database migrations
+      ansible.builtin.shell: |
+        {{ remote_app_dir }}/current/bin/ops_center eval "OpsCenter.Release.migrate()"
+      environment:
+        DB_HOST: "localhost"
+        DB_PORT: "6432"
+        DB_USER: "ops_center"
+        DB_PASSWORD: "{{ vault_postgres_users.ops_center }}"
+        DB_NAME: "ops_center"
+        SECRET_KEY_BASE: "{{ vault_secret_key_base }}"
+        CLOAK_KEYS: "{{ vault_cloak_keys }}"
+        TOKEN_SIGNING_SECRET: "{{ vault_token_signing_secret }}"
+        PHX_HOST: "{{ projects.ops_center.domain }}"
+
+    - name: Migrate sensitive bindings to bundle path (B-024, idempotent)
+      ansible.builtin.shell: |
+        {{ remote_app_dir }}/current/bin/ops_center eval "OpsCenter.Release.migrate_bindings_to_bundle()"
+      environment:
+        DB_HOST: "localhost"
+        DB_PORT: "6432"
+        DB_USER: "ops_center"
+        DB_PASSWORD: "{{ vault_postgres_users.ops_center }}"
+        DB_NAME: "ops_center"
+        SECRET_KEY_BASE: "{{ vault_secret_key_base }}"
+        CLOAK_KEYS: "{{ vault_cloak_keys }}"
+        TOKEN_SIGNING_SECRET: "{{ vault_token_signing_secret }}"
+        PHX_HOST: "{{ projects.ops_center.domain }}"
+      register: binding_migration
+      changed_when: "'binding(s) to flip' in binding_migration.stdout and 'ok [' in binding_migration.stdout"
+
+    - name: Show binding migration output
+      ansible.builtin.debug:
+        msg: "{{ binding_migration.stdout_lines }}"
+
+    # NOTE: HAProxy service registration is handled by Fusebox
+    # during the deploy pipeline.
+
+    - name: Clean up old releases (keep last 5)
+      ansible.builtin.shell: |
+        cd {{ releases_dir }}
+        ls -t | tail -n +6 | xargs rm -rf
+      when: ops_center_start.changed
+
+    - name: Clean up temporary files
+      ansible.builtin.file:
+        path: "/tmp/ops_center-{{ release_version }}.tar.gz"
+        state: absent
+
+  handlers:
+    - name: Reload systemd
+      ansible.builtin.systemd:
+        daemon_reload: yes
+
+    - name: Restart ops_center
+      ansible.builtin.systemd:
+        name: ops_center
+        state: restarted

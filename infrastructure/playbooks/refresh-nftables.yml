@@ -1,0 +1,35 @@
+---
+# One-shot: refresh nftables ruleset from the template.
+# Use after editing roles/nftables/templates/nftables.conf.j2.
+
+- name: Refresh nftables ruleset
+  hosts: all
+  become: true
+  vars_files:
+    - ../group_vars/all.yml
+  pre_tasks:
+    - name: Load secrets
+      ansible.builtin.include_vars:
+        file: "{{ playbook_dir }}/../group_vars/vault.yml"
+      tags: [always]
+    # B-171: fc_bridge_subnet comes from each host's inventory vars
+    # (server1=…101, server2=…102, server4=…104, server5=…105) — no
+    # hardcoded server1/2 map, so a newly-registered host just works.
+    - name: Assert fc-bridge subnet is defined for this host
+      ansible.builtin.assert:
+        that:
+          - fc_bridge_subnet is defined
+        fail_msg: "fc_bridge_subnet host var missing for {{ inventory_hostname }} — set it in the inventory"
+  tasks:
+    - name: Write nftables ruleset
+      ansible.builtin.template:
+        src: ../roles/nftables/templates/nftables.conf.j2
+        dest: /etc/nftables.conf
+        owner: root
+        group: root
+        mode: "0644"
+      notify: reload nftables
+  handlers:
+    - name: reload nftables
+      ansible.builtin.command: nft -f /etc/nftables.conf
+      changed_when: true

@@ -1,0 +1,14 @@
+---
+- name: Restart pgbouncer
+  ansible.builtin.systemd:
+    name: pgbouncer
+    state: restarted
+
+- name: Reload pgbouncer
+  ansible.builtin.systemd:
+    name: pgbouncer
+    state: reloaded
+
+- name: Reload systemd for pgbouncer
+  ansible.builtin.systemd:
+    daemon_reload: yes

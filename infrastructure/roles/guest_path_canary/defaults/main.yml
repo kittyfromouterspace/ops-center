@@ -1,0 +1,61 @@
+---
+# B-2723 (H11) step 3: the internal path canary.
+#
+# The negative-path regression signal for the H1a/H1b/H2/H3 hardening: every
+# firecracker host runs a timer that drives the should-be-CLOSED path probes
+# THROUGH its local unmarked guest (`fusebox-ctl ssh <vm>`), so the probes
+# originate inside a real guest — the exact vantage an attacker would have.
+# A should-be-closed path that SUCCEEDS is a firewall regression and pages.
+#
+# Design note: the ticket sketched a dedicated tiny canary VM per host. This
+# implementation drives the probe through an EXISTING unmarked tenant guest
+# instead — same signal (traffic genuinely originates in a guest), zero new
+# fleet tenants, zero image changes. Trade-off: it is blind while the local
+# guest is down/being swapped (the cycle then skips quietly — logged, no
+# alert); the guest class per host is configuration below.
+#
+# Probes per cycle (all targets are should-be-CLOSED for an unmarked guest):
+#   H2 local:  guest -> own host fc-bridge IP, host dist ports 9200 + 4369
+#              (b2714-other-guest-local drop)
+#   H2 mesh:   guest -> peer host WG IP:9200 over the mesh
+#              (b2714-rpc-guest-mesh drop on the SOURCE host)
+#   H3 L2:     guest -> another project's VM on the same bridge, app port
+#              (b2715-guest-l2-other drop)
+#   H1a UDP:   guest -> peer WG IP, UDP 4789 (VXLAN underlay injection); the
+#              host verifies the b2712 forward-drop COUNTER incremented during
+#              the send — delta 0 while the packet was sent means it LEAKED.
+#              (Counter caveat: another guest's dropped 4789 in the same 2 s
+#              window could mask a leak; no guest legitimately sends 4789.)
+#   B-3079:    guest -> own host VictoriaLogs select on :9428 (insert-only
+#              frontend, 400) and :9429 (store, 401 without the password); a
+#              200 means a tenant can read every project's and host's logs.
+#
+# H1b (masquerade removal) paths are deliberately NOT probed yet: the
+# masquerade is still fleet posture (B-2713 open), so those paths are
+# legitimately open and a probe would false-page. Enable them when B-2713
+# ships: add the peer PG 5432 / guest cross-host targets there.
+
+guest_path_canary_user: "gpcanary"
+guest_path_canary_group: "gpcanary"
+guest_path_canary_dir: "/etc/guest-path-canary"
+guest_path_canary_bin: "/usr/local/sbin/guest-path-canary"
+guest_path_canary_interval: "5m"
+
+# Where violations report. The public HAProxy edge, bearer-token protected.
+guest_path_canary_report_urls:
+  - "https://ops-center.example.com"
+
+# Per-host probe config lives in host_vars (the local unmarked guest class and
+# the same-host cross-project target differ per host); defaults here keep the
+# knobs named so a new host only sets the three class vars.
+guest_path_canary_cross_prefix: ""
+guest_path_canary_cross_port: ""
+
+# Host dist ports to probe on the own-host target (zone model: 4369,
+# 9200-9210 — probe EPMD and one dist port).
+guest_path_canary_self_dist_ports: "9200 4369"
+
+# Per-host probe config (see firecracker_hosts group_vars): the local
+# unmarked guest class, an optional same-host cross-project target, and a
+# peer WG IP for the mesh probes. A host without `guest_path_canary_vm_prefix`
+# runs no canary.

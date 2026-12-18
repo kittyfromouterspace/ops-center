@@ -1,0 +1,73 @@
+---
+# Adds a deploy key for a project to the build VM.
+#
+# Generates an ed25519 key pair, installs it in the build VM's SSH config
+# as a host alias, and prints the public key for adding to GitHub.
+#
+# Usage:
+#   ansible-playbook playbooks/add-deploy-key.yml \
+#     -e project_slug=example_app \
+#     -e github_repo=your-org/blog_app
+#
+# After running, add the printed public key to the GitHub repo as a deploy key:
+#   gh repo deploy-key add - --repo <org>/<repo> --title "build-vm-<slug>"
+
+- name: Add deploy key for project
+  hosts: server1
+  become: true
+  pre_tasks:
+    - name: Load infrastructure variables
+      ansible.builtin.include_vars:
+        file: "{{ playbook_dir }}/../group_vars/all.yml"
+
+    - name: Validate inputs
+      ansible.builtin.assert:
+        that:
+          - project_slug is defined
+          - project_slug | length > 0
+        msg: "project_slug is required. Usage: -e project_slug=example_app"
+
+  tasks:
+    - name: Generate deploy key in build VM
+      ansible.builtin.shell: |
+        ssh -i /var/lib/firecracker/ssh/exec_key \
+          -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null \
+          root@{{ build_vm_ip }} 'bash -s' <<'KEYGEN'
+        KEY_FILE="/root/.ssh/deploy_key_{{ project_slug }}"
+
+        if [ -f "$KEY_FILE" ]; then
+          echo "Deploy key already exists for {{ project_slug }}"
+        else
+          ssh-keygen -t ed25519 -f "$KEY_FILE" -N "" -C "build-vm {{ project_slug }}" -q
+          echo "Generated new deploy key for {{ project_slug }}"
+        fi
+
+        # Ensure SSH config has the host alias
+        ALIAS="github-{{ project_slug }}"
+        if ! grep -q "Host $ALIAS" /root/.ssh/config 2>/dev/null; then
+          cat >> /root/.ssh/config <<SSHCFG
+
+        Host $ALIAS
+          HostName github.com
+          User git
+          IdentityFile $KEY_FILE
+          StrictHostKeyChecking accept-new
+        SSHCFG
+          echo "Added SSH host alias: $ALIAS"
+        fi
+
+        echo "PUBLIC_KEY:"
+        cat "${KEY_FILE}.pub"
+        KEYGEN
+      register: keygen_result
+      changed_when: "'Generated new' in keygen_result.stdout or 'Added SSH host alias' in keygen_result.stdout"
+
+    - name: Display public key
+      ansible.builtin.debug:
+        msg: |
+          Deploy key for {{ project_slug }}:
+
+          {{ keygen_result.stdout_lines | select('match', '^ssh-') | first | default('Key not found in output') }}
+
+          Add this key to your GitHub repository:
+            gh repo deploy-key add - --repo {{ github_repo | default('<org>/<repo>') }} --title "build-vm-{{ project_slug }}" <<< "{{ keygen_result.stdout_lines | select('match', '^ssh-') | first | default('') }}"

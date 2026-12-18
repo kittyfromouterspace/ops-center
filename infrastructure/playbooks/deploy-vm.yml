@@ -1,0 +1,310 @@
+---
+# Generic Firecracker VM deployment playbook.
+# Builds a project release in the build VM, creates a VM image, and performs
+# a blue-green VM swap with health checks.
+#
+# Usage:
+#   ansible-playbook playbooks/deploy-vm.yml \
+#     -e project=ops_center \
+#     -e branch=main \
+#     -e version=$(date +%Y%m%d%H%M%S)
+#
+# Required vars: project, version
+# Optional vars: branch (default: main), vm_memory, vm_cpu, vm_ip,
+#                health_path, release_module, release_name, repo_name, domain
+#
+# Values resolve in order: CLI -e > projects[project] dict > sensible defaults
+
+- name: Build release in build VM
+  hosts: server1
+  become: true
+  pre_tasks:
+    - name: Load secrets
+      ansible.builtin.include_vars:
+        file: "{{ playbook_dir }}/../group_vars/vault.yml"
+      tags: [always]
+  vars:
+    fc_ssh_key: /var/lib/firecracker/ssh/exec_key
+    deploy_branch: "{{ branch | default(projects[project].branch | default('main')) }}"
+    # repo_name: GitHub repo name (may differ from project slug, e.g. blog repo is "blog-site")
+    project_repo_name: "{{ repo_name | default(projects[project].repo_name | default(project)) }}"
+    # github_org: per-project org overrides global your-org default
+    project_github_org: "{{ projects[project].github_org | default(github_org) }}"
+    # release_name: OTP release binary name (may differ from slug)
+    project_release_name: "{{ release_name | default(projects[project].release_name | default(project)) }}"
+  tasks:
+    - name: Capture deploy version once
+      ansible.builtin.set_fact:
+        deploy_version: "{{ version | default(lookup('pipe', 'date +%Y%m%d%H%M%S')) }}"
+    - name: Create release directory
+      ansible.builtin.file:
+        path: "/var/lib/firecracker/releases/{{ project }}"
+        state: directory
+        mode: "0755"
+
+    - name: Build project in build VM
+      ansible.builtin.shell: |
+        ssh -i {{ fc_ssh_key }} -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null \
+          root@{{ build_vm_ip }} 'bash -s' <<'BUILD'
+        set -e
+        export MIX_ENV=prod
+        export HEX_HOME=/build/.hex
+        export MIX_HOME=/build/.mix
+        export PATH=/root/.asdf/shims:/root/.asdf/bin:$PATH
+
+        cd /build
+        if [ ! -d {{ project }} ]; then
+          git clone git@github.com:{{ project_github_org }}/{{ project_repo_name }}.git {{ project }}
+        fi
+        cd {{ project }}
+
+        # Remote URL managed per-project via Build VM SSH config (deploy keys)
+
+        git fetch origin
+        git checkout {{ deploy_branch }}
+        git reset --hard origin/{{ deploy_branch }}
+        rm -f .tool-versions
+
+        mix deps.get --only prod
+        mix compile
+        mix assets.setup 2>/dev/null || true
+        mix assets.deploy
+        mix release --overwrite
+
+        mkdir -p /build/releases
+        tar -czf /build/releases/{{ project }}_{{ deploy_version }}.tar.gz \
+          -C _build/prod/rel {{ project_release_name }}/
+        echo "BUILD_OK"
+        BUILD
+      register: build_result
+      changed_when: "'BUILD_OK' in build_result.stdout"
+
+    - name: Copy release from build VM
+      ansible.builtin.shell: |
+        scp -i {{ fc_ssh_key }} -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null \
+          root@{{ build_vm_ip }}:/build/releases/{{ project }}_{{ deploy_version }}.tar.gz \
+          /var/lib/firecracker/releases/{{ project }}/{{ project }}_{{ deploy_version }}.tar.gz
+      changed_when: true
+
+- name: Deploy to servers
+  hosts: all
+  serial: 1
+  become: true
+  pre_tasks:
+    - name: Load secrets
+      ansible.builtin.include_vars:
+        file: "{{ playbook_dir }}/../group_vars/vault.yml"
+      tags: [always]
+    - name: Capture deploy version once
+      ansible.builtin.set_fact:
+        deploy_version: "{{ version | default(lookup('pipe', 'date +%Y%m%d%H%M%S')) }}"
+  vars:
+    # Per-server VM IP: derive from host's bridge subnet + project's default IP last octet
+    # e.g. server1 fc_bridge_subnet=172.20.1.0/24 + vm_ip=172.20.1.12 → 172.20.1.12
+    #      server2 fc_bridge_subnet=172.20.2.0/24 + vm_ip=172.20.1.12 → 172.20.2.12
+    _default_vm_ip: "{{ vm_ip | default(projects[project].vm_ip | default(ops_center_vm_ip)) }}"
+    _bridge_prefix: "{{ (fc_bridge_subnet.split('/')[0]).rsplit('.', 1)[0] }}"
+    project_vm_ip: "{{ _bridge_prefix ~ '.' ~ _default_vm_ip.rsplit('.', 1)[-1] }}"
+    project_health_path: "{{ health_path | default(projects[project].health_path | default('/health')) }}"
+    project_port: "{{ port | default(projects[project].port | default(4000)) }}"
+    project_domain: "{{ domain | default(projects[project].domain | default('')) }}"
+    project_domains: "{{ domains | default(projects[project].domains | default([])) }}"
+    project_release_name: "{{ release_name | default(projects[project].release_name | default(project)) }}"
+    # Derive release module: explicit > projects dict > auto-derive from project slug
+    project_release_module: >-
+      {{ release_module | default(
+         projects[project].release_module | default(
+           project | replace('_', ' ') | title | replace(' ', '') ~ '.Release'
+         )
+      ) }}
+    # Health check accepts 200 and 301 (some apps redirect HTTP to HTTPS)
+    project_health_status_codes: "{{ health_status_codes | default(projects[project].health_status_codes | default([200, 301])) }}"
+    # Cluster networking — server_index maps: server1=1, server2=2
+    project_network_id: "{{ network_id | default(projects[project].network_id | default('')) | string }}"
+    project_cluster_bridge: "{{ projects[project].cluster_bridge_name | default('br-' ~ project | replace('_', '-')) if project_network_id | default('', true) | length > 0 else '' }}"
+    _server_index_map:
+      server1: 1
+      server2: 2
+    project_server_index: "{{ _server_index_map[inventory_hostname] | default(1) }}"
+    project_cluster_ip: "{{ cluster_network_prefix | default('10.10') }}.{{ project_network_id }}.{{ project_server_index }}"
+    # Migration should run on the first host in the play (primary for this server group)
+    is_primary_server: "{{ inventory_hostname == ansible_play_hosts_all[0] }}"
+  tasks:
+    - name: Copy release from server1 (if not server1)
+      ansible.builtin.shell: |
+        mkdir -p /var/lib/firecracker/releases/{{ project }}
+        scp -o StrictHostKeyChecking=no \
+          {{ hostvars['server1']['wireguard_ip'] }}:/var/lib/firecracker/releases/{{ project }}/{{ project }}_{{ deploy_version }}.tar.gz \
+          /var/lib/firecracker/releases/{{ project }}/{{ project }}_{{ deploy_version }}.tar.gz
+        scp -o StrictHostKeyChecking=no \
+          {{ hostvars['server1']['wireguard_ip'] }}:/var/lib/firecracker/releases/{{ project }}/{{ project }}_{{ deploy_version }}.packages \
+          /var/lib/firecracker/releases/{{ project }}/{{ project }}_{{ deploy_version }}.packages \
+          2>/dev/null || true
+      when: inventory_hostname != 'server1'
+      changed_when: true
+
+    - name: Check for packages file
+      ansible.builtin.stat:
+        path: "/var/lib/firecracker/releases/{{ project }}/{{ project }}_{{ deploy_version }}.packages"
+      register: packages_file
+
+    - name: Create VM image
+      ansible.builtin.shell: |
+        fusebox-ctl image-inject \
+          /var/lib/firecracker/images/runtime-base.ext4 \
+          /var/lib/firecracker/releases/{{ project }}/{{ project }}_{{ deploy_version }}.tar.gz \
+          /var/lib/firecracker/images/{{ project }}_{{ deploy_version }}.ext4 \
+          {% if packages_file.stat.exists %}--packages /var/lib/firecracker/releases/{{ project }}/{{ project }}_{{ deploy_version }}.packages{% endif %}
+      changed_when: true
+
+    - name: Stop old VM
+      ansible.builtin.shell: "fusebox-ctl stop {{ project | replace('_', '-') }}-current || true"
+      changed_when: true
+
+    - name: Start new VM
+      ansible.builtin.shell: |
+        fusebox-ctl start {{ project | replace('_', '-') }}-current \
+          --image /var/lib/firecracker/images/{{ project }}_{{ deploy_version }}.ext4 \
+          --memory {{ vm_memory | default(projects[project].memory_mb | default(512)) }} \
+          --cpu {{ vm_cpu | default(projects[project].cpu_units | default(1)) }} \
+          --ip {{ project_vm_ip }}{% if project_network_id | length > 0 %} \
+          --cluster-bridge {{ project_cluster_bridge }} \
+          --cluster-ip {{ project_cluster_ip }}{% endif %}
+
+      changed_when: true
+
+    - name: Wait for VM SSH to be ready
+      ansible.builtin.wait_for:
+        host: "{{ project_vm_ip }}"
+        port: 22
+        delay: 3
+        timeout: 60
+
+    - name: Fix SSH known_hosts for new VM
+      ansible.builtin.shell: |
+        ssh-keyscan -H {{ project_vm_ip }} 2>/dev/null \
+          > /var/lib/firecracker/instances/{{ project | replace('_', '-') }}-current/known_hosts
+      changed_when: true
+      ignore_errors: true
+
+    - name: Check for project env template
+      ansible.builtin.stat:
+        path: "{{ playbook_dir }}/../roles/firecracker/templates/{{ project }}.env.j2"
+      register: env_template_file
+
+    - name: Generate env file from template
+      ansible.builtin.template:
+        src: "../roles/firecracker/templates/{{ project }}.env.j2"
+        dest: "/etc/firecracker/{{ project }}.env"
+        owner: fusebox
+        group: fusebox
+        mode: "0600"
+      when: env_template_file.stat.exists
+
+    - name: Compute artifact hash
+      ansible.builtin.shell: |
+        sha256sum /var/lib/firecracker/releases/{{ project }}/{{ project }}_{{ deploy_version }}.tar.gz | cut -d' ' -f1
+      register: artifact_hash
+      changed_when: false
+
+    - name: Compute config hash
+      ansible.builtin.shell: |
+        sha256sum /etc/firecracker/{{ project }}.env | cut -d' ' -f1
+      register: config_hash
+      changed_when: false
+
+    - name: Validate env file has required keys
+      ansible.builtin.shell: |
+        missing=0
+        for key in DATABASE_URL SECRET_KEY_BASE CLOAK_KEY RELEASE_COOKIE; do
+          if ! grep -q "^${key}=" /etc/firecracker/{{ project }}.env; then
+            echo "MISSING: ${key}"
+            missing=1
+          fi
+        done
+        if [ "$missing" -eq 1 ]; then exit 1; fi
+        echo "ALL_KEYS_PRESENT"
+      changed_when: false
+
+    - name: Push base env to VM
+      ansible.builtin.shell: "fusebox-ctl push-env {{ project | replace('_', '-') }}-current /etc/firecracker/{{ project }}.env"
+      changed_when: true
+
+    - name: Inject pipeline vars into VM env
+      ansible.builtin.shell: |
+        VM_IP="{{ project_vm_ip }}"
+        _ssh="ssh -i /var/lib/firecracker/ssh/exec_key -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null"
+        $_ssh root@${VM_IP} " \
+          echo 'ARTIFACT_HASH={{ artifact_hash.stdout }}' >> /etc/app.env && \
+          echo 'CONFIG_HASH={{ config_hash.stdout }}' >> /etc/app.env && \
+          echo 'SERVER_NAME={{ inventory_hostname }}' >> /etc/app.env && \
+          echo 'SYSLOG_HOST={{ hostvars[inventory_hostname].fc_bridge_ip | default('172.20.1.1') }}' >> /etc/app.env && \
+          echo 'HEARTBEAT_ENDPOINT=https://{{ project_domain }}/api/internal/heartbeat' >> /etc/app.env && \
+          echo 'HEARTBEAT_PROJECT_SLUG={{ project }}' >> /etc/app.env && \
+          echo 'HEARTBEAT_TOKEN={{ vault_internal_api_token | default('') }}' >> /etc/app.env && \
+          echo 'HEART_BEAT_TIMEOUT=30' >> /etc/app.env && \
+          echo "HEART_COMMAND=\"/opt/app/bin/{{ project_release_name }} daemon\"" >> /etc/app.env && \
+          echo 'BUILD_AGENT_URL=http://{{ hostvars['server1']['fc_bridge_ip'] | default('172.20.1.11') }}:4001' >> /etc/app.env \
+        "
+      changed_when: true
+
+    - name: Inject per-server cluster IP into VM env
+      ansible.builtin.shell: |
+        VM_IP="{{ project_vm_ip }}"
+        _ssh="ssh -i /var/lib/firecracker/ssh/exec_key -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null"
+        $_ssh root@${VM_IP} " \
+          echo 'CLUSTER_IP={{ project_cluster_ip }}' >> /etc/app.env && \
+          echo 'RELEASE_NODE={{ project_release_name }}@{{ project_cluster_ip }}' >> /etc/app.env \
+        "
+      when: project_network_id | length > 0
+      changed_when: true
+
+    - name: Inject SSH host key into VM (for VM-to-host SSH)
+      ansible.builtin.shell: |
+        VM_IP="{{ project_vm_ip }}"
+        _ssh="ssh -i /var/lib/firecracker/ssh/exec_key -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null"
+        $_ssh root@${VM_IP} "mkdir -p /root/.ssh && chmod 700 /root/.ssh"
+        scp -i /var/lib/firecracker/ssh/exec_key -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null \
+          /var/lib/firecracker/ssh/exec_key root@${VM_IP}:/root/.ssh/host_key
+        $_ssh root@${VM_IP} "chmod 600 /root/.ssh/host_key"
+      changed_when: true
+      when: project == 'ops_center'
+
+    - name: Restart app to load environment
+      ansible.builtin.shell: |
+        VM_IP="{{ project_vm_ip }}"
+        _ssh="ssh -i /var/lib/firecracker/ssh/exec_key -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null"
+        $_ssh root@${VM_IP} " \
+          pkill -f beam.smp 2>/dev/null; sleep 3; \
+          set -a; . /etc/app.env; set +a; \
+          nohup /opt/app/bin/{{ project_release_name }} start > /tmp/app.log 2>&1 & \
+        "
+      changed_when: true
+
+    - name: Run migrations (primary only)
+      ansible.builtin.shell: |
+        VM_IP="{{ project_vm_ip }}"
+        _ssh="ssh -i /var/lib/firecracker/ssh/exec_key -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null"
+        $_ssh root@${VM_IP} " \
+          set -a; . /etc/app.env; set +a; \
+          /opt/app/bin/{{ project_release_name }} eval '{{ project_release_module }}.migrate()' \
+        "
+      when: is_primary_server | bool
+      changed_when: true
+      ignore_errors: true
+
+    - name: Wait for health check
+      ansible.builtin.uri:
+        url: "http://{{ project_vm_ip }}:{{ project_port }}{{ project_health_path }}"
+        status_code: "{{ project_health_status_codes }}"
+        follow_redirects: none
+      register: health_check
+      retries: 30
+      delay: 2
+      until: health_check.status | int in (project_health_status_codes | map('int') | list)
+
+    # NOTE: Manifest §1.3 bans mutable refs (-current.ext4 symlinks); the
+    # reconciler addresses VMs by content-addressed `<sha256>.ext4` paths.
+    # The legacy symlink-update step that lived here was removed 2026-05-21.
+    # HAProxy service registration is handled by Fusebox during the deploy
+    # pipeline driven by the reconciler.

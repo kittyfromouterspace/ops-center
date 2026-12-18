@@ -1,0 +1,48 @@
+---
+# EXAMPLE group_vars (postgres). Databases, extensions and roles created on the
+# PostgreSQL cluster. Copy into your private mgmt fork and adapt.
+postgresql_databases:
+  - name: ops_center
+    owner: ops_center
+  - name: example_app
+    owner: example_app
+postgresql_extensions:
+  - db: ops_center
+    name: vector
+postgresql_users:
+  - name: ops_center
+    password: "{{ vault_postgres_ops_center_password }}"
+  - name: example_app
+    password: "{{ vault_postgres_example_app_password }}"
+  - name: example_app_ro
+    password: "{{ vault_postgres_example_app_ro_password }}"
+    role_attr_flags: "LOGIN,NOSUPERUSER,NOCREATEDB,NOCREATEROLE,NOREPLICATION,NOINHERIT"
+  - name: replication
+    password: "{{ vault_postgres_replication_password }}"
+    role_attr_flags: REPLICATION
+# Narrow writer role for the build agent (only its queue/artifact tables).
+postgresql_writer_roles:
+  - name: build_agent_writer
+    db: ops_center
+    owner: ops_center
+    tables:
+      - build_queue
+      - build_artifacts
+    read_tables:
+      - projects
+postgresql_monitor_roles:
+  - name: ops_center
+    grants:
+      - pg_read_all_stats
+# Read-only roles for per-project queries (run_project_query). `denylist`
+# names tables the role must never read (credentials, PII).
+postgresql_ro_roles:
+  - name: example_app_ro
+    db: example_app
+    owner: example_app
+    denylist:
+      - users
+      - users_tokens
+      - api_keys
+postgresql_role_memberships: []
+patroni_scope: "ops_infra"

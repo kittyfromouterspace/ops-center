@@ -1,0 +1,10 @@
+#!/bin/sh
+# {{ ansible_managed }}
+# B-2525: pg-replica-proxy's external health check. HAProxy calls it as
+#   pg-replica-check <proxy_addr> <proxy_port> <server_addr> <server_port>
+# and marks the server UP on exit 0. The verdict comes from a MAJORITY of the
+# Patroni voters' views, not from the member itself: on 2026-11-05 a wedged
+# server5 answered its own `/read-only?lag=` with 200 for 7.5 h and served
+# other_app reads that far out of date.
+exec /usr/local/bin/patroni-quorum-leader --member-ok "$3" --max-lag {{ pg_replica_proxy_max_lag }}{% for host in (groups['compute'] + (groups['db_voters'] | default([]))) | unique %} http://{{ hostvars[host].wireguard_ip }}:8008{% endfor %}
+

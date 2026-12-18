@@ -1,0 +1,39 @@
+---
+# Bind this host's the hosting provider floating IP at boot.
+#
+# The address is routed to the server by the hosting provider and must ALSO be added to the
+# local interface or the kernel drops the packets — see the unit template for
+# the measurement. Hosts with no `floating_ip` in the inventory are skipped, so
+# the role is safe to include fleet-wide before every box has one.
+
+- name: Install the floating-IP bind unit
+  ansible.builtin.template:
+    src: floating-ip.service.j2
+    dest: /etc/systemd/system/floating-ip.service
+    owner: root
+    group: root
+    mode: "0644"
+  when: floating_ip | default('') | length > 0
+  notify: Restart floating-ip
+  tags: [floating_ip, provision]
+
+- name: Enable and start the floating-IP bind unit
+  ansible.builtin.systemd_service:
+    name: floating-ip
+    enabled: true
+    state: started
+    daemon_reload: true
+  when: floating_ip | default('') | length > 0
+  tags: [floating_ip, provision]
+
+# A host that HAD a floating IP and no longer declares one must release it,
+# or it keeps answering for an address that has been failed over elsewhere —
+# two hosts replying for one IP is worse than neither.
+- name: Release the floating IP where the inventory no longer declares one
+  ansible.builtin.systemd_service:
+    name: floating-ip
+    enabled: false
+    state: stopped
+  when: floating_ip | default('') | length == 0
+  failed_when: false
+  tags: [floating_ip, provision]

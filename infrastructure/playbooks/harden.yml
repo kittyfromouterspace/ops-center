@@ -1,0 +1,33 @@
+---
+# System hardening: SSH + fail2ban + nftables.
+# Applies rolling (one server at a time) to avoid total lockout.
+#
+# Usage:
+#   ansible-playbook playbooks/harden.yml
+#   ansible-playbook playbooks/harden.yml --limit server1  # test on one first
+#
+# During SSH port migration, set ssh_transition_port=22:
+#   ansible-playbook playbooks/harden.yml -e ssh_transition_port=22
+
+- name: System hardening (rolling)
+  hosts: compute
+  become: true
+  serial: 1
+  vars_files:
+    - ../group_vars/all.yml
+  pre_tasks:
+    - name: Load secrets
+      ansible.builtin.include_vars:
+        file: "{{ playbook_dir }}/../group_vars/vault.yml"
+      tags: [always]
+    # B-171: fc_bridge_subnet comes from each host's inventory vars — no
+    # hardcoded server1/2 map, so a newly-registered host just works.
+    - name: Assert fc-bridge subnet is defined for this host
+      ansible.builtin.assert:
+        that:
+          - fc_bridge_subnet is defined
+        fail_msg: "fc_bridge_subnet host var missing for {{ inventory_hostname }} — set it in the inventory"
+  roles:
+    - ssh_hardening
+    - fail2ban
+    - nftables

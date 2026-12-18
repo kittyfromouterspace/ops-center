@@ -1,0 +1,56 @@
+---
+# Diagnostics for a stuck build pipeline. Reads tokens locally on the
+# host and only emits status/length info — no secret values.
+- name: Probe pipeline state
+  hosts: server1
+  become: true
+  gather_facts: false
+  tasks:
+    - name: Check build_agent /health
+      ansible.builtin.uri:
+        url: "http://172.20.1.11:4001/health"
+        return_content: yes
+      register: ba
+
+    - name: Show build_agent health
+      ansible.builtin.debug:
+        msg: "{{ ba.json | default(ba.content) }}"
+
+    - name: Probe BuildQueue claim (round-trip via OpsCenter HTTPS)
+      ansible.builtin.shell: |
+        set -e
+        TOKEN=$(grep ^INTERNAL_API_TOKEN /etc/firecracker/ops_center.env | cut -d= -f2)
+        curl -sk -m 6 -o /tmp/.claim-resp -w 'HTTP %{http_code}' \
+          -X POST \
+          -H "Authorization: Bearer $TOKEN" \
+          -H "content-type: application/json" \
+          -d '{"worker_node":"ansible-probe"}' \
+          https://ops-center.example.com/api/internal/build-queue/claim
+        echo
+        echo "---resp---"
+        head -c 4000 /tmp/.claim-resp
+        echo
+        echo "---length---"
+        wc -c /tmp/.claim-resp
+      args:
+        executable: /bin/bash
+      register: claim
+
+    - name: Show claim status
+      ansible.builtin.debug:
+        msg: "{{ claim.stdout_lines }}"
+
+    - name: Sample build_agent recent logs (journal not used; agent logs to /tmp/build_agent or stdout)
+      ansible.builtin.shell: |
+        ssh -i /var/lib/firecracker/ssh/exec_key \
+            -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null \
+            root@172.20.1.11 \
+            "ls -la /tmp/build_agent 2>/dev/null; echo ---; tail -40 /tmp/build_agent/log/erlang.log.* 2>/dev/null | tail -40 || true"
+      args:
+        executable: /bin/bash
+      register: balog
+      changed_when: false
+
+    - name: Show build_agent log tail
+      ansible.builtin.debug:
+        msg: "{{ balog.stdout_lines[-60:] | default([]) }}"

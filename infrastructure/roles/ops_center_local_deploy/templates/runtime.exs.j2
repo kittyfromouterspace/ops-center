@@ -1,0 +1,62 @@
+import Config
+
+if System.get_env("PHX_SERVER") do
+  config :ops_center, OpsCenterWeb.Endpoint, server: true
+end
+
+config :ops_center, OpsCenterWeb.Endpoint,
+  http: [port: String.to_integer(System.get_env("PORT", "4000"))]
+
+if config_env() == :prod do
+  maybe_ipv6 = if System.get_env("ECTO_IPV6") in ~w(true 1), do: [:inet6], else: []
+
+  config :ops_center, OpsCenter.Repo,
+    hostname: System.get_env("DB_HOST") || "localhost",
+    port: String.to_integer(System.get_env("DB_PORT") || "6432"),
+    username: System.get_env("DB_USER") || "ops_center",
+    password: System.get_env("DB_PASSWORD") || "{{ vault_postgres_users.ops_center }}",
+    database: System.get_env("DB_NAME") || "ops_center",
+    pool_size: String.to_integer(System.get_env("POOL_SIZE") || "10"),
+    socket_options: maybe_ipv6
+
+  secret_key_base =
+    System.get_env("SECRET_KEY_BASE") ||
+      "{{ vault_secret_key_base }}"
+
+  host = System.get_env("PHX_HOST") || "{{ projects.ops_center.domain }}"
+
+  config :ops_center, OpsCenterWeb.Endpoint,
+    url: [host: host, port: 443, scheme: "https"],
+    http: [
+      ip: {0, 0, 0, 0, 0, 0, 0, 0}
+    ],
+    secret_key_base: secret_key_base
+
+  config :ops_center,
+    token_signing_secret: "{{ vault_token_signing_secret }}"
+
+  # B-3077: the Cloak keyring (OpsCenter.Vault.Keyring); first entry is the default.
+  config :ops_center, OpsCenter.Vault, keyring: "{{ vault_cloak_keys }}"
+
+  # Backups run on the database host via systemd timer + db-backup script.
+  # OpsCenter triggers/monitors backups via SSH to the host.
+
+  # B-170: VictoriaMetrics / Prometheus query path retired — host metrics now
+  # arrive on the fusebox bare-metal heartbeat.
+
+  config :ops_center, OpsCenter.Mailer,
+    adapter: Swoosh.Adapters.Postmark,
+    api_key: System.get_env("POSTMARK_SERVER_TOKEN") || "{{ vault_postmark_server_token }}"
+
+  config :ops_center, OpsCenter.Infrastructure.AnsibleRunner,
+    infrastructure_path: System.get_env("INFRASTRUCTURE_PATH", "/home/ops_center/ops_center/infrastructure"),
+    ansible_venv_path: System.get_env("ANSIBLE_VENV_PATH", "/home/ops_center/.venv"),
+    self_deploy_app_dir: "/home/ops_center/ops_center",
+    self_deploy_asdf_path: "/home/ops_center/.asdf/shims:/home/ops_center/.asdf/bin",
+    peer_server_ip: System.get_env("PEER_SERVER_IP")
+
+  config :ops_center, OpsCenter.VictoriaLogs.Client,
+    url: System.get_env("VICTORIALOGS_URL") || "http://127.0.0.1:9428"
+
+  config :ops_center, :github_webhook_secret, "{{ vault_github_webhook_secret }}"
+end

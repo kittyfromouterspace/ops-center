@@ -1,0 +1,82 @@
+logger:
+  enabled: true
+  level: info
+  output_paths:
+    - /var/log/falco/falco.log
+  severity: info
+
+output_timeout: 2000
+
+outputs:
+  rate_limit: 0
+  max_burst: 1000
+
+http_output:
+  enabled: true
+  url: "{{ falco_http_output_url }}"
+  insecure: true
+  keep_alive: true
+
+driver:
+  kind: modern-bpf
+
+base_syscalls:
+  custom_set:
+    - open
+    - openat
+    - openat2
+    - close
+    - execve
+    - execveat
+    - clone
+    - fork
+    - vfork
+    - connect
+    - accept
+    - accept4
+    - bind
+    - listen
+    - socket
+    - setuid
+    - setgid
+    - setreuid
+    - setregid
+    - setresuid
+    - setresgid
+    - capset
+    - prctl
+    - ptrace
+    - init_module
+    - delete_module
+    - finit_module
+    - bpf
+    - write
+    - rename
+    - renameat
+    - renameat2
+    - unlink
+    - unlinkat
+    - chmod
+    - fchmod
+    - fchmodat
+    - chown
+    - fchown
+    - lchown
+    - fchownat
+  repair: false
+
+syscall_event_drops:
+  max_burst: 1000
+  rate: 0.03
+  actions:
+    - log
+
+buffered_outputs: false
+
+time_format_iso_8601: true
+
+json_output: true
+
+include_output_container: false
+
+priority: debug

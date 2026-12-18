@@ -1,0 +1,5 @@
+# Accept UDP syslog from Firecracker VMs on the bridge network
+# This allows apps inside VMs to send logs via syslog to the host,
+# making them visible in journalctl and forwarded to VictoriaLogs.
+module(load="imudp")
+input(type="imudp" port="514" address="{{ fc_bridge_ip }}")

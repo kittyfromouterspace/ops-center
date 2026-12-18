@@ -1,0 +1,31 @@
+# Forward all syslog messages to a remote (central) VictoriaLogs over TCP.
+# Bounded, disk-assisted queue — same 2026-07-19 OOM hardening as the local
+# forward (50-victorialogs.conf): an unreachable remote must NEVER balloon
+# rsyslogd RAM (the plain `*.* @@host` form has no bounds and back-pressures the
+# main queue into unbounded growth). timeoutenqueue=0 => a full queue drops
+# instead of blocking. Own queue.filename so it never collides with the local
+# forward's spool.
+template(name="VictoriaLogsRemoteFwd" type="string"
+  string="<%PRI%>1 %timegenerated:::date-rfc3339% %HOSTNAME% %APP-NAME% %PROCID% - - %msg%\n")
+
+*.* action(type="omfwd"
+  target="{{ victorialogs_remote_host }}"
+  port="5140"
+  protocol="tcp"
+  template="VictoriaLogsRemoteFwd"
+  action.resumeRetryCount="-1"
+  action.resumeInterval="5"
+  queue.type="LinkedList"
+  queue.filename="fwd_remote_victorialogs"
+  queue.size="{{ victorialogs_fwd_queue_size }}"
+  queue.maxdiskspace="{{ victorialogs_fwd_queue_maxdiskspace }}"
+  queue.maxfilesize="{{ victorialogs_fwd_queue_maxfilesize }}"
+  queue.highwatermark="{{ (victorialogs_fwd_queue_size * 0.72) | int }}"
+  queue.lowwatermark="{{ (victorialogs_fwd_queue_size * 0.24) | int }}"
+  queue.discardmark="{{ (victorialogs_fwd_queue_size * 0.96) | int }}"
+  queue.discardseverity="4"
+  queue.timeoutenqueue="0"
+  queue.saveonshutdown="on"
+  tcp_framing="traditional"
+  KeepAlive="on"
+)

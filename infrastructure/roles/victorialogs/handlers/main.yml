@@ -1,0 +1,24 @@
+---
+- name: Restart victorialogs
+  systemd:
+    name: victorialogs
+    state: restarted
+    daemon_reload: yes
+
+# B-3079: after the store, so a first conversion frees :9428 before the
+# frontend binds it (handlers run in definition order).
+- name: Restart victorialogs-insert
+  systemd:
+    name: victorialogs-insert
+    state: restarted
+    daemon_reload: yes
+
+- name: Restart rsyslog
+  systemd:
+    name: rsyslog
+    state: restarted
+
+- name: Restart systemd-journald
+  systemd:
+    name: systemd-journald
+    state: restarted

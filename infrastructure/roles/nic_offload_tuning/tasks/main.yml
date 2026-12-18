@@ -1,0 +1,64 @@
+---
+# NIC offload tuning — e1000e "Detected Hardware Unit Hang" mitigation (B-691).
+#
+# This role owns:
+#   - /usr/local/sbin/nic-offload-tuning.sh
+#   - nic-offload-tuning.service (oneshot, re-applied on every boot)
+#
+# It does NOT own:
+#   - sysctl / bridge module     → roles/host-network-params
+#   - nftables rules             → roles/nftables
+#   - WireGuard                  → roles/wireguard
+#
+# `ethtool -K` is NOT persistent — it is lost on reboot, on a link down/up, and
+# on a driver reload. The systemd unit (not a one-shot command) is what makes
+# the mitigation durable; see the B-666 reboot-durability lesson.
+
+- name: Ensure ethtool is installed
+  ansible.builtin.apt:
+    name: ethtool
+    state: present
+    update_cache: true
+    cache_valid_time: 3600
+
+- name: Install the NIC offload tuning script
+  ansible.builtin.template:
+    src: nic-offload-tuning.sh.j2
+    dest: /usr/local/sbin/nic-offload-tuning.sh
+    owner: root
+    group: root
+    mode: "0755"
+  notify: reapply nic offload tuning
+
+- name: Install the NIC offload tuning unit
+  ansible.builtin.template:
+    src: nic-offload-tuning.service.j2
+    dest: /etc/systemd/system/nic-offload-tuning.service
+    owner: root
+    group: root
+    mode: "0644"
+  notify: reapply nic offload tuning
+
+- name: Enable + start NIC offload tuning
+  ansible.builtin.systemd_service:
+    name: nic-offload-tuning.service
+    enabled: true
+    state: started
+    daemon_reload: true
+
+# Report what actually happened on this host. The role runs fleet-wide but only
+# bites on the targeted drivers, so without this an operator cannot tell
+# "mitigated" from "correctly skipped" without SSHing in.
+- name: Read back the effective offload state
+  ansible.builtin.command: "ethtool -k {{ nic_offload_iface }}"
+  register: nic_offload_state
+  changed_when: false
+  failed_when: false
+
+- name: Show the effective offload state
+  ansible.builtin.debug:
+    msg: >-
+      {{ nic_offload_iface }}:
+      {{ nic_offload_state.stdout_lines
+         | select('search', '^(tcp-segmentation-offload|generic-segmentation-offload|generic-receive-offload):')
+         | list }}

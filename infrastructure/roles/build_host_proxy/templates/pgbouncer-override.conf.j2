@@ -1,0 +1,7 @@
+# {{ ansible_managed }}
+# B-593: the build-host PgBouncer forwards to the local build_host_proxy HAProxy
+# (127.0.0.1:6543), so order it after HAProxy. Not strictly required (PgBouncer
+# retries the upstream via server_check), but avoids a noisy first-connect window.
+[Unit]
+After=haproxy.service
+Wants=haproxy.service

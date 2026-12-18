@@ -1,0 +1,218 @@
+# Web Interface
+
+OpsCenter provides a real-time LiveView dashboard with a cyberdeck/CRT-themed UI built on DaisyUI.
+
+## Authentication
+
+### Login Flow
+
+1. Email + password at `/sign-in`
+2. If user status is `:pending` or `:rejected` → denied with flash message
+3. If TOTP 2FA is enabled → redirected to `/totp-verify`
+4. TOTP code entry (6 digits) or backup code fallback
+5. Rate limited: 5 TOTP attempts per 5 minutes per user
+6. On success → redirect to original destination
+
+### Authorization
+
+- **Roles**: `:admin` and `:user` (platform_role on User)
+- **User status**: `:pending`, `:active`, `:suspended`
+- New signups get `status: :pending` — admins must approve
+- All Ash resource write actions require `:admin` role
+- Admin-only pages (Users, Secrets) redirect with error flash
+
+### Security
+
+| Feature | Implementation |
+|---------|---------------|
+| Session timeout | 1 hour inactivity (SessionTimeout plug) |
+| Rate limiting | 10 req/60s on auth, 60 req/60s on API (Hammer) |
+| CSRF | Phoenix built-in |
+| CSP | SecurityHeaders plug |
+| HSTS | SecurityHeaders plug |
+| Webhook verification | HMAC-SHA256 (per-project or global secret) |
+| Internal API auth | Bearer token (VerifyInternalToken plug) |
+| Secret encryption | Cloak AES-256-GCM at rest |
+| Audit logging | AuthEvent records for all auth attempts |
+
+## Tenant access (B-4846)
+
+`OpsCenter.Access` decides who sees which tenant's data:
+
+| Who | Sees |
+|-----|------|
+| Platform `admin` | Everything, including `release_cookie`. |
+| Platform `user` | Only the projects it is a member of, unless the install sets `USER_ROLE_SCOPE=fleet`. With that set, every `user` is a fleet operator, which fits a single-team install. |
+| `mission_user` | Only the projects it is a member of. |
+
+- **Host-level data** is for fleet operators only. That covers `get_logs` with `server`/`unit`, `list_log_sources`, `haproxy_backends`, `running_vms` and `cluster_status`.
+- **Project-bound records** (replicas, builds, artifacts, deployments, alerts, incidents, health checks, metrics, servers and similar) follow the same rule. A non-operator reads only the rows linked to its projects. It sees only its own user record and its own memberships.
+- **Fleet summaries:** `list_vms`, `deployment_status` and `active_builds` return only the caller's projects. `step_timing_stats` and `change_failure_rate` need a `project` the caller can access. The cross-project form is for fleet operators.
+- **Still shared with every `user`:** the planning backlog and documents, insight situations, campaigns and cost allocation. Keep that in mind before inviting users from another organisation.
+- **App logs** (`get_logs` with `project`, `get_vm_logs`) are readable by members of that project. A tenant's LogsQL `filter` may not contain parentheses or pipes, so it cannot widen the query.
+- **Agent memory:** a project's memory belongs to its members. Every key can read the `ops`/`shared` pools, but only fleet operators can read `group:*`. The pools are written only by admins and keys flagged `agent_principal`.
+- **Project fields:**
+  - `release_cookie` is visible to admins only.
+  - `config` is visible to admins, fleet operators and the project's owner/admin members.
+  - Only admins may change the fields that place a project on the fleet: slug, network, target servers, artifact source, cookie, config, composition, mission group and similar. Owners change config keys via `set_config_key`.
+
+**GDPR:** app logs can contain personal data. Grant project membership only to people who need it, and keep `USER_ROLE_SCOPE=fleet` off when users from different organisations share an install.
+
+## Pages
+
+### Command Center
+
+**Dashboard** (`/`) — Real-time overview with:
+- Server status cards with CPU/memory/disk gauges
+- Active deployment count and status
+- Critical health check summary
+- Overall system status indicator
+- Auto-refreshes every 5 seconds via PubSub
+
+### Hardware Ops
+
+**Servers** (`/servers`) — Grid of server cards showing status, IP, specs, metric gauges.
+
+**Server Detail** (`/servers/:id`) — Tabs:
+- Overview: Metric gauges, VMs running on this host
+- Telemetry: Historical metric charts
+- Actions: Drain/bring-online
+
+**VMs** (`/vms`) — Fleet view of all Firecracker containers with status, service name, node, port.
+
+**VM Detail** (`/vms/:id`) — Tabs:
+- Overview: Health checks, Consul metadata
+- Metrics: Current resource usage
+- Actions: Start/stop/restart
+
+**Databases** (`/databases`) — Grid of PostgreSQL databases.
+
+**Database Detail** (`/databases/:id`) — Tabs:
+- Overview: Size, connections, status
+- Backup/restore controls
+- Replication status
+
+### Deployables
+
+**Projects** (`/projects`) — Mission list with create form. Filter by status. Each card shows project name, domain, status, VM count.
+
+**Project Detail** (`/projects/:id`) — Complex page with:
+- Deploy trigger (branch selection, manual deploy button)
+- Configuration editing (memory, CPU, port, domain, target servers)
+- Environment variables (container binding management)
+- Deployment history
+- Team members (role management)
+- Provisioning status and controls
+- Env file regeneration button
+
+**Deployments** (`/deployments`) — History of all deployments, filterable by project. Progress bars show pipeline stages.
+
+**Deployment Detail** (`/deployments/:id`) — Live log viewer with status badges and deployment timeline. Logs stream in real-time via PubSub.
+
+**Build Container** (`/build-container`) — Build VM status:
+- Infrastructure health checks (build agent, host daemon connectivity)
+- Active builds list
+- Build history
+
+### Sys Ops
+
+**Command Center** (`/dashboard`) — the alert board (the old `/monitoring` page is no longer routed):
+- Active alerts with severity, category and owning-project badges
+- Filters (in the URL, so a filtered board can be linked): `?project=<slug>` (alerts the project owns or is affected by) and `?category=<category>`
+- Health check status for all services
+- Recent alert history
+
+**Notifications** (`/notifications`, every signed-in user) — your own push preferences: a default row plus optional per-project overrides (tier page/notify/off, categories, host alerts on/off). Same store as `/api/v1/notification-preferences`.
+
+Alert visibility (B-2316): `admin` and `user` see every alert; a `mission_user` sees the alerts of projects it belongs to — owned ones, plus unowned host alerts on a host the project runs on. Platform alerts (no affected project) are full-access only. Mission control (`/`) applies the same rule.
+
+**Logs** (`/logs`) — VictoriaLogs integration:
+- Full-text search with filters (time range, service, level)
+- Live tail mode (5-second polling)
+- Log histogram visualization
+
+**Backups** (`/backups`) — Database backup management:
+- Trigger manual backups
+- View backup history with Tarsnap archive info
+- Backup stats
+
+**Secrets** (`/secrets`) — Admin-only:
+- Secrets tab: CRUD for encrypted key-value pairs (organized by service)
+- Bindings tab: Map secrets to project env vars
+- Changes trigger automatic env file regeneration
+
+**Users** (`/users`) — Admin-only:
+- Pending user approvals
+- Active user list with role management
+- Invite new users
+
+**Settings** (`/settings`) — System configuration:
+- GitHub OAuth integration
+- Consul/Prometheus/Ansible connection settings
+- Notification preferences
+
+**Security** (`/security`) — Per-user account security:
+- Password change
+- TOTP 2FA setup/disable (QR code generation)
+- Backup code display/regeneration
+- Auth event audit log
+
+## API Endpoints
+
+### Public API (`/api/*`)
+
+| Method | Path | Purpose | Auth |
+|--------|------|---------|------|
+| POST | `/api/servers/:id/drain` | Drain server | Bearer token (admin) |
+| POST | `/api/servers/:id/bring-online` | Bring server online | Bearer token (admin) |
+
+### Webhooks (`/api/webhooks/*`)
+
+| Method | Path | Purpose | Auth |
+|--------|------|---------|------|
+| POST | `/api/webhooks/github` | GitHub push events | HMAC-SHA256 signature |
+| POST | `/api/webhooks/deploy` | Generic deploy trigger | Bearer token (admin) |
+
+### Internal API (`/api/internal/*`)
+
+| Method | Path | Purpose | Auth |
+|--------|------|---------|------|
+| POST | `/api/internal/append_log` | Build Agent log streaming | Internal token |
+| POST | `/api/internal/update_status` | Build Agent status updates | Internal token |
+
+### Health Check
+
+| Method | Path | Purpose | Auth |
+|--------|------|---------|------|
+| GET | `/health` | Liveness probe | None |
+
+## Credentials and logs (B-4848)
+
+- Request and socket-connect params whose names contain `password`,
+  `token`, `secret`, `api_key`, `apikey`, `code`, `cookie` or
+  `authorization` are logged as `[FILTERED]` (`config :phoenix,
+  :filter_parameters`).
+- `/api/webhooks/ticketing/jira` reads its shared secret from the
+  `x-opscenter-ticketing-token` header first. Jira Cloud cannot send custom
+  headers, so `?token=` is still accepted. A reverse proxy's access log may
+  record that query string, so turn query logging off there or rotate the
+  token if it leaks.
+- Guest VM serial output (the app's stdout/stderr) is shipped to the log
+  store as-is by the host log forwarder. An app that prints secrets puts
+  them in the logs.
+
+## Components
+
+### ops_components
+
+Custom infrastructure UI components:
+- `status_badge` — Color-coded status atoms (green/warning/error/info)
+- `metric_gauge` — Radial progress meter (green <70%, yellow 70-90%, red ≥90%)
+- `server_card` — Card with name, role, gauges, IP
+- `vm_row` — Table row with VM details and action buttons
+- `deployment_progress` — Pipeline stage progress bar
+- `page_header` — Title + subtitle + action buttons
+- `dossier_card` — Standard card with fields and status
+- `tab_nav` — Tab navigation with active state
+- `log_viewer` — Code block for log output
+- `empty_state` — Icon + message when no data

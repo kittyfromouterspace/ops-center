@@ -1,0 +1,92 @@
+---
+# B-3118 pattern: a host with `mariadb_enabled: false` only gets the
+# retirement tasks; `end_host` then skips the rest of THIS play.
+- name: Retire mariadb on this host
+  ansible.builtin.include_tasks: retire.yml
+  when: not (mariadb_enabled | bool)
+
+- name: Stop here on a host where mariadb is retired
+  ansible.builtin.meta: end_host
+  when: not (mariadb_enabled | bool)
+
+- name: Create mariadb data directory
+  ansible.builtin.file:
+    path: "{{ mariadb_data_dir }}"
+    state: directory
+    owner: root
+    group: root
+    mode: "0755"
+
+- name: Create mariadb backup directory
+  ansible.builtin.file:
+    path: "{{ mariadb_backup_dir }}"
+    state: directory
+    owner: root
+    group: root
+    mode: "0755"
+
+# The primary is the first compute host (inventory order). Every host
+# needs its fc-bridge IP for the frontend template; the replica needs
+# the primary's to route writes across hosts.
+- name: Set primary fc-bridge IP fact
+  ansible.builtin.set_fact:
+    mariadb_primary_hostname: "{{ groups['compute'] | first }}"
+    mariadb_primary_fc_ip: >-
+      {{ hostvars[groups['compute'] | first]['fc_bridge_ip'] }}
+
+- name: Pull mariadb container image
+  containers.podman.podman_image:
+    name: "{{ mariadb_image }}"
+
+- name: Create mariadb systemd container unit
+  ansible.builtin.template:
+    src: mariadb.container.j2
+    dest: "/etc/containers/systemd/{{ mariadb_container_name }}.container"
+    owner: root
+    group: root
+    mode: "0644"
+  notify: Restart mariadb container
+
+- name: Remove hand-applied set-property memory drop-ins (superseded by the quadlet)
+  ansible.builtin.file:
+    path: "/etc/systemd/system.control/{{ mariadb_container_name }}.service.d/{{ item }}"
+    state: absent
+  loop:
+    - 50-MemoryHigh.conf
+    - 50-MemoryMax.conf
+  notify: Restart mariadb container
+
+- name: Create mariadb env file
+  ansible.builtin.template:
+    src: mariadb.env.j2
+    dest: "/etc/mariadb.env"
+    owner: root
+    group: fusebox
+    mode: "0640"
+  notify: Restart mariadb container
+
+- name: Reload systemd and start mariadb
+  ansible.builtin.systemd:
+    daemon_reload: true
+    name: "{{ mariadb_container_name }}.service"
+    state: started
+    enabled: true
+
+- name: Create HAProxy mariadb config directory
+  ansible.builtin.file:
+    path: /etc/haproxy/services.d
+    state: directory
+    owner: fusebox
+    group: fusebox
+    mode: "0775"
+  tags: [mariadb-haproxy]
+
+- name: Deploy HAProxy mariadb frontend config
+  ansible.builtin.template:
+    src: mariadb-haproxy.cfg.j2
+    dest: /etc/haproxy/services.d/mariadb.cfg
+    owner: fusebox
+    group: fusebox
+    mode: "0644"
+  notify: Reassemble and reload haproxy
+  tags: [mariadb-haproxy]

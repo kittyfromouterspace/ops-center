@@ -1,0 +1,69 @@
+---
+# B-822: give non-fusebox hosts (db_voters) a host-facts feed, so they are
+# visible to the same HostFact model and ControlPlaneUnitFailed rule as every
+# Firecracker host. server3 holds a PG replica, a raft vote and every offsite
+# backup, and was absent from `servers` entirely until this ran.
+- name: Deploy the host-facts reporter to non-fusebox hosts
+  hosts: db_voters
+  become: true
+  pre_tasks:
+    - name: Load secrets
+      ansible.builtin.include_vars:
+        file: "{{ playbook_dir }}/../group_vars/vault.yml"
+      tags: [always]
+  roles:
+    - role: host_facts_reporter
+      tags: [host_facts_reporter]
+
+# ── Project nodes (vm1, vm2) — unblocked by B-3043 ─────────────────────────
+#
+# WHY (B-1479/B-1482): the project nodes were the last hosts reporting nothing.
+# vm2 runs Ubuntu on the public internet driving a headed Chromium at hostile
+# third-party sites, and on 2026-09-10 was found sixteen kernel versions behind
+# with no package scan. `project_node_status` carries scraper liveness only.
+#
+# WHY IT WAS BLOCKED (B-1490): `Server.wireguard_ip` was non-nullable and a
+# project node is off-mesh by design, so ops_center answered
+# `HTTP 400 server block needs ip_address and wireguard_ip`.
+#
+# RESOLVED (B-3043, 2026-11-24): `Server.host_type` distinguishes a
+# fusebox-backed `server` (must be on the mesh) from an agentless `vm`, and a
+# `vm` registers with `wireguard_ip` nil — never a blank, which would win every
+# `wireguard_ip || ip_address` fallback. The reporter declares
+# `host_type: vm` (role default), so vm1/vm2 land as planned-but-never-RPC'd
+# hosts, exactly like server3.
+#
+# The vars below were verified against vm2: mounts and units scoped to what a
+# scraper box runs, no tarsnap cache, and running_units withheld so
+# UndeclaredUnit does not fire ~20 findings for undeclared scraper units.
+- name: Deploy the host-facts reporter to project nodes (B-3043)
+  hosts: project_nodes
+  become: true
+  tags: [project-nodes]
+  pre_tasks:
+    - name: Load secrets
+      ansible.builtin.include_vars:
+        file: "{{ playbook_dir }}/../group_vars/vault.yml"
+      tags: [always]
+  roles:
+    - role: host_facts_reporter
+      tags: [host_facts_reporter]
+      vars:
+        host_facts_reporter_mounts:
+          - /
+        host_facts_reporter_units:
+          - site-a-browser.service
+          - site-b-browser.service
+          - site-a-rsync.service
+          - site-b-rsync.service
+        # No tarsnap on a project node — an absent cache reports `null`, which
+        # stays distinguishable from "no archives" downstream.
+        host_facts_reporter_archive_cache: ""
+        host_class: project_nodes
+        # UndeclaredUnit iterates every HostFact row with no class scoping, so
+        # registering a project node would raise a notify-tier finding for each
+        # of its ~20 running units — four site-* workers plus base-OS
+        # furniture — none of which is declared, and none of which should be:
+        # declared-unit governance is a control-plane concern for mesh hosts.
+        # Deliberate scoping, not an accidental empty field.
+        host_facts_reporter_report_running_units: false

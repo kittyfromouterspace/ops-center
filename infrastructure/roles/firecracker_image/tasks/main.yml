@@ -1,0 +1,227 @@
+---
+# Builds a Firecracker VM rootfs image using only Podman (no sudo required).
+#
+# Strategy:
+#   1. Run a builder container: install packages, run layer commands, set up SSH/init
+#   2. Export the container filesystem to a tar
+#   3. Pack the tar into an ext4 image using a privileged Podman container
+#      (rootless Podman can do --privileged for mount inside its own user namespace)
+
+- name: Validate image configuration
+  ansible.builtin.assert:
+    that:
+      - firecracker_image_name is defined
+      - firecracker_image_layers is iterable
+      - firecracker_image_layers | length > 0
+    msg: >
+      firecracker_image_name and firecracker_image_layers must be defined.
+      Did you forget to pass an image definition? Example:
+        ansible-playbook -e @images/user-backend.yml playbooks/build-image.yml
+
+- name: Set image output path
+  ansible.builtin.set_fact:
+    firecracker_image_path: "{{ firecracker_image_output_dir }}/{{ firecracker_image_name }}.ext4"
+
+- name: Check if image already exists
+  ansible.builtin.stat:
+    path: "{{ firecracker_image_path }}"
+  register: firecracker_image_stat
+
+- name: Build image
+  when: firecracker_image_force_build | default(false) | bool or not firecracker_image_stat.stat.exists
+  block:
+    - name: Create temporary build directory
+      ansible.builtin.tempfile:
+        state: directory
+        suffix: firecracker-image
+      register: firecracker_build_dir
+
+    - name: Generate init script from template
+      ansible.builtin.template:
+        src: init.j2
+        dest: "{{ firecracker_build_dir.path }}/init"
+        mode: "0755"
+
+    # B-2848 (H9): golden images NO LONGER bake the fleet exec_key — VM
+    # authorized_keys are injected per start by fusebox (the per-VM keypair in
+    # the instance dir). A leaked image grants nothing. The openssh layer is
+    # still installed (the VM runs sshd; fusebox injects authorized_keys via
+    # the rootfs mount pre-boot).
+
+    - name: Copy layer files to build directory
+      ansible.builtin.copy:
+        src: "{{ item.src }}"
+        dest: "{{ firecracker_build_dir.path }}/layer_file_{{ idx }}_{{ item.dest | basename }}"
+        mode: "{{ item.mode | default('0644') }}"
+        remote_src: "{{ firecracker_image_remote_src }}"
+      loop: "{{ firecracker_image_layers | map(attribute='files', default=[]) | flatten | selectattr('src', 'defined') | list }}"
+      loop_control:
+        index_var: idx
+      when: firecracker_image_layers | map(attribute='files', default=[]) | flatten | selectattr('src', 'defined') | list | length > 0
+
+    - name: Build the setup script
+      ansible.builtin.copy:
+        content: |
+          #!/bin/sh
+          set -e
+
+          # Detect package manager and install packages
+          {% if 'ubuntu' in firecracker_image_base or 'debian' in firecracker_image_base %}
+          export DEBIAN_FRONTEND=noninteractive
+          for i in 1 2 3 4 5; do apt-get update && break || sleep 5; done
+          apt-get install -y --no-install-recommends {{ firecracker_image_layers | map(attribute='packages') | flatten | unique | list | join(' ') }}
+          rm -rf /var/lib/apt/lists/*
+          {% else %}
+          for i in 1 2 3 4 5; do apk update && break || sleep 5; done
+          apk add --no-cache {{ firecracker_image_layers | map(attribute='packages') | flatten | unique | list | join(' ') }}
+          {% endif %}
+
+          {% set all_packages = firecracker_image_layers | map(attribute='packages') | flatten | unique | list %}
+          {% if 'openssh-server' in all_packages or 'openssh' in all_packages %}
+          # B-2848: no baked authorized_keys — fusebox injects the per-VM key
+          # into /root/.ssh/authorized_keys via the rootfs mount pre-boot.
+          mkdir -p /root/.ssh
+          chmod 700 /root/.ssh
+          {% endif %}
+
+          # Apply layer environment variables
+          {% for layer in firecracker_image_layers %}
+          {% for env_var in (layer.env | default({})).items() %}
+          mkdir -p /etc/profile.d
+          echo 'export {{ env_var[0] }}="{{ env_var[1] }}"' > /etc/profile.d/{{ env_var[0] }}.sh
+          {% endfor %}
+          {% endfor %}
+
+          # Copy layer files to their destinations (mkdir -p the parent
+          # dir first — Alpine's minimal install doesn't ship some of the
+          # paths a layer might want, e.g. /usr/local/sbin)
+          {% for item in firecracker_image_layers | map(attribute='files', default=[]) | flatten | selectattr('src', 'defined') | list %}
+          mkdir -p "$(dirname {{ item.dest }})"
+          cp /build/layer_file_{{ loop.index0 }}_{{ item.dest | basename }} {{ item.dest }}
+          chmod {{ item.mode | default('0644') }} {{ item.dest }}
+          {% endfor %}
+
+          # Run layer commands
+          {% for cmd in firecracker_image_layers | map(attribute='commands', default=[]) | flatten | list %}
+          {{ cmd }}
+          {% endfor %}
+
+          # Install custom init
+          rm -f /etc/inittab /sbin/init
+          cp /build/init /sbin/init
+          chmod 755 /sbin/init
+
+          # /build is a bind mount, not part of the container filesystem,
+          # so it won't appear in the exported tar — no cleanup needed
+        dest: "{{ firecracker_build_dir.path }}/setup.sh"
+        mode: "0755"
+      vars:
+        firecracker_image_all_packages: "{{ firecracker_image_layers | map(attribute='packages') | flatten | unique | list }}"
+
+    - name: Pull base image
+      ansible.builtin.command: podman pull {{ firecracker_image_base }}
+      changed_when: true
+      register: pull_result
+      retries: 3
+      delay: 5
+      until: pull_result.rc == 0
+
+    - name: Clean up any previous builder container
+      ansible.builtin.shell: podman rm -f fc-image-builder 2>/dev/null || true
+      changed_when: true
+
+    - name: Run build inside container
+      ansible.builtin.command:
+        cmd: >
+          podman run --name fc-image-builder
+          -v {{ firecracker_build_dir.path }}:/build:Z
+          {{ firecracker_image_base }}
+          /bin/sh /build/setup.sh
+      changed_when: true
+      register: build_result
+
+    - name: Export and extract container filesystem
+      ansible.builtin.shell: |
+        mkdir -p {{ firecracker_build_dir.path }}/rootfs
+        podman export fc-image-builder | {{ 'tar' if ansible_facts.user_id == 'root' else 'podman unshare tar' }} -xf - -C {{ firecracker_build_dir.path }}/rootfs
+      changed_when: true
+
+    - name: Remove builder container
+      ansible.builtin.command: podman rm -f fc-image-builder
+      changed_when: true
+
+    - name: Create ext4 image from rootfs directory
+      ansible.builtin.shell:
+        cmd: >
+          {{ '' if ansible_facts.user_id == 'root' else 'podman unshare' }}
+          mkfs.ext4 -q
+          -d {{ firecracker_build_dir.path }}/rootfs
+          -L rootfs
+          {{ firecracker_build_dir.path }}/rootfs.ext4
+          {{ firecracker_image_size_mb }}M
+      changed_when: true
+
+    - name: Ensure output directory exists
+      ansible.builtin.file:
+        path: "{{ firecracker_image_output_dir }}"
+        state: directory
+        mode: "0755"
+
+    # B-1422: validate the freshly-built image BEFORE it is promoted over the
+    # live one. This is the same gate prebake-images.sh got after B-712, when a
+    # sparse-but-empty base was promoted and silently poisoned every subsequent
+    # VM assembly. That gate was never ported here — and this path has strictly
+    # LARGER blast radius, because runtime-base is the foundation every project
+    # image is baked onto. An `[[ -s ]]`-style check is not enough: a sparse
+    # 512 MB file with zero real content passes it.
+    #
+    #   1. dumpe2fs -h  — the superblock is readable at all (a sparse-empty
+    #                     file has none; this is the exact B-712 signature).
+    #   2. e2fsck -f -n — structurally sound. rc 0 (clean) and 1 (would-correct)
+    #                     are both acceptable on a read-only check; >= 2 is not.
+    #   3. real bytes   — ACTUALLY-ALLOCATED size (du -B1, not apparent), to
+    #                     catch a grossly truncated write that still has a
+    #                     superblock. A real base is ~19 MiB; garbage is ~1 KiB.
+    - name: Verify the built image is a sound, non-trivial ext4 filesystem
+      ansible.builtin.shell:
+        cmd: |
+          set -eu
+          img="{{ firecracker_build_dir.path }}/rootfs.ext4"
+          dumpe2fs -h "$img" >/dev/null 2>&1 || { echo "REJECT: no valid ext4 superblock"; exit 1; }
+          rc=0; e2fsck -f -n "$img" >/dev/null 2>&1 || rc=$?
+          [ "$rc" -le 1 ] || { echo "REJECT: e2fsck rc=$rc"; exit 1; }
+          alloc=$(du -B1 "$img" | cut -f1)
+          [ "$alloc" -ge {{ firecracker_image_min_alloc_bytes }} ] || {
+            echo "REJECT: only ${alloc}B allocated, need >= {{ firecracker_image_min_alloc_bytes }}B"; exit 1; }
+          echo "OK: superblock readable, e2fsck rc=$rc, ${alloc}B allocated"
+      register: firecracker_image_verify
+      changed_when: false
+
+    - name: Show verification result
+      ansible.builtin.debug:
+        msg: "{{ firecracker_image_name }}: {{ firecracker_image_verify.stdout }}"
+
+    # Only reached if verification passed — a failed verify aborts the play and
+    # leaves the existing image untouched.
+    - name: Move image to final location
+      ansible.builtin.command: mv {{ firecracker_build_dir.path }}/rootfs.ext4 {{ firecracker_image_path }}
+      changed_when: true
+
+    - name: Set image permissions
+      ansible.builtin.file:
+        path: "{{ firecracker_image_path }}"
+        owner: "{{ firecracker_image_owner | default(omit) }}"
+        group: "{{ firecracker_image_group | default(omit) }}"
+        mode: "0644"
+
+    - name: Clean up build directory
+      ansible.builtin.file:
+        path: "{{ firecracker_build_dir.path }}"
+        state: absent
+
+- name: Create symlink to latest image
+  ansible.builtin.file:
+    src: "{{ firecracker_image_path }}"
+    dest: "{{ firecracker_image_output_dir }}/{{ firecracker_image_name }}-latest.ext4"
+    state: link
+    force: true

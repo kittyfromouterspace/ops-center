@@ -1,0 +1,210 @@
+#!/bin/sh
+# Firecracker VM init — auto-starts the app release (migrate + daemon)
+# Network IP is configured via kernel boot args (ip= parameter)
+
+export PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+
+mount -t proc proc /proc 2>/dev/null
+mount -t sysfs sysfs /sys 2>/dev/null
+mount -t devtmpfs devtmpfs /dev 2>/dev/null
+mkdir -p /dev/pts
+mount -t devpts devpts /dev/pts 2>/dev/null
+mount -t tmpfs tmpfs /tmp 2>/dev/null
+mount -t tmpfs tmpfs /run 2>/dev/null
+
+# Sidecar persistent volume — if Fusebox attached a second drive (/dev/vdb),
+# mount it at /persistent. The VM-specific bootstrap hook below
+# (/etc/init-extra.sh) is responsible for bind-mounting subdirs into
+# /build, /root/.asdf, /root/.ssh, /etc/ssh so they survive rootfs rebuilds.
+# Loop-mount aliasing is impossible because the host NEVER mounts this file
+# directly while the VM owns it (see infrastructure/runbooks/build-agent.md).
+if [ -b /dev/vdb ]; then
+  mkdir -p /persistent
+  # First-boot bootstrap: if the sidecar is freshly mkfs'd, give it an
+  # ext4 superblock check + a top-level marker so future boots can tell
+  # the difference between "fresh" and "previously bootstrapped".
+  if ! mount /dev/vdb /persistent 2>/dev/null; then
+    echo "WARNING: failed to mount /dev/vdb at /persistent (corrupted?)"
+  fi
+fi
+
+# Parse kernel cmdline parameters
+APP_NAME="fc-vm"
+GATEWAY="{{ firecracker_bridge_ip | split('/') | first }}"
+CLUSTER_IP=""
+for param in $(cat /proc/cmdline); do
+  case "$param" in
+    APP_NAME=*) APP_NAME="${param#APP_NAME=}" ;;
+    gateway=*) GATEWAY="${param#gateway=}" ;;
+    CLUSTER_IP=*) CLUSTER_IP="${param#CLUSTER_IP=}" ;;
+    [A-Z_]*=*) export "$param" ;;
+  esac
+done
+hostname "$APP_NAME"
+
+# Clamp eth0 to the WireGuard path MTU (B-655): eth0 rides wg0 ({{ wireguard_mtu }})
+# cross-host; leaving it at 1500 black-holes large DF TCP (Erlang distribution).
+ip link set eth0 mtu {{ vm_primary_mtu }} 2>/dev/null
+
+# Configure cluster network interface (eth1) if CLUSTER_IP is set
+if [ -n "$CLUSTER_IP" ]; then
+  ip addr add "${CLUSTER_IP}/24" dev eth1 2>/dev/null
+  ip link set eth1 mtu {{ cluster_vxlan_mtu }}
+  ip link set eth1 up
+fi
+
+ip route add default via $GATEWAY 2>/dev/null
+{% for resolver in dns_resolvers %}
+{% if loop.first %}
+echo "nameserver {{ resolver }}" > /etc/resolv.conf
+{% else %}
+echo "nameserver {{ resolver }}" >> /etc/resolv.conf
+{% endif %}
+{% endfor %}
+
+# B-1434: `echo >` TRUNCATES but does not change the mode of an existing file,
+# so whatever /etc/resolv.conf the base image shipped is what sticks. Some
+# images carry it 0644 and some 0700, and a 0700 file is unreadable by the
+# non-root user the app is dropped to (B-367) — which leaves the BEAM with NO
+# nameservers and every outbound lookup failing :nxdomain for the life of the
+# VM, while root in the same guest resolves fine. Set the mode explicitly.
+chmod 644 /etc/resolv.conf
+
+# Load env file if present (baked into image by image-inject)
+if [ -f /etc/app.env ]; then
+  set -a
+  . /etc/app.env
+  set +a
+fi
+
+# Source build-time layer environment variables
+for f in /etc/profile.d/*.sh; do
+  [ -f "$f" ] && . "$f"
+done
+
+# Start SSH daemon
+mkdir -p /run/sshd
+if [ ! -f /etc/ssh/ssh_host_ed25519_key ]; then
+  ssh-keygen -A >/dev/null 2>&1
+fi
+/usr/sbin/sshd -e
+
+# Signal VM readiness to Fusebox (network + sshd are up). Done BEFORE
+# the init-extra hook because the hook can take 10+ min on a fresh
+# sidecar (Erlang compile) and Fusebox shouldn't block that long
+# waiting for "ready".
+HOSTD_URL="http://${GATEWAY}:9090/api/v1/vms/${APP_NAME}/ready"
+curl -s -X POST "$HOSTD_URL" -o /dev/null 2>/dev/null &
+
+# VM-type-specific init hook — present in images that need
+# more than the default "start /opt/app/bin/<release> daemon" path.
+# build-container uses this to mount the sidecar's subdirs and start
+# the build_agent OTP app. Tenant project VMs don't ship one.
+# Run in the background so PID 1 isn't blocked by a long bootstrap;
+# logs go to /var/log/init-extra.log inside the VM.
+if [ -x /etc/init-extra.sh ]; then
+  echo "Backgrounding /etc/init-extra.sh (logs at /var/log/init-extra.log)"
+  /etc/init-extra.sh >/var/log/init-extra.boot.log 2>&1 &
+fi
+
+# Hot code upgrade: reapply pending beam upgrade before starting the app
+UPGRADE_MARKER="/var/lib/ops_center_runtime/pending_beams.tar.gz"
+if [ -f "$UPGRADE_MARKER" ]; then
+  echo "Reapplying hot upgrade from $UPGRADE_MARKER"
+  tar -xzf "$UPGRADE_MARKER" -C /opt/app/ 2>/dev/null && rm -f "$UPGRADE_MARKER"
+fi
+
+# Start the app release if present (B-4732: OTP release vs shim contract)
+if [ -f /opt/app/releases/start_erl.data ] && [ -d /opt/app/bin ]; then
+  export ERL_CRASH_DUMP=/dev/null
+  export RELEASE_TMP=/tmp/app
+  mkdir -p /tmp/app
+
+  # Find the release binary (first executable that's not a helper script)
+  RELEASE_BIN=""
+  for bin in /opt/app/bin/*; do
+    [ -x "$bin" ] || continue
+    case "$(basename "$bin")" in
+      migrate|server|*.bat|*.ps1) continue ;;
+      *) RELEASE_BIN="$bin"; break ;;
+    esac
+  done
+
+  if [ -n "$RELEASE_BIN" ]; then
+    # Enable heart: monitors BEAM and re-executes HEART_COMMAND on crash.
+    # This ensures the app restarts automatically after transient failures
+    # (e.g. database unavailable during boot).
+    export HEART_COMMAND="$RELEASE_BIN daemon"
+    export HEART_BEAT_TIMEOUT=30
+
+    # Inject -heart into vm.args if not already present.
+    # vm.args is baked at build time and projects don't include -heart by default.
+    RELEASE_VSN="$(cut -d' ' -f2 /opt/app/releases/start_erl.data)"
+    VM_ARGS="/opt/app/releases/$RELEASE_VSN/vm.args"
+    if [ -f "$VM_ARGS" ] && ! grep -q "^-heart$" "$VM_ARGS" 2>/dev/null; then
+      echo "-heart" >> "$VM_ARGS"
+    fi
+
+    # Run migrations if migrate script exists (Ecto advisory lock prevents races)
+    if [ -x /opt/app/bin/migrate ]; then
+      echo "Running migrations..."
+      /opt/app/bin/migrate 2>&1 || echo "Migration warning: non-zero exit (may be harmless)"
+    fi
+
+    # Start the release in daemon mode.
+    # heart will auto-restart on crash; the loop below waits for first healthy boot.
+    echo "Starting $(basename "$RELEASE_BIN") daemon..."
+    "$RELEASE_BIN" daemon
+
+    # Wait for the app to become healthy on first boot.
+    # Heart handles restarts, but we want to log clearly whether boot succeeded
+    # and give up after a reasonable timeout rather than spinning forever in init.
+    HEALTH_PORT="${PORT:-4000}"
+    MAX_WAIT=120
+    WAITED=0
+    while [ $WAITED -lt $MAX_WAIT ]; do
+      if curl -sf "http://127.0.0.1:${HEALTH_PORT}/health" >/dev/null 2>&1; then
+        echo "App is healthy after ${WAITED}s"
+        break
+      fi
+      sleep 3
+      WAITED=$((WAITED + 3))
+    done
+
+    if [ $WAITED -ge $MAX_WAIT ]; then
+      echo "App not healthy after ${MAX_WAIT}s (heart will keep retrying)"
+    fi
+  fi
+elif [ -x "/opt/app/bin/${APP_NAME}" ]; then
+  # Shim contract (non-BEAM stacks, B-4732): bin/<app> daemon forks and
+  # writes /run/app.pid; bin/prestart (optional) prepares runtime state
+  # (e.g. Laravel config:cache); bin/migrate runs migrations.
+  mkdir -p /run /tmp/app
+  if [ -x /opt/app/bin/prestart ]; then
+    echo "Running prestart..."
+    /opt/app/bin/prestart 2>&1 || echo "Prestart warning: non-zero exit"
+  fi
+  if [ -x /opt/app/bin/migrate ]; then
+    echo "Running migrations..."
+    /opt/app/bin/migrate 2>&1 || echo "Migration warning: non-zero exit (may be harmless)"
+  fi
+  echo "Starting $(basename "/opt/app/bin/${APP_NAME}") daemon (shim)..."
+  "/opt/app/bin/${APP_NAME}" daemon
+  HEALTH_PORT="${PORT:-8080}"
+  MAX_WAIT=120
+  WAITED=0
+  while [ $WAITED -lt $MAX_WAIT ]; do
+    if curl -sf "http://127.0.0.1:${HEALTH_PORT}/health" >/dev/null 2>&1; then
+      echo "App is healthy after ${WAITED}s"
+      break
+    fi
+    sleep 3
+    WAITED=$((WAITED + 3))
+  done
+  if [ $WAITED -ge $MAX_WAIT ]; then
+    echo "App not healthy after ${MAX_WAIT}s (fusebox restart_app will supervise)"
+  fi
+fi
+
+# Keep init alive (PID 1 must not exit)
+while true; do sleep 3600; done

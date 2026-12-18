@@ -1,0 +1,76 @@
+---
+# B-822: push host facts from a host that does NOT run fusebox.
+#
+# The B-434 host-facts feed is produced by Fusebox.HostFacts, so it only exists
+# on Firecracker hosts. A db_voter runs no fusebox by design (no fc-bridge, no
+# HAProxy, no Meili) and was therefore invisible: no storage facts, no
+# failed-unit detection, and — because the ingest 404s for a server with no row
+# — not even a `servers` entry. That is how server3's nightly backup could fail
+# 13 times in 14 days with nothing able to notice.
+#
+# Same direction as every other reporter in the fleet (§1.4, reality reports
+# itself) and the same credential the B-118 witness prober already uses from
+# this host.
+host_facts_reporter_url: "https://ops-center.example.com"
+host_facts_reporter_token: "{{ vault_internal_api_token | default('') }}"
+host_facts_reporter_interval: "2min"
+
+# B-3043: the Server.host_type this host declares when it registers itself.
+# `vm` = a cloud VM with no fusebox executor (server3, vm1, vm2). Every host this
+# role targets is one; a fusebox host reports through fusebox instead.
+host_facts_reporter_host_type: vm
+
+# Mounts worth reporting. `/` catches the box filling; the dump staging dir is
+# the one that matters operationally on a db_voter — a full backup partition is
+# a silent loss of the offsite copy. The path is /var/backups/postgres (not
+# /var/backups) so that when the staging dir is its own volume (server3's
+# server3-backup, 2026-08-25) df resolves to THAT filesystem instead of
+# deduping into `/`. Without a volume it resolves to `/` as before.
+host_facts_reporter_mounts:
+  - /
+  - /var/backups/postgres
+
+# Units this host class must have running. Reported with their explicit state so
+# `ControlPlaneUnitFailed` can flag a unit that is merely `inactive` (stopped or
+# masked) rather than `failed` — the distinction that let server6's haproxy sit
+# dead for a week (B-698).
+host_facts_reporter_units:
+  - patroni.service
+
+# B-840: the newest OFFSITE Tarsnap archive, written hourly by
+# `tarsnap-archive-scan` (role db_backup). Shipped as a cached fact because
+# listing archives is a ~7s network round trip and this reporter runs every
+# {{ host_facts_reporter_interval }}.
+#
+# Set to "" on a host that holds no archives. That is not the same as reporting
+# zero archives — "we do not do this here" and "the offsite copy is gone" must
+# never render the same, which is the whole reason B-840 exists alongside B-821.
+#
+# Do NOT add `tarsnap-archive-scan.service` to the units list above: it is a
+# oneshot, so it reads `inactive` between runs and would be permanently reported
+# as not-active. Its outcome rides the `error` field of the cache instead.
+host_facts_reporter_archive_cache: /var/lib/db-backup/archives.json
+
+# B-1482: the hourly `fleet-package-scan` output, merged into the `updates`
+# block so a non-fusebox host appears in HostUpdatesPending like every other.
+# The path matches what roles/common's package_policy block writes; set to ""
+# on a host that has no scan, which reports `updates` WITHOUT an
+# upgradable_count rather than with a zero — the consumer distinguishes "no
+# data" from "nothing pending", and a fabricated zero is a false clean.
+host_facts_reporter_package_scan: /var/lib/fusebox/package-status.json
+
+# B-1479: report the FULL running-unit inventory (B-836), which `UndeclaredUnit`
+# uses to answer "what is running here that nobody declared?".
+#
+# Set false for a host class that has no ManagedService declarations by design.
+# `UndeclaredUnit` iterates every HostFact row with no class scoping, so a
+# project node would raise a notify-tier finding for each of its ~20 running
+# units — the four site-* workers plus base-OS furniture — none of which is
+# declared, and none of which SHOULD be: declared-unit governance is a
+# control-plane concern for mesh hosts, not for a single-purpose scraper box.
+#
+# This is a deliberate scoping decision, not an accident of an empty field. The
+# rule documents an absent inventory as "unknown, stay silent", which is exactly
+# what is meant here — we are not claiming the host runs nothing. If unit
+# governance is later wanted for project nodes, flip this and declare them.
+host_facts_reporter_report_running_units: true

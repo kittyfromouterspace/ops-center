@@ -1,0 +1,7 @@
+[Unit]
+Description=Update PgBouncer routing to Patroni leader
+After=patroni.service pgbouncer.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/bin/pgbouncer-leader-update

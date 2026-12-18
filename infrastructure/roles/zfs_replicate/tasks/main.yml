@@ -1,0 +1,74 @@
+---
+# B-852. No-op on a host that declares no pairs.
+
+- name: Install the zfs-replicate script
+  ansible.builtin.copy:
+    src: zfs-replicate
+    dest: /usr/local/bin/zfs-replicate
+    owner: root
+    group: root
+    mode: "0755"
+  when: zfs_replicate_pairs | length > 0
+
+- name: Create the config directory
+  ansible.builtin.file:
+    path: /etc/zfs-replicate
+    state: directory
+    owner: root
+    group: root
+    mode: "0700"
+  when: zfs_replicate_pairs | length > 0
+
+- name: Write the replication pairs
+  ansible.builtin.copy:
+    content: |
+      # Managed by Ansible (role: zfs_replicate). B-852.
+      # <source> <target> <keep-on-source> <keep-on-target>
+      {% for p in zfs_replicate_pairs %}
+      {{ p }}
+      {% endfor %}
+    dest: /etc/zfs-replicate/pairs.conf
+    owner: root
+    group: root
+    mode: "0600"
+  when: zfs_replicate_pairs | length > 0
+
+- name: Install the systemd units
+  ansible.builtin.copy:
+    src: "{{ item }}"
+    dest: "/etc/systemd/system/{{ item }}"
+    owner: root
+    group: root
+    mode: "0644"
+  loop:
+    - zfs-replicate.service
+    - zfs-replicate.timer
+  when: zfs_replicate_pairs | length > 0
+  register: zfs_replicate_units
+
+- name: Enable and start the timer
+  ansible.builtin.systemd:
+    name: zfs-replicate.timer
+    state: started
+    enabled: true
+    daemon_reload: "{{ zfs_replicate_units.changed }}"
+  when: zfs_replicate_pairs | length > 0
+
+# Run once now rather than waiting up to 12h for the first tick, so the first
+# (full) send happens while somebody is watching it.
+- name: Prime the first replication
+  ansible.builtin.command: /usr/local/bin/zfs-replicate
+  args:
+    creates: /var/backups/zfs/.zrep-primed
+  when: zfs_replicate_pairs | length > 0
+  register: zfs_replicate_prime
+  changed_when: zfs_replicate_prime.rc == 0
+
+- name: Mark primed
+  ansible.builtin.file:
+    path: /var/backups/zfs/.zrep-primed
+    state: touch
+    mode: "0644"
+  when:
+    - zfs_replicate_pairs | length > 0
+    - zfs_replicate_prime is changed

@@ -1,0 +1,9 @@
+[Unit]
+Description=Database backup (pg_dump + Tarsnap)
+After=postgresql.service patroni.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/bin/db-backup
+Nice=10
+IOSchedulingClass=idle

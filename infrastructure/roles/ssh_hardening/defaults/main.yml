@@ -1,0 +1,33 @@
+---
+ssh_port: 22
+
+# B-2727: Ubuntu 22.10+ socket-activates sshd (ssh.socket owns the ports);
+# Debian runs ssh.service and reads Port from the sshd_config.d drop-in.
+ssh_hardening_socket_activation: >-
+  {{ ansible_facts.distribution == 'Ubuntu'
+     and ansible_facts.distribution_version is version('22.10', '>=') }}
+ssh_hardening_settings:
+  PasswordAuthentication: "no"
+  X11Forwarding: "no"
+  PermitEmptyPasswords: "no"
+  MaxAuthTries: 3
+  ClientAliveInterval: 300
+  ClientAliveCountMax: 2
+  PermitRootLogin: "no"
+  PubkeyAuthentication: "yes"
+  AuthorizedKeysFile: ".ssh/authorized_keys"
+  IgnoreRhosts: "yes"
+  HostbasedAuthentication: "no"
+  PermitUserEnvironment: "no"
+  Compression: "delayed"
+  UseDNS: "no"
+  AllowTcpForwarding: "no"
+  AllowStreamLocalForwarding: "no"
+  GatewayPorts: "no"
+  PermitTunnel: "no"
+
+# B-2830 (H9-P4): the WAN/WG root policy — PermitRootLogin no globally, with a
+# Match Address 10.80.0.0/16 block (rendered at the END of the sshd drop-in)
+# keeping ONLY the meili ZFS replication forced-command key working from the
+# mesh. The flag renders that block; flip off only to inspect a problem.
+ssh_root_policy_match: true

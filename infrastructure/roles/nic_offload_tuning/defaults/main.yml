@@ -1,0 +1,17 @@
+---
+# NIC offload tuning — e1000e "Detected Hardware Unit Hang" mitigation (B-691).
+#
+# The interface to tune. Mirrors the inventory's `firecracker_external_iface`
+# (every fleet host sets it), falling back to the hosting provider default.
+nic_offload_iface: "{{ firecracker_external_iface | default('eth0') }}"
+
+# Offloads to disable. TSO/GSO are the two implicated in the e1000e TX-ring
+# wedge; GRO is disabled alongside them because the same erratum has been seen
+# to survive a TSO/GSO-only mitigation on the I219 PCH parts.
+nic_offload_disable_flags: "tso off gso off gro off"
+
+# ONLY these drivers are touched. The unit inspects `ethtool -i` at runtime and
+# no-ops on anything else, so the role is safe to run fleet-wide: server5's
+# Ryzen box (r8169/igb) is left completely alone even though the play targets it.
+nic_offload_target_drivers:
+  - e1000e

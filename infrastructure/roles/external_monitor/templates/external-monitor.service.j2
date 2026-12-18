@@ -1,0 +1,18 @@
+[Unit]
+Description=External public-endpoint prober (B-118)
+After=network-online.target wg-quick@wg0.service
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+User={{ external_monitor_user }}
+Group={{ external_monitor_group }}
+ExecStart={{ external_monitor_bin }} {{ external_monitor_dir }}/external-monitor.env
+# The prober only needs outbound network, its own config, and a small state dir
+# for deadman dedup. StateDirectory creates {{ external_monitor_state_dir }}
+# writable under ProtectSystem=strict.
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+StateDirectory=external-monitor

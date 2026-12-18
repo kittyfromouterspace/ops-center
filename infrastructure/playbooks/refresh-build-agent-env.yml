@@ -1,0 +1,65 @@
+---
+# One-shot: refresh /etc/firecracker/build_agent.env on the HOST with
+# post-migration IPs (fc-bridge subnet + WireGuard mgmt). Used during
+# the 2026-05-19 incident recovery before bringing up the build_agent VM
+# from its persistent rootfs (the old `update-build-agent-env.yml`
+# assumes the VM is already running and SCPs to it; we don't have one).
+#
+# Does NOT touch group_vars/all.yml — those still carry pre-migration
+# defaults (build_vm_ip, ops_center_vm_ip, mgmt_host_ips) which a wider
+# cleanup will address separately. Vars are inlined here so this play is
+# robust against group_vars drift.
+
+- name: Refresh build_agent env on host
+  hosts: server1
+  become: true
+  gather_facts: false
+  vars:
+    enable_static_build_agent_fallback: false
+    # Post-migration values (fc-bridge per-server /24 + WG mgmt).
+    # `ops_center_url` is intentionally NOT set here — the template
+    # default (https://ops-center.example.com) survives every per-deploy
+    # IP shift in the OpsCenter pool, no further coordination needed.
+    fc_bridge_ip: "172.20.1.1"
+    build_vm_ip: "172.20.1.11"
+    mgmt_host_ips:
+      server1: "10.80.1.1"
+      server2: "10.80.2.1"
+    # Toolchain versions — must match roles/build_container/defaults/main.yml
+    # and build_agent/lib/build_agent/build_pipeline.ex.
+    build_erlang_version: "28.5.0.8"
+    build_elixir_version: "1.20.5-otp-28"
+    build_nodejs_version: "22.23.2"
+  pre_tasks:
+    - name: Require explicit static build-agent fallback opt-in
+      ansible.builtin.assert:
+        that:
+          - enable_static_build_agent_fallback | bool
+        fail_msg: >
+          refresh-build-agent-env.yml writes the retired static build-agent env.
+          Use EnvWriter/reconciler-managed config normally; rerun with
+          -e enable_static_build_agent_fallback=true only for cold-start fallback.
+
+    - name: Load secrets
+      ansible.builtin.include_vars:
+        file: "{{ playbook_dir }}/../group_vars/vault.yml"
+      tags: [always]
+  tasks:
+    - name: Render build_agent env file on host
+      ansible.builtin.template:
+        src: ../roles/build_container/templates/build-agent.env.j2
+        dest: /etc/firecracker/build_agent.env
+        owner: fusebox
+        group: fusebox
+        mode: "0600"
+      vars:
+        fusebox_cookie: "{{ vault_fusebox_mgmt_cookie }}"
+
+    - name: Show resulting env file
+      ansible.builtin.command: cat /etc/firecracker/build_agent.env
+      register: env_out
+      changed_when: false
+
+    - name: Display
+      ansible.builtin.debug:
+        var: env_out.stdout_lines

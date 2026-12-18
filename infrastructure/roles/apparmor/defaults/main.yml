@@ -1,0 +1,16 @@
+---
+# B-2720 (H8): managed AppArmor profiles for our own daemons.
+#
+# Rollout is deliberately staged: profiles ship in COMPLAIN mode, which only
+# logs what enforce mode would deny (kernel audit -> journald -> VictoriaLogs).
+# Collect a week of denials, fix the profile, then flip the daemon to enforce.
+# Starting point is haproxy: the public edge, and the smallest surface.
+#
+# AppArmor is on by default on Debian 13 and Ubuntu; the role installs the
+# userspace tools and loads profiles, and is a no-op where the LSM is absent.
+apparmor_manage: true
+
+# Per-profile mode: complain | enforce. Nothing is enforced by default.
+apparmor_profiles:
+  haproxy:
+    mode: complain

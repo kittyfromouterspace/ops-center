@@ -1,0 +1,330 @@
+#!/usr/bin/env bash
+#
+# db-backup — dump all PostgreSQL databases, keep local copies, upload to Tarsnap
+#
+# Configuration is loaded from /etc/db-backup/db-backup.env
+# Intended to run via systemd timer or manually.
+#
+set -euo pipefail
+
+# --- Defaults (overridden by env file) ---
+BACKUP_DIR="${BACKUP_DIR:-/var/backups/postgres}"
+LOCAL_RETENTION_DAYS="${LOCAL_RETENTION_DAYS:-7}"
+TARSNAP_ENABLED="${TARSNAP_ENABLED:-false}"
+TARSNAP_KEYFILE="${TARSNAP_KEYFILE:-/etc/tarsnap/tarsnap.key}"
+TARSNAP_CACHEDIR="${TARSNAP_CACHEDIR:-/var/cache/tarsnap}"
+TARSNAP_RETENTION_DAILY="${TARSNAP_RETENTION_DAILY:-7}"
+TARSNAP_RETENTION_WEEKLY="${TARSNAP_RETENTION_WEEKLY:-4}"
+TARSNAP_RETENTION_MONTHLY="${TARSNAP_RETENTION_MONTHLY:-12}"
+# Patroni REST API: queried to decide whether THIS host is the cluster
+# leader. Tarsnap doesn't support concurrent writers on a shared key
+# (the server's sequence number is per-key, not per-machine), so only
+# the leader uploads — observed 2026-05-17 as "Sequence number mismatch:
+# Run --fsck" when the replica raced the leader's upload. The replica's
+# local pg_dumps still run; only the offsite-copy step is leader-gated.
+PATRONI_LEADER_URL="${PATRONI_LEADER_URL:-http://127.0.0.1:8008/leader}"
+# When true (core servers), only the Patroni leader uploads to the shared
+# Tarsnap key. When false (a single dedicated backup host — the server3
+# witness/replica), this host is the sole uploader and uploads every run
+# regardless of leader status, because a nofailover replica is never leader.
+TARSNAP_LEADER_ONLY="${TARSNAP_LEADER_ONLY:-true}"
+LOG_DIR="${LOG_DIR:-/var/log/db-backup}"
+# Tables whose SCHEMA is dumped but whose ROWS are not: telemetry and logs we
+# would never restore (2026-11-07, tarsnap cost review). Space-separated
+# `<database>.<schema>.<table>` entries, e.g.
+# "ops_center.public.metrics coding_agent_memory.public.session_events".
+DUMP_EXCLUDE_TABLE_DATA="${DUMP_EXCLUDE_TABLE_DATA:-}"
+
+# --- Load config ---
+ENV_FILE="/etc/db-backup/db-backup.env"
+if [[ -f "$ENV_FILE" ]]; then
+    # shellcheck source=/dev/null
+    source "$ENV_FILE"
+fi
+
+# --- Setup ---
+STATUS_FILE="${BACKUP_DIR}/last-backup.json"
+mkdir -p "$BACKUP_DIR" "$LOG_DIR"
+TIMESTAMP=$(date -u +%Y%m%dT%H%M%SZ)
+LOG_FILE="${LOG_DIR}/backup-${TIMESTAMP}.log"
+DATABASES=()
+# B-821: declared up here as well as at the dump loop, so `die()` can call
+# write_status before the loop is reached without tripping `set -u`.
+SUCCEEDED=()
+FAILED=()
+
+# --- Helper functions ---
+
+log() {
+    local msg
+    msg="[$(date -u +%Y-%m-%dT%H:%M:%SZ)] $*"
+    echo "$msg" | tee -a "$LOG_FILE"
+}
+
+die() {
+    log "FATAL: $*"
+    write_status "failed" "$*"
+    exit 1
+}
+
+write_status() {
+    local status="$1"
+    local message="${2:-}"
+    local total_size
+    total_size=$(du -sb "$BACKUP_DIR"/*.sql.gz 2>/dev/null | awk '{s+=$1} END {print s+0}')
+
+    # B-821: `databases` is the list that SUCCEEDED, not the list we attempted.
+    #
+    # It used to be built from DATABASES[@] — every database discovered — so on a
+    # partial run the status file cheerfully listed the ones that had just
+    # failed. That is the same lie the exit code told: for two weeks this job
+    # reported "completed" nightly while example_app and ops_center never dumped,
+    # and the file agreed with it. Anything downstream that trusts this field
+    # (ops_center's Database.last_backup_at) must only ever see real successes.
+    local db_json="[]"
+    if [[ ${#SUCCEEDED[@]} -gt 0 ]]; then
+        db_json="[$(printf '"%s",' "${SUCCEEDED[@]}" | sed 's/,$//')]"
+    fi
+
+    local failed_json="[]"
+    if [[ ${#FAILED[@]} -gt 0 ]]; then
+        failed_json="[$(printf '"%s",' "${FAILED[@]}" | sed 's/,$//')]"
+    fi
+
+    local attempted_json="[]"
+    if [[ ${#DATABASES[@]} -gt 0 ]]; then
+        attempted_json="[$(printf '"%s",' "${DATABASES[@]}" | sed 's/,$//')]"
+    fi
+
+    cat > "$STATUS_FILE" <<STATUSEOF
+{
+  "status": "${status}",
+  "timestamp": "${TIMESTAMP}",
+  "message": "${message}",
+  "databases": ${db_json},
+  "failed": ${failed_json},
+  "attempted": ${attempted_json},
+  "local_size_bytes": ${total_size},
+  "tarsnap_enabled": ${TARSNAP_ENABLED}
+}
+STATUSEOF
+
+    report_status
+}
+
+# B-821: tell ops_center which databases actually dumped.
+#
+# Push, not pull: ops_center's old BackupManager tried to SSH in and read the
+# status file, which could never work (no ssh binary in the ops_center VM, and
+# FC_DEFAULT_HOST still names the decommissioned server1). This host already
+# reaches the control-plane API for the B-118 witness prober, so it reports for
+# itself — manifest §1.4, reality reports itself.
+#
+# Never fails the backup run: a reporting problem must not turn a good backup
+# into a failed unit.
+report_status() {
+    if [[ -z "${OPS_CENTER_URL:-}" || -z "${INTERNAL_API_TOKEN:-}" ]]; then
+        return 0
+    fi
+
+    # Nothing succeeded — there is nothing to record, and the endpoint rejects an
+    # empty set on purpose. Staleness alerting covers this case.
+    if [[ ${#SUCCEEDED[@]} -eq 0 ]]; then
+        return 0
+    fi
+
+    if curl -sS -m 10 -X POST "${OPS_CENTER_URL}/api/internal/backup_status" \
+        -H "Authorization: Bearer ${INTERNAL_API_TOKEN}" \
+        -H 'Content-Type: application/json' \
+        --data-binary @"$STATUS_FILE" >/dev/null 2>&1; then
+        log "  Reported backup status to ops_center (${#SUCCEEDED[@]} databases)"
+    else
+        log "  WARNING: could not report backup status to ops_center"
+    fi
+
+    return 0
+}
+
+get_databases() {
+    sudo -u postgres psql -Atq -c \
+        "SELECT datname FROM pg_database WHERE datistemplate = false AND datname NOT IN ('postgres') ORDER BY datname;"
+}
+
+prune_tarsnap() {
+    local cutoff_daily cutoff_weekly cutoff_monthly
+    cutoff_daily=$(date -u -d "-${TARSNAP_RETENTION_DAILY} days" +%Y%m%d)
+    cutoff_weekly=$(date -u -d "-$((TARSNAP_RETENTION_WEEKLY * 7)) days" +%Y%m%d)
+    cutoff_monthly=$(date -u -d "-$((TARSNAP_RETENTION_MONTHLY * 30)) days" +%Y%m%d)
+
+    tarsnap --keyfile "$TARSNAP_KEYFILE" --cachedir "$TARSNAP_CACHEDIR" \
+        --list-archives 2>/dev/null \
+        | grep '^db-all-full-' \
+        | sort \
+        | while read -r archive; do
+            # Extract date from archive name: db-all-full-YYYYMMDDTHHMMSSz
+            local archive_date
+            archive_date=$(echo "$archive" | grep -oP '\d{8}' | head -1)
+            [[ -z "$archive_date" ]] && continue
+
+            local day
+            day=$(echo "$archive_date" | cut -c7-8)
+
+            # Keep: within daily window, or first-of-week within weekly window,
+            # or first-of-month within monthly window
+            if [[ "$archive_date" -ge "$cutoff_daily" ]]; then
+                continue  # keep daily
+            elif [[ "$archive_date" -ge "$cutoff_weekly" && "$day" -le "07" ]]; then
+                continue  # keep weekly (first week of month as proxy)
+            elif [[ "$archive_date" -ge "$cutoff_monthly" && "$day" == "01" ]]; then
+                continue  # keep monthly
+            else
+                log "  Pruning archive: ${archive}"
+                tarsnap --keyfile "$TARSNAP_KEYFILE" --cachedir "$TARSNAP_CACHEDIR" \
+                    -d -f "$archive" 2>>"$LOG_FILE" || true
+            fi
+        done
+}
+
+# --- Main ---
+
+log "=== Database backup started ==="
+
+mapfile -t DATABASES < <(get_databases)
+
+if [[ ${#DATABASES[@]} -eq 0 ]]; then
+    die "No databases found to back up"
+fi
+
+log "Databases to back up: ${DATABASES[*]}"
+
+# --- Dump each database ---
+FAILED=()
+SUCCEEDED=()
+
+for db in "${DATABASES[@]}"; do
+    dump_file="${BACKUP_DIR}/${db}_${TIMESTAMP}.sql.gz"
+    log "Dumping ${db} ..."
+
+    exclude_args=()
+    for entry in $DUMP_EXCLUDE_TABLE_DATA; do
+        if [[ "${entry%%.*}" == "$db" ]]; then
+            exclude_args+=("--exclude-table-data=${entry#*.}")
+        fi
+    done
+    if [[ ${#exclude_args[@]} -gt 0 ]]; then
+        log "  Skipping row data for: ${exclude_args[*]#--exclude-table-data=}"
+    fi
+
+    # `--rsyncable` (2026-11-07): plain gzip output changes almost entirely
+    # when a little of the input changes, so Tarsnap could deduplicate nothing
+    # between nights. Every archive was stored as new data: 34 GB "unique" of
+    # 34 GB, 3.4 GB uploaded per night. With --rsyncable, unchanged runs of the
+    # dump compress to identical bytes and Tarsnap stores them once. Costs ~1%
+    # in local compression ratio.
+    if sudo -u postgres pg_dump \
+        --no-owner --no-acl --clean --if-exists --format=plain \
+        "${exclude_args[@]}" "$db" \
+        | gzip -6 --rsyncable > "$dump_file" 2>>"$LOG_FILE"; then
+
+        size=$(stat --format='%s' "$dump_file")
+        log "  OK: ${db} ($(numfmt --to=iec "$size"))"
+        SUCCEEDED+=("$db")
+    else
+        log "  FAILED: ${db}"
+        FAILED+=("$db")
+        rm -f "$dump_file"
+    fi
+done
+
+log "Dump complete: ${#SUCCEEDED[@]} succeeded, ${#FAILED[@]} failed"
+
+# --- Upload to Tarsnap (leader only) ---
+# Patroni leader check: only the writable leader uploads, so replicas
+# can't race the leader on the shared Tarsnap key. /leader returns 200
+# on the leader and 503 on replicas; any non-200 (including a
+# Patroni-down 000) means "don't upload from this host this cycle."
+is_patroni_leader() {
+    local code
+    code=$(curl -fsS -o /dev/null -m 5 -w '%{http_code}' "$PATRONI_LEADER_URL" 2>/dev/null || echo 000)
+    [[ "$code" == "200" ]]
+}
+
+if [[ "$TARSNAP_ENABLED" == "true" ]] && [[ "$TARSNAP_LEADER_ONLY" == "true" ]] && ! is_patroni_leader; then
+    log "Skipping Tarsnap upload — leader-only mode and this host is not the Patroni leader"
+    log "  (local pg_dumps in ${BACKUP_DIR} still serve as the last-line-of-defense"
+    log "   restore source if Tarsnap or the leader's offsite chain is unavailable)"
+elif [[ "$TARSNAP_ENABLED" == "true" ]]; then
+    if ! command -v tarsnap &>/dev/null; then
+        log "WARNING: tarsnap not installed, skipping offsite backup"
+    elif [[ ! -f "$TARSNAP_KEYFILE" ]]; then
+        log "WARNING: tarsnap keyfile not found at ${TARSNAP_KEYFILE}, skipping offsite backup"
+    else
+        archive_name="db-all-full-${TIMESTAMP}"
+        log "Uploading to Tarsnap as ${archive_name} ..."
+
+        tarsnap_files=()
+        for db in "${SUCCEEDED[@]}"; do
+            tarsnap_files+=("${BACKUP_DIR}/${db}_${TIMESTAMP}.sql.gz")
+        done
+
+        # Attempt the upload. On Patroni failover the new leader's
+        # local cache will be stale (this host has never written and
+        # the server's sequence number has advanced past whatever the
+        # cache remembers). Tarsnap reports this as "Sequence number
+        # mismatch: Run --fsck"; tarsnap --fsck re-syncs the cache by
+        # reading archive metadata from the server, then the upload
+        # retries cleanly. Single retry — anything beyond that is a
+        # real Tarsnap issue worth paging on.
+        tarsnap_err="${LOG_DIR}/tarsnap-${TIMESTAMP}.err"
+        if tarsnap \
+            --keyfile "$TARSNAP_KEYFILE" \
+            --cachedir "$TARSNAP_CACHEDIR" \
+            -c -f "$archive_name" \
+            "${tarsnap_files[@]}" 2>"$tarsnap_err"; then
+            log "  Tarsnap upload OK: ${archive_name}"
+            cat "$tarsnap_err" >> "$LOG_FILE"; rm -f "$tarsnap_err"
+        elif grep -q "Sequence number mismatch" "$tarsnap_err"; then
+            log "  Tarsnap cache stale (likely Patroni failover); running --fsck and retrying"
+            cat "$tarsnap_err" >> "$LOG_FILE"; : > "$tarsnap_err"
+            if tarsnap \
+                --keyfile "$TARSNAP_KEYFILE" \
+                --cachedir "$TARSNAP_CACHEDIR" \
+                --fsck 2>>"$LOG_FILE" \
+               && tarsnap \
+                   --keyfile "$TARSNAP_KEYFILE" \
+                   --cachedir "$TARSNAP_CACHEDIR" \
+                   -c -f "$archive_name" \
+                   "${tarsnap_files[@]}" 2>"$tarsnap_err"; then
+                log "  Tarsnap upload OK after --fsck: ${archive_name}"
+                cat "$tarsnap_err" >> "$LOG_FILE"; rm -f "$tarsnap_err"
+            else
+                log "  WARNING: Tarsnap upload still failed after --fsck"
+                cat "$tarsnap_err" >> "$LOG_FILE"; rm -f "$tarsnap_err"
+            fi
+        else
+            log "  WARNING: Tarsnap upload failed"
+            cat "$tarsnap_err" >> "$LOG_FILE"; rm -f "$tarsnap_err"
+        fi
+
+        log "Pruning old Tarsnap archives ..."
+        prune_tarsnap
+    fi
+fi
+
+# --- Prune old local backups ---
+log "Pruning local backups older than ${LOCAL_RETENTION_DAYS} days ..."
+find "$BACKUP_DIR" -name '*.sql.gz' -mtime "+${LOCAL_RETENTION_DAYS}" -delete -print \
+    | while read -r f; do log "  Removed: $f"; done
+
+# --- Prune old log files (keep 30 days) ---
+find "$LOG_DIR" -name 'backup-*.log' -mtime +30 -delete 2>/dev/null || true
+
+# --- Final status ---
+if [[ ${#FAILED[@]} -gt 0 ]]; then
+    write_status "partial" "Failed databases: ${FAILED[*]}"
+    log "=== Backup completed with errors ==="
+    exit 1
+else
+    write_status "completed" "All ${#SUCCEEDED[@]} databases backed up successfully"
+    log "=== Backup completed successfully ==="
+fi

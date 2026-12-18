@@ -1,0 +1,70 @@
+#!/bin/sh
+# B-726 / B-850: make a pinned-VM launcher HONEST, and self-heal it.
+#
+# A pinned VM's launcher is `Type=oneshot` + `RemainAfterExit=yes`. Once its
+# ExecStart has succeeded, systemd reports it `active (exited)` FOREVER —
+# including for a VM that no longer exists. On 2026-07-24 fusebox destroyed the
+# running pinned VM and systemd went on saying `active` for 44h.
+# Nothing restarted it and nothing contradicted it, so a production XMPP node
+# was a silent SPOF.
+#
+# This closes that without pretending systemd can supervise a Firecracker VM it
+# does not own. The rule is deliberately narrow:
+#
+#   unit is active  AND  the VM is absent  ->  the unit is LYING; restart it
+#
+# Gating on "unit is active" is what makes it safe: `systemctl stop <unit>`
+# leaves the unit inactive, so a deliberate operator stop is respected and never
+# fought. We only ever repair the specific inconsistency that made the outage
+# silent.
+#
+# Kernel truth, not fusebox's registry (§1.4): a `firecracker --id <vm>` process
+# in the process table is the lowest available evidence the VM exists.
+#
+# WHY THIS LIVES ON THE HOST AND NOT IN THE CONTROL PLANE (B-850 decision 1).
+# It is tempting to make this a Converger (§2.12) — it would then be /drift-
+# visible, mode-flagged and verified, and it would generalise. It is not, for
+# one decisive reason: **the failure being repaired here IS a control-plane
+# failure.** fusebox destroyed the VM; fusebox is also the RPC transport a
+# converger would have to observe and act through. A repair that shares fate
+# with the thing it repairs is not a repair. This check depends on nothing but
+# the local kernel and systemd, which is exactly what it needs to be.
+#
+# The control plane's half is DETECTION (`managed_service_down`), and the two
+# compose: that alert should clear within ~{{ pinned_vm_watchdog_interval }} of
+# firing. One that does not clear is the signal that this watchdog is broken.
+#
+# Managed by Ansible (role: pinned_vm_watchdog).
+set -eu
+
+VM_NAME={{ item.vm_name }}
+UNIT={{ item.unit }}
+
+# Only consider repair when the unit claims the VM should be up.
+if ! systemctl is-active --quiet "$UNIT"; then
+    exit 0
+fi
+
+# Is a firecracker process for this VM actually in the process table?
+if pgrep -f "firecracker .*--id ${VM_NAME}\b" >/dev/null 2>&1; then
+    exit 0
+fi
+
+# Second opinion before acting: pgrep patterns are brittle across argv shapes,
+# and restarting the launcher on a false negative would stop and recreate a
+# LIVE VM — the exact class of harm B-726 is about. fusebox's own inventory is
+# the cross-check; if it can see the VM, do nothing.
+if command -v fusebox-ctl >/dev/null 2>&1; then
+    if fusebox-ctl list 2>/dev/null | grep -qw "$VM_NAME"; then
+        exit 0
+    fi
+fi
+
+logger -t pinned-vm-watchdog \
+    "${UNIT} is active but VM ${VM_NAME} is ABSENT from the process table — restarting the launcher (B-726)"
+echo "${UNIT} active but ${VM_NAME} absent — restarting launcher" >&2
+
+# `restart` runs ExecStop (a no-op for an already-gone VM) then ExecStart, and
+# any ExecStartPost the launcher declares — which is where a recreated rootfs
+# gets its config and certs back (B-727/B-818).
+systemctl restart "$UNIT"

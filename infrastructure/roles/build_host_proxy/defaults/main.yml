@@ -1,0 +1,71 @@
+---
+# HAProxy backends are derived from groups['compute'] (the Patroni leaders /
+# OpsCenter serving hosts) and the host's own fc_bridge_ip.
+#
+# B-593: databases served by the build-host PgBouncer. Each maps to a static
+# route → the local build_host_proxy HAProxy (127.0.0.1:6543) → Patroni leader.
+# The matching entries in `postgresql_users` supply the PgBouncer userlist
+# verifiers. server6 builds/parses only example_app today; extend this list if
+# another project is ever built on a build host.
+build_host_pgbouncer_databases:
+  - example_app
+  # 2026-08-21: build_agent moved off server4 (B-1189) and connects to the
+  # `ops_center` database as `build_agent_writer`.
+  - ops_center
+
+# The PgBouncer userlist. Separate from the database list because a user is NOT
+# always named after its database: build_agent writes to `ops_center` as
+# `build_agent_writer`, so filtering `postgresql_users` by database name — which
+# is what the userlist template used to do — silently produced a userlist with no
+# entry for it. PgBouncer then failed the client with
+# `FATAL 08P01 (protocol_violation) SASL authentication failed`, which reads like
+# a credential problem and is really an absent credential (cf. B-1148, where a
+# verifier that could not log in upstream looked the same way).
+#
+# Defaults to the database names so existing hosts render byte-identically.
+# The PgBouncer userlist, with its passwords named EXPLICITLY rather than looked
+# up in `postgresql_users`.
+#
+# `postgresql_users` is defined TWICE in this repo — group_vars/all.yml:119 and
+# group_vars/vault.yml:75 — and the two have silently diverged: all.yml carries
+# `build_agent_writer`, vault.yml does not. Every play here does
+# `include_vars: group_vars/vault.yml` in its pre_tasks, and an include_vars
+# outranks group_vars, so inside this role the vault list wins and
+# `build_agent_writer` simply is not there.
+#
+# That cost an afternoon on 2026-08-21: the userlist rendered without the user,
+# PgBouncer answered the build agent with
+# `FATAL 08P01 (protocol_violation) SASL authentication failed`, and the same
+# render looked correct from `ansible -m debug` — which does NOT include_vars
+# vault.yml and therefore sees the other list. Depending on which of two
+# definitions wins is not something this role should be exposed to, so it names
+# what a build host needs and where each password comes from. The duplicate
+# itself is filed separately; fixing it fleet-wide touches postgres provisioning.
+build_host_pgbouncer_userlist:
+  - name: example_app
+    password: "{{ vault_postgres_example_app_password }}"
+  - name: ops_center
+    password: "{{ vault_postgres_ops_center_password }}"
+  # build_agent writes build status straight to the ops_center DB (B-022) as
+  # this user, which is why a build host needs it at all.
+  - name: build_agent_writer
+    password: "{{ vault_postgres_build_agent_writer_password }}"
+
+# B-969: the build-host Meilisearch frontend (:7700 → node-local :7701).
+# Deliberately MIRRORS roles/meilisearch/defaults rather than sharing a
+# group_vars entry — build hosts are temporary (server6 retires when the
+# lakehouse becomes default), and a fleet-wide var for a temporary frontend is
+# the wrong trade. If the port pair ever changes, change both roles.
+meilisearch_haproxy_port: 7700
+meilisearch_container_port: 7701
+# B-3118: on a build host whose own Meilisearch is retired
+# (`meilisearch_enabled: false`), set this to another host's fc-bridge IP and
+# the :7700 frontend forwards there instead of to a local :7701 that no longer
+# exists. Unset = local (the original B-969 behaviour).
+# build_host_proxy_meili_upstream: "172.20.7.1"
+
+# B-1004: client-slot ceiling — one variable renders both `max_client_conn` in
+# pgbouncer.ini and the fusebox-readable fact file, so the monitored limit can
+# never drift from the enforced one. server7 sat at 964/1000 completely
+# invisibly on 2026-08-08.
+pgbouncer_max_client_conn: 1000

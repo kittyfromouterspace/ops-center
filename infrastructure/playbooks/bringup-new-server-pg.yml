@@ -1,0 +1,43 @@
+---
+# PHASE A (safe, isolated to the new boxes):
+# install PostgreSQL 16 and ready the data dir for a Patroni join, WITHOUT
+# starting patroni and WITHOUT touching the live cluster.
+#
+#   cd infrastructure
+#   ansible-playbook playbooks/bringup-new-server-pg.yml -l new_servers
+#
+# The actual cluster join (raft 3→5 expansion + rolling patroni restarts on the
+# live nodes + pg_basebackup on the new nodes + the 26.04→24.04 collation
+# REINDEX) is a SEPARATE, gated, per-step operation — it mutates the live DB.
+# Same staged philosophy as setup-patroni-replica.yml (B-119).
+
+- name: New-server PostgreSQL install — Phase A, no cluster join (B-164)
+  hosts: compute
+  become: true
+  vars_files:
+    - ../group_vars/all.yml
+    - ../group_vars/vault.yml
+  vars:
+    # postgresql_version comes from inventory group_vars — never hardcode it here (B-1503).
+    patroni_scope: "ops_infra"
+  roles:
+    # PGDG repo (resolute-pgdg on 26.04) + postgresql-16 + contrib + pgvector +
+    # psycopg2; stops/disables the default postgresql service; RemoveIPC=no.
+    - postgresql
+  tasks:
+    - name: Drop the package auto-created cluster (Patroni needs an empty data dir)
+      ansible.builtin.command: pg_dropcluster --stop {{ postgresql_version }} main
+      args:
+        removes: /var/lib/postgresql/{{ postgresql_version }}/main/PG_VERSION
+
+    - name: Ensure Patroni dirs exist and are owned by postgres
+      ansible.builtin.file:
+        path: "{{ item }}"
+        state: directory
+        owner: postgres
+        group: postgres
+        mode: "0755"
+      loop:
+        - /etc/patroni
+        - /var/lib/patroni
+        - /var/lib/patroni/raft

@@ -1,0 +1,41 @@
+---
+# Mark a stuck BuildQueue row as :failed so it stops blocking the
+# pipeline. Used after manual diagnostic claims (probe-pipeline.yml)
+# or when a worker died mid-build.
+#
+# Usage:
+#   ansible-playbook playbooks/release-stuck-build.yml \
+#     -e build_queue_id=cd862dc9-df98-4fda-88bd-958189844fe5 \
+#     -e error_message="released by ansible after diagnostic claim"
+
+- name: Release stuck BuildQueue row
+  hosts: server1
+  become: true
+  gather_facts: false
+  vars:
+    error_message: "released by ansible operator"
+  tasks:
+    - name: Validate inputs
+      ansible.builtin.fail:
+        msg: "build_queue_id is required (-e build_queue_id=<uuid>)"
+      when: build_queue_id is not defined
+
+    - name: POST /api/internal/build-queue/:id/failed
+      ansible.builtin.shell: |
+        set -e
+        TOKEN=$(grep ^INTERNAL_API_TOKEN /etc/firecracker/ops_center.env | cut -d= -f2)
+        curl -sk -m 6 -o /tmp/.release-resp -w 'HTTP %{http_code}' \
+          -X POST \
+          -H "Authorization: Bearer $TOKEN" \
+          -H "content-type: application/json" \
+          -d '{"error_message":"{{ error_message }}"}' \
+          https://ops-center.example.com/api/internal/build-queue/{{ build_queue_id }}/failed
+        echo
+        head -c 500 /tmp/.release-resp
+      args:
+        executable: /bin/bash
+      register: r
+
+    - name: Show response
+      ansible.builtin.debug:
+        msg: "{{ r.stdout_lines }}"

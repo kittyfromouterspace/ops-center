@@ -1,0 +1,4 @@
+---
+- name: reload systemd for patroni-raft-watchdog
+  ansible.builtin.systemd:
+    daemon_reload: true

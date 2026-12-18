@@ -1,0 +1,1026 @@
+#!/usr/bin/env bash
+#
+# firecracker-ctl — Manage Firecracker microVM lifecycle
+#
+# Usage:
+#   firecracker-ctl start <name> --image <path> [--memory <mb>] [--cpu <n>] [--ip <ip>] [--persistent] [--cluster-bridge <br>] [--cluster-ip <ip>]
+#   firecracker-ctl stop <name> [--force]
+#   firecracker-ctl status <name>
+#   firecracker-ctl list
+#   firecracker-ctl logs <name> [--lines <n>]
+#   firecracker-ctl ip <name>
+#   firecracker-ctl image-inject <base-image> <tarball> <output-image> [--size <mb>] [--env-file <path>]
+#   firecracker-ctl image-prebake <base-image> <output-image> --packages <file> [--size <mb>]
+#   firecracker-ctl push-env <name> <env-file>
+#   firecracker-ctl ssh <name> [command...]
+#   firecracker-ctl cleanup [--keep <n>]
+
+set -euo pipefail
+shopt -s nullglob
+
+# Directories
+RUN_DIR="/var/run/firecracker"
+INSTANCE_DIR="/var/lib/firecracker/instances"
+IMAGE_DIR="/var/lib/firecracker/images"
+LOG_DIR="/var/log/firecracker"
+SSH_KEY="/var/lib/firecracker/ssh/exec_key"
+KERNEL_PATH="/var/lib/firecracker/images/vmlinux"
+BRIDGE_NAME="fc-bridge"
+# Auto-detect bridge subnet from actual bridge IP. The fallback only fires
+# when fc-bridge doesn't exist yet (a broken-host state); pick server1's
+# subnet so the script doesn't try to wedge a never-existed /24 in.
+_bridge_ip=$(ip -4 addr show "$BRIDGE_NAME" 2>/dev/null | grep -oP 'inet \K[\d.]+' | head -1)
+if [[ -n "$_bridge_ip" ]]; then
+    BRIDGE_SUBNET="${_bridge_ip%.*}"
+else
+    BRIDGE_SUBNET="172.20.1"
+fi
+BRIDGE_IP="${BRIDGE_SUBNET}.1"
+
+# Per-VM SSH known_hosts for host key verification
+ssh_known_hosts_file() {
+    local name="$1"
+    echo "${INSTANCE_DIR}/${name}/known_hosts"
+}
+
+# Common SSH options using per-VM known_hosts
+ssh_opts() {
+    local name="$1"
+    local known_hosts
+    known_hosts=$(ssh_known_hosts_file "$name")
+    echo "-i $SSH_KEY -o StrictHostKeyChecking=yes -o UserKnownHostsFile=$known_hosts -o BatchMode=yes"
+}
+
+# Ensure directories exist
+mkdir -p "$RUN_DIR" "$INSTANCE_DIR" "$LOG_DIR"
+
+# ─── Helpers ────────────────────────────────────────────────────────────
+
+die() { echo "ERROR: $*" >&2; exit 1; }
+
+# Ignore SIGPIPE to prevent exit 141 when stdout pipe is broken (e.g. SSH disconnect)
+trap '' PIPE
+
+log() { echo "==> $*" 2>/dev/null || true; }
+
+# Find a free TAP device
+allocate_tap() {
+    local name="$1"
+    for i in $(seq 0 99); do
+        local tap="tap-${i}"
+        if ! ip link show "$tap" &>/dev/null; then
+            echo "$tap"
+            return 0
+        fi
+    done
+    die "No free TAP devices (0-99 all in use)"
+}
+
+# Generate deterministic MAC from VM name
+generate_mac() {
+    local name="$1"
+    local hash
+    hash=$(echo -n "$name" | md5sum | head -c 4)
+    local b1="${hash:0:2}"
+    local b2="${hash:2:2}"
+    echo "AA:FC:00:00:${b1}:${b2}"
+}
+
+# Get VM IP from state file
+get_vm_ip() {
+    local name="$1"
+    local state_file="${INSTANCE_DIR}/${name}/state"
+    if [[ -f "$state_file" ]]; then
+        grep '^IP=' "$state_file" | cut -d= -f2
+    fi
+}
+
+# Get VM PID
+get_vm_pid() {
+    local name="$1"
+    local pid_file="${RUN_DIR}/${name}.pid"
+    if [[ -f "$pid_file" ]]; then
+        cat "$pid_file"
+    fi
+}
+
+# Check if VM is running
+is_running() {
+    local name="$1"
+    local pid
+    pid=$(get_vm_pid "$name")
+    [[ -n "$pid" ]] && kill -0 "$pid" 2>/dev/null
+}
+
+# Find next free IP on the bridge subnet
+allocate_ip() {
+    # IPs 2-9 reserved for manual assignment
+    # 10+ for dynamic allocation
+    for i in $(seq 10 99); do
+        local ip="${BRIDGE_SUBNET}.${i}"
+        local in_use=false
+        for state_file in "${INSTANCE_DIR}"/*/state; do
+            if [[ -f "$state_file" ]] && grep -q "^IP=${ip}$" "$state_file"; then
+                in_use=true
+                break
+            fi
+        done
+        if ! $in_use; then
+            echo "$ip"
+            return 0
+        fi
+    done
+    die "No free IPs on ${BRIDGE_SUBNET}.0/24"
+}
+
+# ─── Commands ───────────────────────────────────────────────────────────
+
+cmd_start() {
+    local name=""
+    local image=""
+    local memory=512
+    local cpu=1
+    local ip=""
+    local persistent=false
+    local cluster_bridge=""
+    local cluster_ip=""
+
+    while [[ $# -gt 0 ]]; do
+        case "$1" in
+            --image)    image="$2"; shift 2 ;;
+            --memory)   memory="$2"; shift 2 ;;
+            --cpu)      cpu="$2"; shift 2 ;;
+            --ip)       ip="$2"; shift 2 ;;
+            --persistent) persistent=true; shift ;;
+            --cluster-bridge) cluster_bridge="$2"; shift 2 ;;
+            --cluster-ip)     cluster_ip="$2"; shift 2 ;;
+            -*)         die "Unknown option: $1" ;;
+            *)          [[ -z "$name" ]] && name="$1" || die "Unexpected argument: $1"; shift ;;
+        esac
+    done
+
+    [[ -n "$name" ]] || die "VM name required"
+    [[ -n "$image" ]] || die "--image required"
+    [[ -f "$image" ]] || die "Image not found: $image"
+    [[ -f "$KERNEL_PATH" ]] || die "Kernel not found: $KERNEL_PATH"
+
+    # Check if already running
+    if is_running "$name"; then
+        die "VM '$name' is already running (PID $(get_vm_pid "$name"))"
+    fi
+
+    # Allocate IP
+    if [[ -z "$ip" ]]; then
+        ip=$(allocate_ip)
+    fi
+
+    # Derive gateway from VM IP: replace last octet with .1
+    # e.g. 172.20.1.5 → 172.20.1.1 (works for any subnet)
+    local vm_gateway
+    vm_gateway=$(echo "$ip" | sed 's/\.[0-9]*$/.1/')
+
+    # Allocate TAP device
+    local tap
+    tap=$(allocate_tap "$name")
+
+    # Create TAP device and attach to bridge
+    ip tuntap add dev "$tap" mode tap
+    ip link set "$tap" up
+    ip link set "$tap" master "$BRIDGE_NAME"
+
+    # Cluster network: second NIC for Erlang distribution
+    local cluster_tap=""
+    if [[ -n "$cluster_bridge" && -n "$cluster_ip" ]]; then
+        cluster_tap=$(allocate_tap "${name}-cl")
+        ip tuntap add dev "$cluster_tap" mode tap
+        ip link set "$cluster_tap" up
+        ip link set "$cluster_tap" master "$cluster_bridge"
+        # Set MTU for VXLAN overhead (WireGuard 1420 - VXLAN 50 = 1370)
+        ip link set "$cluster_tap" mtu 1370
+        # Disable MAC learning, use static FDB entries for security
+        bridge link set dev "$cluster_tap" learning off flood off
+    fi
+
+    # Create instance directory
+    local inst_dir="${INSTANCE_DIR}/${name}"
+    mkdir -p "$inst_dir"
+
+    # Copy image to instance dir (unless persistent and already exists)
+    local rootfs="${inst_dir}/rootfs.ext4"
+    if [[ "$persistent" == "true" && -f "$rootfs" ]]; then
+        log "Using existing persistent rootfs for '$name'"
+    else
+        log "Copying image to instance directory..."
+        cp --reflink=auto "$image" "$rootfs"
+    fi
+
+    # Generate MAC
+    local mac
+    mac=$(generate_mac "$name")
+
+    # Generate cluster MAC if needed
+    local cluster_mac=""
+    if [[ -n "$cluster_tap" ]]; then
+        cluster_mac=$(generate_mac "${name}-cluster-${cluster_ip}")
+        # Add static FDB entry for the cluster TAP
+        bridge fdb add "$cluster_mac" dev "$cluster_tap" master static 2>/dev/null || true
+    fi
+
+    # Build network interfaces JSON
+    local net_ifaces
+    if [[ -n "$cluster_tap" ]]; then
+        net_ifaces='[
+      {
+        "iface_id": "eth0",
+        "guest_mac": "'"${mac}"'",
+        "host_dev_name": "'"${tap}"'"
+      },
+      {
+        "iface_id": "eth1",
+        "guest_mac": "'"${cluster_mac}"'",
+        "host_dev_name": "'"${cluster_tap}"'"
+      }
+    ]'
+    else
+        net_ifaces='[
+      {
+        "iface_id": "eth0",
+        "guest_mac": "'"${mac}"'",
+        "host_dev_name": "'"${tap}"'"
+      }
+    ]'
+    fi
+
+    # Write VM config
+    local config="${inst_dir}/config.json"
+    cat > "$config" <<EOF
+{
+  "boot-source": {
+    "kernel_image_path": "${KERNEL_PATH}",
+    "boot_args": "console=ttyS0 reboot=k panic=1 pci=off i8042.noaux ip=${ip}::${vm_gateway}:255.255.255.0::eth0:off gateway=${vm_gateway} APP_NAME=${name}${cluster_ip:+ CLUSTER_IP=${cluster_ip}}"
+  },
+  "drives": [
+    {
+      "drive_id": "rootfs",
+      "path_on_host": "${rootfs}",
+      "is_root_device": true,
+      "is_read_only": false
+    }
+  ],
+  "machine-config": {
+    "vcpu_count": ${cpu},
+    "mem_size_mib": ${memory},
+    "smt": false
+  },
+  "network-interfaces": ${net_ifaces},
+  "logger": {
+    "log_path": "${LOG_DIR}/${name}.log",
+    "level": "Warning",
+    "show_level": true,
+    "show_log_origin": true
+  }
+}
+EOF
+
+    # Save state
+    cat > "${inst_dir}/state" <<EOF
+IP=${ip}
+TAP=${tap}
+MAC=${mac}
+IMAGE=${image}
+MEMORY=${memory}
+CPU=${cpu}
+PERSISTENT=${persistent}
+STARTED=$(date -u +%Y-%m-%dT%H:%M:%SZ)
+CLUSTER_IP=${cluster_ip}
+CLUSTER_TAP=${cluster_tap}
+CLUSTER_BRIDGE=${cluster_bridge}
+CLUSTER_MAC=${cluster_mac}
+EOF
+
+    # Start Firecracker
+    local socket="${RUN_DIR}/${name}.sock"
+    rm -f "$socket"
+
+    # Ensure log file exists (Firecracker requires it)
+    touch "${LOG_DIR}/${name}.log"
+
+    log "Starting VM '$name' (ip=${ip}, mem=${memory}MB, cpu=${cpu})..."
+
+    /usr/local/bin/firecracker \
+        --api-sock "$socket" \
+        --config-file "$config" \
+        > "${LOG_DIR}/${name}-stdout.log" 2>&1 &
+
+    local pid=$!
+    echo "$pid" > "${RUN_DIR}/${name}.pid"
+
+    # Create readiness FIFOs — init script signals these via fc-hostd
+    local ready_pipe="${inst_dir}/ready.pipe"
+    local app_ready_pipe="${inst_dir}/app-ready.pipe"
+    rm -f "$ready_pipe" "$app_ready_pipe"
+    mkfifo "$ready_pipe"
+    mkfifo "$app_ready_pipe"
+
+    # Wait for VM readiness signal (init script POSTs to fc-hostd which writes the FIFO)
+    log "Waiting for VM to boot..."
+    local max_wait=30
+    local vm_ready=false
+
+    # Read from FIFO with timeout — blocks until init signals or timeout
+    if timeout "$max_wait" cat "$ready_pipe" >/dev/null 2>&1; then
+        vm_ready=true
+    fi
+    rm -f "$ready_pipe"
+
+    if $vm_ready; then
+        # Capture SSH host key now that sshd is up
+        local known_hosts
+        known_hosts=$(ssh_known_hosts_file "$name")
+        mkdir -p "$(dirname "$known_hosts")"
+        rm -f "$known_hosts"
+        ssh -i "$SSH_KEY" -o ConnectTimeout=2 -o BatchMode=yes \
+            -o StrictHostKeyChecking=accept-new -o UserKnownHostsFile="$known_hosts" \
+            "root@${ip}" true 2>/dev/null || true
+        log "VM '$name' is ready at ${ip} (PID ${pid})"
+        echo "$ip"
+        return 0
+    fi
+
+    # Fallback: check if process died
+    if ! kill -0 "$pid" 2>/dev/null; then
+        rm -f "$app_ready_pipe"
+        die "Firecracker process died during boot. Check ${LOG_DIR}/${name}.log"
+    fi
+
+    # Fallback: try SSH once (readiness signal may have failed but VM may be up)
+    local known_hosts
+    known_hosts=$(ssh_known_hosts_file "$name")
+    mkdir -p "$(dirname "$known_hosts")"
+    rm -f "$known_hosts"
+    if ssh -i "$SSH_KEY" -o ConnectTimeout=5 -o BatchMode=yes \
+        -o StrictHostKeyChecking=accept-new -o UserKnownHostsFile="$known_hosts" \
+        "root@${ip}" true 2>/dev/null; then
+        log "VM '$name' is ready at ${ip} (PID ${pid}) [fallback]"
+        echo "$ip"
+        return 0
+    fi
+
+    log "WARNING: VM started but not responding after ${max_wait}s. PID=${pid}, IP=${ip}"
+    echo "$ip"
+}
+
+cmd_stop() {
+    local name=""
+    local force=false
+
+    while [[ $# -gt 0 ]]; do
+        case "$1" in
+            --force) force=true; shift ;;
+            -*)      die "Unknown option: $1" ;;
+            *)       [[ -z "$name" ]] && name="$1" || die "Unexpected argument: $1"; shift ;;
+        esac
+    done
+
+    [[ -n "$name" ]] || die "VM name required"
+
+    local pid
+    pid=$(get_vm_pid "$name")
+
+    if [[ -z "$pid" ]]; then
+        log "VM '$name' is not running (no PID file)"
+        # Clean up any stale state
+        _cleanup_instance "$name"
+        return 0
+    fi
+
+    if kill -0 "$pid" 2>/dev/null; then
+        if $force; then
+            log "Force-stopping VM '$name' (SIGKILL)..."
+            kill -9 "$pid" 2>/dev/null || true
+        else
+            log "Stopping VM '$name' (SIGTERM)..."
+            kill "$pid" 2>/dev/null || true
+            # Wait up to 10 seconds for graceful shutdown
+            for _ in $(seq 1 10); do
+                if ! kill -0 "$pid" 2>/dev/null; then
+                    break
+                fi
+                sleep 1
+            done
+            # Force kill if still running
+            if kill -0 "$pid" 2>/dev/null; then
+                log "Process still alive, sending SIGKILL..."
+                kill -9 "$pid" 2>/dev/null || true
+            fi
+        fi
+    fi
+
+    _cleanup_instance "$name"
+    log "VM '$name' stopped"
+}
+
+_cleanup_instance() {
+    local name="$1"
+    local inst_dir="${INSTANCE_DIR}/${name}"
+
+    # Remove TAP device
+    if [[ -f "${inst_dir}/state" ]]; then
+        local tap
+        tap=$(grep '^TAP=' "${inst_dir}/state" | cut -d= -f2)
+        local persistent
+        persistent=$(grep '^PERSISTENT=' "${inst_dir}/state" | cut -d= -f2)
+        if [[ -n "$tap" ]]; then
+            ip link delete "$tap" 2>/dev/null || true
+        fi
+        local cluster_tap_val=""
+        cluster_tap_val=$(grep '^CLUSTER_TAP=' "${inst_dir}/state" | cut -d= -f2) || true
+        if [[ -n "$cluster_tap_val" ]]; then
+            ip link delete "$cluster_tap_val" 2>/dev/null || true
+        fi
+        # Only remove instance dir if not persistent
+        if [[ "$persistent" != "true" ]]; then
+            rm -rf "$inst_dir"
+        else
+            # Remove rootfs but keep state for persistent VMs
+            rm -f "${inst_dir}/config.json"
+        fi
+    else
+        rm -rf "$inst_dir"
+    fi
+
+    # Remove PID and socket
+    rm -f "${RUN_DIR}/${name}.pid"
+    rm -f "${RUN_DIR}/${name}.sock"
+}
+
+cmd_status() {
+    local name="$1"
+    [[ -n "$name" ]] || die "VM name required"
+
+    local inst_dir="${INSTANCE_DIR}/${name}"
+    local state_file="${inst_dir}/state"
+
+    if [[ ! -f "$state_file" ]]; then
+        echo '{"name":"'"$name"'","status":"not_found"}'
+        return 1
+    fi
+
+    local ip tap mac image memory cpu started persistent cluster_ip cluster_bridge cluster_tap
+    ip=$(grep '^IP=' "$state_file" | cut -d= -f2)
+    tap=$(grep '^TAP=' "$state_file" | cut -d= -f2)
+    mac=$(grep '^MAC=' "$state_file" | cut -d= -f2)
+    image=$(grep '^IMAGE=' "$state_file" | cut -d= -f2)
+    memory=$(grep '^MEMORY=' "$state_file" | cut -d= -f2)
+    cpu=$(grep '^CPU=' "$state_file" | cut -d= -f2)
+    started=$(grep '^STARTED=' "$state_file" | cut -d= -f2)
+    persistent=$(grep '^PERSISTENT=' "$state_file" | cut -d= -f2)
+    cluster_ip=$(grep '^CLUSTER_IP=' "$state_file" | cut -d= -f2) || true
+    cluster_bridge=$(grep '^CLUSTER_BRIDGE=' "$state_file" | cut -d= -f2) || true
+    cluster_tap=$(grep '^CLUSTER_TAP=' "$state_file" | cut -d= -f2) || true
+
+    local status="stopped"
+    local pid=""
+    if is_running "$name"; then
+        status="running"
+        pid=$(get_vm_pid "$name")
+    fi
+
+    cat <<EOF
+{
+  "name": "$name",
+  "status": "$status",
+  "ip": "$ip",
+  "pid": "$pid",
+  "tap": "$tap",
+  "mac": "$mac",
+  "image": "$image",
+  "memory_mb": $memory,
+  "cpu": $cpu,
+  "persistent": $persistent,
+  "started": "$started",
+  "cluster_ip": "${cluster_ip:-}",
+  "cluster_bridge": "${cluster_bridge:-}",
+  "cluster_tap": "${cluster_tap:-}"
+}
+EOF
+}
+
+cmd_list() {
+    printf "%-25s %-10s %-18s %-8s %-6s %-6s\n" "NAME" "STATUS" "IP" "PID" "MEM" "CPU"
+    printf "%-25s %-10s %-18s %-8s %-6s %-6s\n" "----" "------" "--" "---" "---" "---"
+
+    for state_file in "${INSTANCE_DIR}"/*/state; do
+        [[ -f "$state_file" ]] || continue
+        local name
+        name=$(basename "$(dirname "$state_file")")
+
+        local ip memory cpu
+        ip=$(grep '^IP=' "$state_file" | cut -d= -f2)
+        memory=$(grep '^MEMORY=' "$state_file" | cut -d= -f2)
+        cpu=$(grep '^CPU=' "$state_file" | cut -d= -f2)
+
+        local status="stopped"
+        local pid="-"
+        if is_running "$name"; then
+            status="running"
+            pid=$(get_vm_pid "$name")
+        fi
+
+        printf "%-25s %-10s %-18s %-8s %-6s %-6s\n" "$name" "$status" "$ip" "$pid" "${memory}M" "$cpu"
+    done
+
+    # Check for running VMs without state files (orphans)
+    for pid_file in "${RUN_DIR}"/*.pid; do
+        [[ -f "$pid_file" ]] || break
+        local name
+        name=$(basename "$pid_file" .pid)
+        if [[ ! -f "${INSTANCE_DIR}/${name}/state" ]]; then
+            local pid
+            pid=$(cat "$pid_file")
+            local status="orphan"
+            if ! kill -0 "$pid" 2>/dev/null; then
+                status="dead"
+            fi
+            printf "%-25s %-10s %-18s %-8s %-6s %-6s\n" "$name" "$status" "-" "$pid" "-" "-"
+        fi
+    done
+}
+
+cmd_logs() {
+    local name=""
+    local lines=100
+
+    while [[ $# -gt 0 ]]; do
+        case "$1" in
+            --lines) lines="$2"; shift 2 ;;
+            -n)      lines="$2"; shift 2 ;;
+            -*)      die "Unknown option: $1" ;;
+            *)       [[ -z "$name" ]] && name="$1" || die "Unexpected argument: $1"; shift ;;
+        esac
+    done
+
+    [[ -n "$name" ]] || die "VM name required"
+
+    local log_file="${LOG_DIR}/${name}.log"
+    local stdout_log="${LOG_DIR}/${name}-stdout.log"
+
+    if [[ -f "$stdout_log" ]]; then
+        echo "--- Serial/stdout output ---"
+        tail -n "$lines" "$stdout_log"
+    fi
+    if [[ -f "$log_file" ]]; then
+        echo "--- Firecracker log ---"
+        tail -n "$lines" "$log_file"
+    fi
+
+    if [[ ! -f "$log_file" && ! -f "$stdout_log" ]]; then
+        die "No logs found for VM '$name'"
+    fi
+}
+
+cmd_ip() {
+    local name="$1"
+    [[ -n "$name" ]] || die "VM name required"
+
+    local ip
+    ip=$(get_vm_ip "$name")
+    if [[ -n "$ip" ]]; then
+        echo "$ip"
+    else
+        die "VM '$name' not found or no IP assigned"
+    fi
+}
+
+cmd_image_inject() {
+    local base_image=""
+    local tarball=""
+    local output_image=""
+    local size_mb=""
+    local packages_file=""
+    local env_file=""
+
+    while [[ $# -gt 0 ]]; do
+        case "$1" in
+            --size)      size_mb="$2"; shift 2 ;;
+            --packages)  packages_file="$2"; shift 2 ;;
+            --env-file)  env_file="$2"; shift 2 ;;
+            -*)          die "Unknown option: $1" ;;
+            *)
+                if [[ -z "$base_image" ]]; then
+                    base_image="$1"
+                elif [[ -z "$tarball" ]]; then
+                    tarball="$1"
+                elif [[ -z "$output_image" ]]; then
+                    output_image="$1"
+                else
+                    die "Unexpected argument: $1"
+                fi
+                shift
+                ;;
+        esac
+    done
+
+    [[ -n "$base_image" ]] || die "Base image path required"
+    [[ -n "$tarball" ]]    || die "Release tarball path required"
+    [[ -n "$output_image" ]] || die "Output image path required"
+    [[ -f "$base_image" ]] || die "Base image not found: $base_image"
+    [[ -f "$tarball" ]]    || die "Tarball not found: $tarball"
+
+    if [[ -n "$packages_file" ]] && [[ ! -f "$packages_file" ]]; then
+        die "Packages file not found: $packages_file"
+    fi
+    if [[ -n "$env_file" ]] && [[ ! -f "$env_file" ]]; then
+        die "Env file not found: $env_file"
+    fi
+
+    log "Creating deploy image..."
+
+    # Copy base image
+    cp --reflink=auto "$base_image" "$output_image"
+
+    # Resize if requested
+    if [[ -n "$size_mb" ]]; then
+        truncate -s "${size_mb}M" "$output_image"
+        e2fsck -f -y "$output_image" >/dev/null 2>&1 || true
+        resize2fs "$output_image" >/dev/null 2>&1
+    fi
+
+    # Mount and inject
+    local mount_point
+    mount_point=$(mktemp -d)
+
+    mount -o loop "$output_image" "$mount_point"
+
+    # Install packages from packages file if provided
+    if [[ -n "$packages_file" ]]; then
+        log "Installing packages from $packages_file..."
+
+        # Parse packages file: strip comments and blank lines
+        local pkgs
+        pkgs=$(grep -v '^\s*#' "$packages_file" | grep -v '^\s*$' | tr '\n' ' ')
+
+        if [[ -n "$pkgs" ]]; then
+            # Set up chroot: mount /proc, /sys, /dev and copy resolv.conf
+            mount --bind /proc "${mount_point}/proc"
+            mount --bind /sys "${mount_point}/sys"
+            mount --bind /dev "${mount_point}/dev"
+            cp /etc/resolv.conf "${mount_point}/etc/resolv.conf"
+
+            # Install packages via chroot (detect Alpine vs Debian/Ubuntu)
+            if [[ -f "${mount_point}/etc/alpine-release" ]]; then
+                chroot "$mount_point" /bin/sh -c \
+                    "export PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin && apk update && apk add --no-cache $pkgs"
+            else
+                chroot "$mount_point" /bin/bash -c \
+                    "apt-get update -qq && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends $pkgs && apt-get clean && rm -rf /var/lib/apt/lists/*"
+            fi
+
+            local install_exit=$?
+
+            # Tear down chroot mounts
+            umount "${mount_point}/dev" 2>/dev/null || true
+            umount "${mount_point}/sys" 2>/dev/null || true
+            umount "${mount_point}/proc" 2>/dev/null || true
+
+            if [[ $install_exit -ne 0 ]]; then
+                umount "$mount_point"
+                rmdir "$mount_point"
+                rm -f "$output_image"
+                die "Package installation failed (exit $install_exit)"
+            fi
+
+            log "Packages installed successfully"
+        fi
+    fi
+
+    # Clean old app if present
+    rm -rf "${mount_point}/opt/app"
+    mkdir -p "${mount_point}/opt/app"
+
+    # Extract release tarball
+    # If tarball has a single top-level directory (e.g. ops_center/), strip it
+    local top_dirs
+    top_dirs=$(tar -tzf "$tarball" 2>/dev/null | head -20 | cut -d/ -f1 | sort -u || true)
+    local num_top
+    num_top=$(echo "$top_dirs" | wc -l)
+
+    if [[ "$num_top" -eq 1 ]] && [[ -n "$top_dirs" ]]; then
+        # Single top-level dir (e.g. "ops_center/bin/server") — strip it
+        tar -xzf "$tarball" --strip-components=1 -C "${mount_point}/opt/app/"
+    else
+        tar -xzf "$tarball" -C "${mount_point}/opt/app/"
+    fi
+
+    # Make all release binaries executable
+    for bin in "${mount_point}"/opt/app/bin/*; do
+        [[ -f "$bin" ]] && chmod +x "$bin"
+    done
+
+    # Inject env file into /etc/app.env (sourced by init at boot)
+    # Done AFTER package install (apk triggers can overwrite /etc files)
+    # and AFTER tarball extraction, but before env.sh hook.
+    if [[ -n "$env_file" ]]; then
+        cp "$env_file" "${mount_point}/etc/app.env"
+        chmod 600 "${mount_point}/etc/app.env"
+    fi
+
+    # Hook env sourcing into release env.sh so `daemon`/`start` picks it up.
+    # Must run AFTER tarball extraction (env.sh is inside the release).
+    if [[ -n "$env_file" ]]; then
+        for env_sh in "${mount_point}"/opt/app/releases/*/env.sh; do
+            [[ -f "$env_sh" ]] || continue
+            if ! grep -q '/etc/app.env' "$env_sh" 2>/dev/null; then
+                sed -i '1a\
+# Source deploy env vars (injected by image-inject)\
+if [ -f /etc/app.env ]; then set -a; . /etc/app.env; set +a; fi\
+export RELEASE_TMP="${RELEASE_TMP:-/tmp/app}"\
+export ERL_CRASH_DUMP=/dev/null\
+mkdir -p "$RELEASE_TMP"' "$env_sh"
+            fi
+        done
+        log "Env file injected"
+    fi
+
+    umount "$mount_point"
+    rmdir "$mount_point"
+
+    log "Image created: $output_image"
+}
+
+cmd_image_prebake() {
+    local base_image=""
+    local output_image=""
+    local packages_file=""
+    local size_mb=""
+
+    while [[ $# -gt 0 ]]; do
+        case "$1" in
+            --packages)  packages_file="$2"; shift 2 ;;
+            --size)      size_mb="$2"; shift 2 ;;
+            -*)          die "Unknown option: $1" ;;
+            *)
+                if [[ -z "$base_image" ]]; then
+                    base_image="$1"
+                elif [[ -z "$output_image" ]]; then
+                    output_image="$1"
+                else
+                    die "Unexpected argument: $1"
+                fi
+                shift
+                ;;
+        esac
+    done
+
+    [[ -n "$base_image" ]]    || die "Base image path required"
+    [[ -n "$output_image" ]]  || die "Output image path required"
+    [[ -n "$packages_file" ]] || die "--packages required"
+    [[ -f "$base_image" ]]    || die "Base image not found: $base_image"
+    [[ -f "$packages_file" ]] || die "Packages file not found: $packages_file"
+
+    log "Pre-baking image with packages from $packages_file..."
+
+    # Copy base image
+    cp --reflink=auto "$base_image" "$output_image"
+
+    # Resize if requested
+    if [[ -n "$size_mb" ]]; then
+        truncate -s "${size_mb}M" "$output_image"
+        e2fsck -f -y "$output_image" >/dev/null 2>&1 || true
+        resize2fs "$output_image" >/dev/null 2>&1
+    fi
+
+    # Mount image
+    local mount_point
+    mount_point=$(mktemp -d)
+    mount -o loop "$output_image" "$mount_point"
+
+    # Parse packages file: strip comments and blank lines
+    local pkgs
+    pkgs=$(grep -v '^\s*#' "$packages_file" | grep -v '^\s*$' | tr '\n' ' ')
+
+    if [[ -n "$pkgs" ]]; then
+        # Set up chroot
+        mount --bind /proc "${mount_point}/proc"
+        mount --bind /sys "${mount_point}/sys"
+        mount --bind /dev "${mount_point}/dev"
+        cp /etc/resolv.conf "${mount_point}/etc/resolv.conf"
+
+        # Install packages via chroot (detect Alpine vs Debian/Ubuntu)
+        if [[ -f "${mount_point}/etc/alpine-release" ]]; then
+            chroot "$mount_point" /bin/sh -c \
+                "apk update && apk add --no-cache $pkgs"
+        else
+            chroot "$mount_point" /bin/bash -c \
+                "apt-get update -qq && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends $pkgs && apt-get clean && rm -rf /var/lib/apt/lists/*"
+        fi
+
+        local install_exit=$?
+
+        # Tear down chroot mounts
+        umount "${mount_point}/dev" 2>/dev/null || true
+        umount "${mount_point}/sys" 2>/dev/null || true
+        umount "${mount_point}/proc" 2>/dev/null || true
+
+        if [[ $install_exit -ne 0 ]]; then
+            umount "$mount_point"
+            rmdir "$mount_point"
+            rm -f "$output_image"
+            die "Package installation failed (exit $install_exit)"
+        fi
+    fi
+
+    umount "$mount_point"
+    rmdir "$mount_point"
+
+    log "Pre-baked image created: $output_image"
+}
+
+cmd_push_env() {
+    local name=""
+    local env_file=""
+
+    while [[ $# -gt 0 ]]; do
+        case "$1" in
+            -*)  die "Unknown option: $1" ;;
+            *)
+                if [[ -z "$name" ]]; then
+                    name="$1"
+                elif [[ -z "$env_file" ]]; then
+                    env_file="$1"
+                else
+                    die "Unexpected argument: $1"
+                fi
+                shift
+                ;;
+        esac
+    done
+
+    [[ -n "$name" ]]     || die "VM name required"
+    [[ -n "$env_file" ]] || die "Env file path required"
+    [[ -f "$env_file" ]] || die "Env file not found: $env_file"
+
+    local ip
+    ip=$(get_vm_ip "$name")
+    [[ -n "$ip" ]] || die "VM '$name' not found or no IP assigned"
+
+    is_running "$name" || die "VM '$name' is not running"
+
+    log "Pushing env file to VM '$name' (${ip})..."
+    local known_hosts
+    known_hosts=$(ssh_known_hosts_file "$name")
+    scp -i "$SSH_KEY" -o StrictHostKeyChecking=yes -o UserKnownHostsFile="$known_hosts" \
+        "$env_file" "root@${ip}:/etc/app.env" 2>/dev/null
+
+    log "Env file pushed successfully"
+}
+
+cmd_ssh() {
+    local name="$1"
+    shift || die "VM name required"
+
+    local ip
+    ip=$(get_vm_ip "$name")
+    [[ -n "$ip" ]] || die "VM '$name' not found or no IP assigned"
+
+    is_running "$name" || die "VM '$name' is not running"
+
+    local known_hosts
+    known_hosts=$(ssh_known_hosts_file "$name")
+    if [[ $# -eq 0 ]]; then
+        # Interactive SSH
+        ssh -i "$SSH_KEY" -o StrictHostKeyChecking=yes -o UserKnownHostsFile="$known_hosts" \
+            "root@${ip}"
+    else
+        # Execute command
+        ssh -i "$SSH_KEY" -o StrictHostKeyChecking=yes -o UserKnownHostsFile="$known_hosts" \
+            -o BatchMode=yes "root@${ip}" "$@"
+    fi
+}
+
+cmd_cleanup() {
+    local keep=5
+
+    while [[ $# -gt 0 ]]; do
+        case "$1" in
+            --keep) keep="$2"; shift 2 ;;
+            -*)     die "Unknown option: $1" ;;
+            *)      die "Unexpected argument: $1" ;;
+        esac
+    done
+
+    # Clean up dead VMs (PID files pointing to dead processes)
+    for pid_file in "${RUN_DIR}"/*.pid; do
+        [[ -f "$pid_file" ]] || break
+        local name
+        name=$(basename "$pid_file" .pid)
+        local pid
+        pid=$(cat "$pid_file")
+        if ! kill -0 "$pid" 2>/dev/null; then
+            log "Cleaning up dead VM '$name' (PID $pid)"
+            _cleanup_instance "$name"
+        fi
+    done
+
+    # Clean up old images (keep last N per project prefix)
+    log "Cleaning old images (keeping last $keep per project)..."
+    local prefixes=()
+    for img in "${IMAGE_DIR}"/*_*.ext4; do
+        [[ -f "$img" ]] || continue
+        local basename
+        basename=$(basename "$img")
+        # Extract project prefix (everything before the last _<timestamp>.ext4)
+        local prefix
+        prefix=$(echo "$basename" | sed 's/_[0-9]*\.ext4$//')
+        if [[ ! " ${prefixes[*]:-} " =~ " ${prefix} " ]]; then
+            prefixes+=("$prefix")
+        fi
+    done
+
+    for prefix in "${prefixes[@]:-}"; do
+        [[ -n "$prefix" ]] || continue
+        local images
+        # Sort by modification time, newest first
+        mapfile -t images < <(ls -t "${IMAGE_DIR}/${prefix}"_*.ext4 2>/dev/null)
+        local count=${#images[@]}
+        if [[ $count -gt $keep ]]; then
+            local to_remove=$((count - keep))
+            log "Removing $to_remove old images for '$prefix'"
+            for ((i = keep; i < count; i++)); do
+                local img="${images[$i]}"
+                # Don't remove if it's a symlink target for -current
+                if [[ -L "${IMAGE_DIR}/${prefix}-current.ext4" ]]; then
+                    local target
+                    target=$(readlink -f "${IMAGE_DIR}/${prefix}-current.ext4")
+                    if [[ "$img" == "$target" ]]; then
+                        continue
+                    fi
+                fi
+                log "  Removing: $(basename "$img")"
+                rm -f "$img"
+            done
+        fi
+    done
+}
+
+# ─── Main ───────────────────────────────────────────────────────────────
+
+cmd="${1:-}"
+shift || true
+
+case "$cmd" in
+    start)        cmd_start "$@" ;;
+    stop)         cmd_stop "$@" ;;
+    status)       cmd_status "$@" ;;
+    list)         cmd_list ;;
+    logs)         cmd_logs "$@" ;;
+    ip)           cmd_ip "$@" ;;
+    image-inject)  cmd_image_inject "$@" ;;
+    image-prebake) cmd_image_prebake "$@" ;;
+    push-env)      cmd_push_env "$@" ;;
+    ssh)           cmd_ssh "$@" ;;
+    cleanup)       cmd_cleanup "$@" ;;
+    *)
+        cat <<USAGE
+Usage: firecracker-ctl <command> [options]
+
+Commands:
+  start <name> --image <path> [--memory <mb>] [--cpu <n>] [--ip <ip>] [--persistent]
+        [--cluster-bridge <bridge>] [--cluster-ip <ip>]
+      Start a new Firecracker VM
+
+  stop <name> [--force]
+      Stop a running VM
+
+  status <name>
+      Show VM status as JSON
+
+  list
+      List all VMs
+
+  logs <name> [--lines <n>]
+      Show VM logs
+
+  ip <name>
+      Print VM IP address
+
+  image-inject <base-image> <tarball> <output-image> [--size <mb>] [--env-file <path>]
+      Create a deploy image by injecting a release tarball into a base image
+      --env-file bakes an environment file into /etc/app.env (sourced at boot)
+
+  image-prebake <base-image> <output-image> --packages <file> [--size <mb>]
+      Pre-bake a base image with packages installed (for faster deploys)
+
+  push-env <name> <env-file>
+      Push an environment file to a running VM
+
+  ssh <name> [command...]
+      SSH into a VM or execute a command
+
+  cleanup [--keep <n>]
+      Clean up dead VMs and old images (default: keep last 5)
+
+USAGE
+        [[ -n "$cmd" ]] && die "Unknown command: $cmd"
+        ;;
+esac

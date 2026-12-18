@@ -1,0 +1,20 @@
+# Managed by Ansible — role guest_path_canary (B-2723).
+[Unit]
+Description=Internal path canary — drive should-be-closed guest-path probes through the local unmarked guest (B-2723)
+After=network-online.target wg-quick@wg0.service
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+# Root: fusebox-ctl talks to the fusebox BEAM (local dist) and the probe reads
+# nft counters. It only probes and POSTs.
+User=root
+Group=root
+ExecStart={{ guest_path_canary_bin }} {{ guest_path_canary_dir }}/guest-path-canary.env
+# fusebox-ctl ssh + probes are bounded by the script's own timeouts.
+TimeoutStartSec=180
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+StateDirectory=guest-path-canary

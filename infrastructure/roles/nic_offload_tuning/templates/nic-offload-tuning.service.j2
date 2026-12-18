@@ -1,0 +1,21 @@
+[Unit]
+# MANAGED BY ANSIBLE — roles/nic_offload_tuning (B-691).
+Description=Disable NIC segmentation offloads on {{ nic_offload_iface }} (e1000e hardware-unit-hang mitigation)
+Documentation=https://github.com/your-org/ops_center/blob/main/infrastructure/roles/nic_offload_tuning/README.md
+# The device must exist before ethtool can touch it. network-online is the
+# coarse-but-reliable gate; the script also no-ops if the iface is absent, so a
+# rename or a missing NIC degrades to a log line rather than a failed boot.
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/local/sbin/nic-offload-tuning.sh {{ nic_offload_iface }}
+# ethtool settings do NOT survive a link down/up or a driver reload, so re-apply
+# on failure rather than leaving the host silently un-mitigated.
+Restart=on-failure
+RestartSec=10s
+
+[Install]
+WantedBy=multi-user.target

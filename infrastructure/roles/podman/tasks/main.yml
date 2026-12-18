@@ -1,0 +1,14 @@
+---
+- name: Install Podman
+  ansible.builtin.apt:
+    name:
+      - podman
+      - crun
+    state: present
+    update_cache: yes
+
+- name: Enable Podman socket (Docker API compatibility)
+  ansible.builtin.systemd:
+    name: podman.socket
+    state: started
+    enabled: true

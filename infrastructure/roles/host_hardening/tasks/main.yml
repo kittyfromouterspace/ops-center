@@ -1,0 +1,46 @@
+---
+# Kernel hardening sysctls (B-2719, epic B-2709). OS-independent: the same file
+# applies on Ubuntu 26.04 today and Debian 13 after the migration (B-2710).
+#
+# This role owns ONLY /etc/sysctl.d/60-ops-center-hardening.conf. See
+# defaults/main.yml for what is deliberately left out and why.
+
+- name: Write the kernel hardening sysctl drop-in
+  ansible.builtin.template:
+    src: sysctl-hardening.conf.j2
+    dest: /etc/sysctl.d/60-ops-center-hardening.conf
+    owner: root
+    group: root
+    mode: "0644"
+  notify: apply hardening sysctls
+
+- name: Apply now, not at the next reboot
+  ansible.builtin.meta: flush_handlers
+
+# Read every key back. A key the running kernel does not know (e.g. Yama not
+# built in) or a later sysctl.d file overriding ours fails HERE, loudly, instead
+# of leaving a hardening line that silently does nothing.
+- name: Read back the live values
+  ansible.builtin.command: "sysctl -n {{ item.key }}"
+  loop: "{{ host_hardening_sysctls | dict2items }}"
+  loop_control:
+    label: "{{ item.key }}"
+  register: host_hardening_live
+  changed_when: false
+  check_mode: false
+  failed_when: false
+
+- name: Assert the live values match the declared ones
+  ansible.builtin.assert:
+    that:
+      - item.rc == 0
+      - (item.stdout | trim) == (item.item.value | string)
+    fail_msg: >-
+      {{ item.item.key }}: declared {{ item.item.value }},
+      live {{ (item.rc == 0) | ternary(item.stdout | trim, 'UNKNOWN KEY (' ~ (item.stderr | trim) ~ ')') }}.
+      Another sysctl.d file may override it, or this kernel lacks the key.
+    quiet: true
+  loop: "{{ host_hardening_live.results }}"
+  loop_control:
+    label: "{{ item.item.key }}"
+  when: not ansible_check_mode
