@@ -1,6 +1,8 @@
 ---
 # EXAMPLE group_vars (db_voters). Copy into your private mgmt fork and adapt.
-ansible_user: ops-admin
+# `ops` is created by the common role from admin_ssh_keys (all.yml). On the very
+# first run use the provider's initial login (e.g. -u root) instead.
+ansible_user: ops
 ansible_python_interpreter: /usr/bin/python3
 ssh_port: 22
 wireguard_port: 51820

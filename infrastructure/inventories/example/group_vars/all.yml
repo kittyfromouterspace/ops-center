@@ -10,6 +10,17 @@
 server_id: "{{ inventory_hostname_short }}"
 subnet: "{{ topology_mgmt_prefix }}.{{ server_id.split('.')[3] }}.0/24"
 
+# Operator SSH keys for the `ops` login user (created by the common role).
+# Required before ssh_hardening runs: it turns root login off and refuses to
+# do so while no non-root account holds a key.
+admin_ssh_keys: []
+#  - "ssh-ed25519 AAAA... operator@laptop"
+
+# True while bringing up a fleet that has no running OpsCenter yet. Roles that
+# would ask the control plane (host_admins roster) use empty data instead.
+# Set back to false (or remove) once OpsCenter is up, then re-run site.yml.
+ops_center_bootstrap: false
+
 # Address plan. Must match `config :ops_center, OpsCenter.Topology` in the
 # control plane. RFC 1918 defaults; change them to fit your network.
 topology_mgmt_prefix: "10.80"           # host N's mesh address: <prefix>.N.1

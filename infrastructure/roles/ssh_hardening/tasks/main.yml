@@ -1,4 +1,33 @@
 ---
+# Lockout guard: this role turns root login off. Before it does, at least one
+# non-root account on the host must hold an SSH key, or the next connection
+# fails and the host needs a rescue console. On a fresh host that account is
+# `ops`, created by the common role from `admin_ssh_keys`.
+- name: Find non-root accounts that can log in with a key
+  ansible.builtin.shell: |
+    set -o pipefail
+    getent passwd | awk -F: '$3 >= 1000 && $3 < 65534 {print $6}' |
+      while read -r home; do
+        [ -s "$home/.ssh/authorized_keys" ] && echo "$home"
+      done || true
+  args:
+    executable: /bin/bash
+  register: ssh_hardening_key_homes
+  changed_when: false
+  check_mode: false
+  when: ssh_hardening_settings.PermitRootLogin | default('no') == 'no'
+
+- name: Refuse to disable root login without another way in
+  ansible.builtin.assert:
+    that:
+      - ssh_hardening_key_homes.stdout_lines | length > 0
+    fail_msg: >-
+      PermitRootLogin would be set to "no", but no non-root account on
+      {{ inventory_hostname }} has an authorized_keys file. Set admin_ssh_keys in
+      your inventory and run the common role first (it creates the `ops` user),
+      or you will be locked out.
+  when: ssh_hardening_settings.PermitRootLogin | default('no') == 'no'
+
 - name: Create sshd_config.d directory for drop-in config
   file:
     path: /etc/ssh/sshd_config.d

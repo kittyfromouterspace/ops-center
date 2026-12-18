@@ -5,7 +5,16 @@
 # The roster is fetched ONCE per play (run_once on the first core host) into a
 # controller fact; every host renders accounts from the same snapshot so a
 # mid-play membership change cannot produce half-provisioned state.
+# Fresh fleet: there is no ops_center to ask yet. Provision the ops-agent account
+# and the SSH CA with an empty roster; re-run without ops_center_bootstrap once
+# the control plane is up to add the human accounts.
+- name: Use an empty roster while bootstrapping (no ops_center yet)
+  ansible.builtin.set_fact:
+    host_admins_roster: { admins: [] }
+  when: ops_center_bootstrap | default(false) | bool
+
 - name: Fetch the host-admin roster from ops_center
+  when: not (ops_center_bootstrap | default(false) | bool)
   ansible.builtin.set_fact:
     host_admins_roster: >-
       {{ lookup('ansible.builtin.url',
