@@ -201,10 +201,12 @@ SSHCFG
 fi
 
 # --- Clone build_agent if not already present ---
-if [ ! -d /build/build_agent/.git ] && [ -f /root/.ssh/deploy_key_build_agent ]; then
-  echo "==> Cloning build_agent repo"
+# BUILD_AGENT_REPO_URL / BUILD_AGENT_REF come from /etc/app.env (build-agent.env.j2).
+BUILD_AGENT_REF="${BUILD_AGENT_REF:-main}"
+if [ ! -d /build/build_agent/.git ] && [ -n "${BUILD_AGENT_REPO_URL:-}" ]; then
+  echo "==> Cloning build agent from ${BUILD_AGENT_REPO_URL}"
   cd /build
-  git clone git@github.com:your-org/build_agent.git build_agent || true
+  git clone "$BUILD_AGENT_REPO_URL" build_agent || true
 fi
 
 # --- Build + start build_agent ---
@@ -212,10 +214,10 @@ if [ -d /build/build_agent ]; then
   cd /build/build_agent
   OLD_HEAD="$(git rev-parse HEAD 2>/dev/null || true)"
 
-  # Pull latest main (idempotent — git tells us if anything changed)
-  git fetch origin >/dev/null 2>&1 || true
-  git checkout main >/dev/null 2>&1 || true
-  git reset --hard origin/main >/dev/null 2>&1 || true
+  # Check out the configured ref (tag or branch; idempotent — HEAD tells us
+  # whether anything changed)
+  git fetch --tags --force origin "$BUILD_AGENT_REF" >/dev/null 2>&1 &&
+    git checkout --force --detach FETCH_HEAD >/dev/null 2>&1 || true
   NEW_HEAD="$(git rev-parse HEAD 2>/dev/null || true)"
 
   RELEASE_DIR=/build/build_agent/_build/prod/rel/build_agent

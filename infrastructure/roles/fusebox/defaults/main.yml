@@ -5,6 +5,9 @@ fusebox_env_file: "/etc/fusebox/env"
 fusebox_service_name: "fusebox"
 fusebox_version: "0.1.0"
 fusebox_http_port: 9090
+# glibc: release built natively on the host OS (bootstrap). musl: built in the
+# Alpine build VM; the role then copies the musl runtime libraries.
+fusebox_release_libc: glibc
 fusebox_dist_port_min: 9200
 fusebox_dist_port_max: 9210
 fusebox_max_vms: 50
@@ -25,7 +28,7 @@ fusebox_tenant_conn_drain_budget_ms: 0
 # Path to the fusebox source repository (for scripts, configs, etc.).
 # Defaults to sibling directory relative to the ops_center repo.
 # Override via FUSEBOX_SOURCE_DIR env var or host_vars if repos live elsewhere.
-fusebox_source_dir: "{{ lookup('env', 'FUSEBOX_SOURCE_DIR') | default(playbook_dir ~ '/../../../fusebox', true) }}"
+fusebox_source_dir: "{{ lookup('env', 'FUSEBOX_SOURCE_DIR') | default(playbook_dir ~ '/../../../ops-center-host', true) }}"
 
 # Per-project VXLAN cluster bridges — map bridge name to host IP.
 # Override in host_vars or group_vars with server-specific IPs.

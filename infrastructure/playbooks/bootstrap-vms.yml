@@ -122,12 +122,11 @@
 
         cd /build
         if [ ! -d ops_center ]; then
-          git clone git@github.com:{{ github_org }}/ops_center.git ops_center
+          git clone {{ ops_center_repo_url }} ops_center
         fi
         cd ops_center
-        git fetch origin
-        git checkout main
-        git reset --hard origin/main
+        git fetch --tags --force origin {{ deploy_branch | default(ops_center_release_ref) }}
+        git checkout --force --detach FETCH_HEAD
 
         mix deps.get --only prod
         mix compile

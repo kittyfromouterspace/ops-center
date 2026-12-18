@@ -227,7 +227,7 @@ done
 
 ## Phase 5 — Update the vault
 
-The Ansible vault (`infrastructure/group_vars/vault.yml`) is the source of truth for PgBouncer's database list. The `pgbouncer-leader-update` script bakes `DATABASES=(...)` at Ansible deploy time from the vault's `postgresql_databases` list. If the vault is not updated, the entry reappears in `databases.ini` within 30 seconds of the next timer tick.
+The Ansible vault (`<inventory>/group_vars/vault.yml`) is the source of truth for PgBouncer's database list. The `pgbouncer-leader-update` script bakes `DATABASES=(...)` at Ansible deploy time from the vault's `postgresql_databases` list. If the vault is not updated, the entry reappears in `databases.ini` within 30 seconds of the next timer tick.
 
 Edit the vault:
 
@@ -309,11 +309,11 @@ Patroni replicates the drop to the standby automatically.
 
 ## Phase 8 — Clean up Ansible group_vars
 
-Remove all project-specific configuration from `infrastructure/group_vars/all.yml`:
+Remove all project-specific configuration from `<inventory>/group_vars/all.yml`:
 
 - The `projects.<slug>:` block (slug, domain, database, memory, cpu, port, dnat_port, etc.)
 
-Remove DNAT rules from `infrastructure/inventories/production/hosts.yml`:
+Remove DNAT rules from `<inventory>/hosts.yml`:
 
 - The `{ dst: ..., dport: <dnat_port>, to: ... }` lines from both `server1` and `server2` under `firewall_dnat_rules`.
 

@@ -117,12 +117,11 @@
           # Ensure repo present and up to date
           if [ ! -d /build/fusebox/.git ]; then
             rm -rf /build/fusebox
-            git clone git@github.com:your-org/fusebox.git /build/fusebox
+            git clone {{ ops_center_host_repo_url }} /build/fusebox
           fi
           cd /build/fusebox
-          git fetch origin
-          git checkout main
-          git reset --hard origin/main
+          git fetch --tags --force origin {{ fusebox_ref | default(ops_center_release_ref) }}
+          git checkout --force --detach FETCH_HEAD
           echo "fusebox HEAD: $(git rev-parse HEAD)"
 
           . /root/asdf/asdf.sh

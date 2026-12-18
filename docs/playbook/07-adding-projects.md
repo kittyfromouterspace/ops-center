@@ -81,10 +81,10 @@ Expected: every command succeeds; one Patroni leader + one replica streaming.
 |---|---|---|
 | `slug` | OpsCenter identity; should match the Elixir app name | `blog` |
 | `release_name` | Release binary name; can differ from slug | `blog` |
-| `ansible_key` | Key in `infrastructure/group_vars/all.yml` | `blog` |
+| `ansible_key` | Key in `<inventory>/group_vars/all.yml` | `blog` |
 | `github_repo` | GitHub repository | `your-org/blog_app` |
 
-Then claim values from `infrastructure/group_vars/all.yml`:
+Then claim values from `<inventory>/group_vars/all.yml`:
 
 | Resource | Range | Notes |
 |---|---|---|
@@ -332,7 +332,7 @@ MIX_ENV=test mix test
 
 ## Phase 3 — Ansible config
 
-### 3.1 `infrastructure/group_vars/all.yml`
+### 3.1 `<inventory>/group_vars/all.yml`
 
 Add to `projects:` (alphabetical):
 
@@ -368,7 +368,7 @@ databases:
     password: "{{ vault_postgres_my_project_password }}"
 ```
 
-### 3.2 `infrastructure/inventories/production/hosts.yml`
+### 3.2 `<inventory>/hosts.yml`
 
 Add the DNAT rule per server (used for cross-server HAProxy peer-backend checks):
 
@@ -384,7 +384,7 @@ server2:
 
 **Do NOT** add `fusebox_cluster_bridges` entries for the new project — those were for per-project VXLAN bridges, which tenants no longer use.
 
-### 3.3 `infrastructure/group_vars/vault.yml`
+### 3.3 `<inventory>/group_vars/vault.yml`
 
 ```bash
 infrastructure/scripts/edit-vault.sh

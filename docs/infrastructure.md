@@ -387,7 +387,7 @@ infrastructure/
 
 ### Vault Secrets (Ansible)
 
-Encrypted with `ansible-vault` in `infrastructure/group_vars/vault.yml`:
+Encrypted with `ansible-vault` in `<inventory>/group_vars/vault.yml`:
 - PostgreSQL user passwords
 - SECRET_KEY_BASE, TOKEN_SIGNING_SECRET, CLOAK_KEY
 - POSTMARK_SERVER_TOKEN

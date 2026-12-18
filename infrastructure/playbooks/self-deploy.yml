@@ -13,13 +13,13 @@
 
   vars:
     app_dir: "/home/ops_center/ops_center"
-    branch: "{{ deploy_branch | default('main') }}"
+    branch: "{{ deploy_branch | default(ops_center_release_ref) }}"
     asdf_path: "/home/ops_center/.asdf/shims:/home/ops_center/.asdf/bin"
 
   tasks:
     - name: Pull latest code
       ansible.builtin.git:
-        repo: "git@github.com:{{ github_org }}/ops_center.git"
+        repo: "{{ ops_center_repo_url }}"
         dest: "{{ app_dir }}"
         version: "{{ branch }}"
         force: true

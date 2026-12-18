@@ -15,7 +15,7 @@
   # server4 is the build server (fusebox_role: build_server); server1 was
   # decommissioned 2026-06-17 (B-168). Base images are built here and then
   # distributed to every fusebox peer over the cluster channel (task below).
-  hosts: server4
+  hosts: "{{ base_image_build_host | default(groups['compute'][0]) }}"
   become: true
   pre_tasks:
     - name: Load infrastructure variables

@@ -29,7 +29,7 @@ Compromising any one layer still leaves the query read-only and scoped: e.g. def
 
 ## 2. Layer 1 — the read-only role (the actual fence)
 
-No read-only role exists today. Only the per-project owner roles (`<slug>`) and the example_app worker login roles (`example_app_ingest`/`_build`/`_parse`), and the workers have **full owner privileges** (members of the owner role). We add one read-only login role per query-enabled project, following the exact B-198 worker-role pattern in `infrastructure/inventories/production/group_vars/postgres.yml` + `infrastructure/playbooks/create-databases.yml`.
+No read-only role exists today. Only the per-project owner roles (`<slug>`) and the example_app worker login roles (`example_app_ingest`/`_build`/`_parse`), and the workers have **full owner privileges** (members of the owner role). We add one read-only login role per query-enabled project, following the exact B-198 worker-role pattern in `<inventory>/group_vars/postgres.yml` + `infrastructure/playbooks/create-databases.yml`.
 
 Per project (`<slug>` shown as `example_app`):
 

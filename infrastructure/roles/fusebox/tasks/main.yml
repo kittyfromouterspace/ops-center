@@ -193,13 +193,15 @@
   when: fusebox_cluster_bridges is defined and fusebox_cluster_bridges | length > 0
 
 # ── musl shared libraries ────────────────────────────────────────────
-# Fusebox is a musl-linked binary running on Ubuntu (glibc). The `musl`
-# apt package provides only libc.so. The BEAM JIT and NIFs also need
-# libstdc++, libgcc_s, libncursesw, libcrypto, libssl, libz, libzstd —
-# all compiled against musl. These are copied from the Alpine build VM
-# and placed in the musl dynamic linker search path.
+# Only for a musl-linked release (built in the Alpine build VM): the `musl` apt
+# package provides only libc.so, while the BEAM JIT and NIFs also need
+# libstdc++, libgcc_s, libncursesw, libcrypto, libssl, libz, libzstd compiled
+# against musl. These are copied from the build VM into the musl linker path.
+# A release built natively on the host OS (glibc, the bootstrap path) needs
+# none of this: fusebox_release_libc defaults to glibc.
 
 - name: Ensure musl library directory exists
+  when: fusebox_release_libc == 'musl'
   ansible.builtin.file:
     path: /lib/x86_64-linux-musl
     state: directory
@@ -218,6 +220,7 @@
   args:
     creates: /lib/x86_64-linux-musl/libstdc++.so.6
   when:
+    - fusebox_release_libc == 'musl'
     - fusebox_build_vm_ip | default('') | length > 0
     - fusebox_start_result is not defined or not fusebox_start_result.failed | default(false)
 
@@ -238,6 +241,7 @@
   args:
     creates: /lib/x86_64-linux-musl/libstdc++.so.6
   when:
+    - fusebox_release_libc == 'musl'
     - fusebox_build_vm_ip | default('') | length == 0
     - groups.get('compute', []) | length > 0
 

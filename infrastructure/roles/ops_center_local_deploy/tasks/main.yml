@@ -42,9 +42,9 @@
 
 - name: Clone or update repository
   ansible.builtin.git:
-    repo: "git@github.com:{{ github_org }}/ops_center.git"
+    repo: "{{ ops_center_repo_url }}"
     dest: "/home/ops_center/ops_center"
-    version: "{{ deploy_branch | default('main') }}"
+    version: "{{ deploy_branch | default(ops_center_release_ref) }}"
     force: true
     accept_hostkey: true
     key_file: "/home/ops_center/.ssh/deploy_key"

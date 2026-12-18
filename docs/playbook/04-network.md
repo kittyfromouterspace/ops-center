@@ -36,7 +36,7 @@ This is the contract for what the network looks like in production. The full des
 **Contract:**
 - `wg0` is the only inter-host network. No public-IP-to-public-IP traffic between bare-metal hosts.
 - Per-peer keys; no anonymous handshake.
-- Peer endpoints declared in `infrastructure/group_vars/all.yml`. Adding a peer = updating the inventory + running `setup-cluster-networks.yml`.
+- Peer endpoints declared in `<inventory>/group_vars/all.yml`. Adding a peer = updating the inventory + running `setup-cluster-networks.yml`.
 - AllowedIPs route the remote fc-bridge subnet so VM-to-VM cross-host traffic uses wg0 transparently.
 
 **Forbidden:**

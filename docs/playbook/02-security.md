@@ -96,7 +96,7 @@ These are written by Fusebox at VM start (not by EnvBuilder), into `/run/ops/` (
 
 ### S1.5 Source of truth
 
-`OpsCenter.Domain.Secret` (Cloak AES-256-GCM). Vault keys live in `infrastructure/group_vars/vault.yml` and are sourced into Ansible at deploy time.
+`OpsCenter.Domain.Secret` (Cloak AES-256-GCM). Vault keys live in `<inventory>/group_vars/vault.yml` and are sourced into Ansible at deploy time.
 
 ### S1.6 Rules
 
@@ -112,7 +112,7 @@ These are written by Fusebox at VM start (not by EnvBuilder), into `/run/ops/` (
 ### S1.7 Adding a secret
 
 1. Generate value: `openssl rand -base64 24` (or equivalent).
-2. Add to `infrastructure/group_vars/vault.yml` (encrypted via `infrastructure/scripts/edit-vault.sh`).
+2. Add to `<inventory>/group_vars/vault.yml` (encrypted via `infrastructure/scripts/edit-vault.sh`).
 3. Reference via `OpsCenter.Domain.Secret.create`.
 4. Bind to an env var via `OpsCenter.Domain.ContainerBinding`. Choose `via: :bundle` if the value matches S1.2's bundle criteria; `via: :env_file` only for the explicitly safe-on-disk identifiers.
 5. The reconciler's next config-hash diff triggers `apply_config` → env regen → VM restart.
@@ -143,7 +143,7 @@ These are written by Fusebox at VM start (not by EnvBuilder), into `/run/ops/` (
 
 **Forbidden:**
 
-- Adding a new SSH key without recording in `infrastructure/group_vars/all.yml` `authorized_keys` and pushing via `users` role.
+- Adding a new SSH key without recording in `<inventory>/group_vars/all.yml` `authorized_keys` and pushing via `users` role.
 - Password authentication, even temporarily.
 - Sudo without NOPASSWD scoping for **human** access (`/etc/sudoers.d/fusebox` is the machine account's grant file, not a reference for narrow rules — see below).
 
@@ -406,7 +406,7 @@ Two complementary layers, neither sufficient alone:
 
 ### S13.3 Whitelist single-source
 
-`host_allowed_binaries` is defined once as an Ansible variable in `infrastructure/group_vars/all.yml`. Ansible renders it to:
+`host_allowed_binaries` is defined once as an Ansible variable in `<inventory>/group_vars/all.yml`. Ansible renders it to:
 1. Falco custom rules (`/etc/falco/rules.d/firecracker-host.yaml`)
 2. Fusebox process whitelist (`/etc/fusebox/security/process_whitelist.json`)
 

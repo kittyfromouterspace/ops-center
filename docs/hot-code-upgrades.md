@@ -200,7 +200,7 @@ The Build Agent runs in the Build VM (172.20.0.11) which is on the same fc-bridg
 - `build_agent/lib/build_agent/build_tracker.ex` — deploy_mode + upgrade_auth_token fields
 - `build_agent/lib/build_agent/router.ex` — new params
 - `build_agent/lib/build_agent/deploy_pipeline.ex` — `run_hot_upgrade/1` + all hot path functions
-- `infrastructure/group_vars/vault.yml` — vault_upgrade_auth_token
+- `<inventory>/group_vars/vault.yml` — vault_upgrade_auth_token
 - `infrastructure/roles/firecracker/templates/init.j2` — startup reapply
 - `infrastructure/roles/firecracker/templates/ops-center.env.j2` — UPGRADE_AUTH_TOKEN
 - `infrastructure/roles/firecracker_image/templates/init.j2` — startup reapply

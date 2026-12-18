@@ -30,11 +30,9 @@ haproxy_default_cert: "ops-center.example.com.pem"
 # must answer all challenges; the peer routes /.well-known/acme-challenge/ to
 # this host over WireGuard (see haproxy-base.cfg.j2 be_certbot) and receives
 # issued certs via Fusebox (deploy hook → Fusebox.HAProxy.distribute_cert/1).
-# Moved server1 → server4 on 2026-06-13 (server-refresh cutover): server4 is the
-# new build/DE box that inherits server1's role; server1 is being decommissioned
-# (B-168). /etc/letsencrypt state (accounts + renewal confs) was transferred to
-# server4; the other boxes forward ACME challenges to mgmt_host_ips[server4].
-haproxy_acme_authority: "server4"
+# Defaults to the first compute host; set it to the inventory name of the host
+# that keeps /etc/letsencrypt (accounts and renewal configs).
+haproxy_acme_authority: "{{ groups['compute'][0] }}"
 haproxy_acme_http01_port: 8888
 
 # Non-project service domains that also need a Let's Encrypt cert issued +

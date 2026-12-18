@@ -91,10 +91,15 @@ Playbooks compose roles. They live in `infrastructure/playbooks/`.
 
 Per-host config lives in:
 
-- `infrastructure/group_vars/all.yml` — defaults for all hosts.
-- `infrastructure/group_vars/<group>.yml` — defaults for a group (e.g., `servers.yml`).
-- `infrastructure/inventories/production/hosts.yml` — per-host overrides.
-- `infrastructure/group_vars/vault.yml` — encrypted secrets.
+- `<inventory>/group_vars/all.yml` — defaults for all hosts.
+- `<inventory>/group_vars/<group>.yml` — defaults for a group (e.g., `compute.yml`).
+- `<inventory>/hosts.yml` — per-host overrides.
+- `<inventory>/group_vars/vault.yml` — encrypted secrets.
+
+`<inventory>` is your inventory directory in the private mgmt fork. A playbook
+that loads a vars file by name uses
+`{{ ops_vars_dir | default(inventory_dir ~ '/group_vars') }}/<file>.yml`;
+never `playbook_dir`-relative paths into this repository.
 
 **Contract:**
 
@@ -179,7 +184,7 @@ This section is the layer ABOVE [02-security.md §S1](02-security.md#s1-secrets-
 
 | Store | Backing | What it's for |
 |---|---|---|
-| Ansible vault | `infrastructure/group_vars/vault.yml` (encrypted via `ansible-vault`) | Secrets the **host** needs before OpsCenter exists, or to provision/bootstrap OpsCenter itself. |
+| Ansible vault | `<inventory>/group_vars/vault.yml` (encrypted via `ansible-vault`) | Secrets the **host** needs before OpsCenter exists, or to provision/bootstrap OpsCenter itself. |
 | OpsCenter Secret store | `OpsCenter.Domain.Secret` (Cloak AES-256-GCM at rest) bound to env vars via `OpsCenter.Domain.ContainerBinding` | Secrets a **tenant VM (or OpsCenter itself)** reads at runtime. |
 
 **Vault examples (host-scoped, pre-OpsCenter):**
@@ -279,7 +284,7 @@ This is *acceptable* because the Ansible-side use is a one-shot at provisioning 
 
 ### Forbidden
 
-- Plaintext secrets in `infrastructure/group_vars/all.yml`, `infrastructure/inventories/production/hosts.yml`, project repos, commit messages, runbooks, PR descriptions, or this agent's memory files.
+- Plaintext secrets in `<inventory>/group_vars/all.yml`, `<inventory>/hosts.yml`, project repos, commit messages, runbooks, PR descriptions, or this agent's memory files.
 - The same secret in both vault and OpsCenter (except the DB-password carve-out above) — pick one writer, delete the other.
 - Adding a third store ("just this once we'll write it to `/etc/foo/secret.conf` via Ansible because the role needs it at runtime"). If a host service genuinely needs a runtime secret post-OpsCenter, the answer is to teach it to read from OpsCenter (via the same bundle endpoint Fusebox already calls), not to invent a new on-disk file.
 - Templating a vault value into a tenant VM's env file. The vault is **host-scoped**; tenant VMs are downstream of OpsCenter and read from OpsCenter's store.

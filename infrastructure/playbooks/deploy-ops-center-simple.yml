@@ -13,7 +13,7 @@
 
   vars:
     asdf_path: "/home/ops_center/.asdf/shims:/home/ops_center/.asdf/bin"
-    git_repo: "git@github.com:{{ github_org }}/ops_center.git"
+    git_repo: "{{ ops_center_repo_url }}"
     app_dir: "/home/ops_center/ops_center"
 
   tasks:
@@ -68,7 +68,7 @@
       ansible.builtin.git:
         repo: "{{ git_repo }}"
         dest: "{{ app_dir }}"
-        version: "{{ deploy_branch | default('main') }}"
+        version: "{{ deploy_branch | default(ops_center_release_ref) }}"
         force: true
         accept_hostkey: true
         key_file: "/home/ops_center/.ssh/deploy_key"
