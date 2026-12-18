@@ -157,9 +157,20 @@ defmodule OpsCenter.Monitoring.TelemetryHandlerTest do
     end
   end
 
-  # The telemetry handler doesn't expose a "did this fire" signal —
-  # but if it raised, the :telemetry library would log + the test would
-  # not reach this point (telemetry executes synchronously when there's
-  # no batching). So the assertion is "we got here."
-  defp assert_handler_ran(_event), do: assert(true)
+  # :telemetry catches a handler's exception and DETACHES that handler for
+  # good, so "the test got here" proves nothing. A handler that survived is
+  # one that is still attached.
+  defp assert_handler_ran(event) do
+    ids = event |> :telemetry.list_handlers() |> Enum.map(& &1.id)
+    assert {TelemetryHandler, event} in ids, "handler for #{inspect(event)} was detached"
+  end
+
+  describe "a malformed event" do
+    test "does not detach the handler (one bad event must not end monitoring)" do
+      event = [:ops_center, :metrics, :collected]
+      # No :server_id: the clause reads metadata.server_id.
+      :telemetry.execute(event, %{cpu: 1.0}, %{})
+      assert_handler_ran(event)
+    end
+  end
 end

@@ -34,9 +34,6 @@ defmodule OpsCenter.DataCase do
     :ok
   end
 
-  @doc """
-  Sets up the sandbox based on the test tags.
-  """
   # Kill Recollect's fire-and-forget tasks before the owner goes away, so none
   # is still holding a sandbox connection when the next test checks one out.
   defp stop_recollect_tasks do
@@ -51,6 +48,9 @@ defmodule OpsCenter.DataCase do
     :ok
   end
 
+  @doc """
+  Sets up the sandbox based on the test tags.
+  """
   def setup_sandbox(tags) do
     pid = Sandbox.start_owner!(OpsCenter.Repo, shared: not tags[:async])
 

@@ -111,14 +111,31 @@ defmodule OpsCenter.Monitoring.TelemetryHandler do
     {__MODULE__, event}
   end
 
-  defp handle_event([:ops_center, :metrics, :collected], measurements, metadata, _) do
+  # :telemetry detaches a handler for good the first time it raises, so one
+  # malformed event (bad metadata from an old host, a dead dependency) would
+  # silently end monitoring of that event until the node restarts. Contain
+  # every failure here: log it and keep the handler attached.
+  defp handle_event(event, measurements, metadata, config) do
+    dispatch_event(event, measurements, metadata, config)
+  rescue
+    e ->
+      Logger.warning("TelemetryHandler: #{inspect(event)} handler raised: #{Exception.message(e)}")
+
+      :ok
+  catch
+    kind, reason ->
+      Logger.warning("TelemetryHandler: #{inspect(event)} handler #{kind}: #{inspect(reason)}")
+      :ok
+  end
+
+  defp dispatch_event([:ops_center, :metrics, :collected], measurements, metadata, _) do
     metadata = Map.put_new_lazy(metadata, :emitted_at, &DateTime.utc_now/0)
 
     SliWindow.record(:resource_metrics, metadata.server_id, measurements)
     broadcast([:ops_center, :metrics, :collected], measurements, metadata)
   end
 
-  defp handle_event([:ops_center, :health_check, :checked], measurements, metadata, _) do
+  defp dispatch_event([:ops_center, :health_check, :checked], measurements, metadata, _) do
     metadata = Map.put_new_lazy(metadata, :emitted_at, &DateTime.utc_now/0)
 
     status = Map.get(metadata, :status, :unknown)
@@ -132,7 +149,7 @@ defmodule OpsCenter.Monitoring.TelemetryHandler do
     broadcast([:ops_center, :health_check, :checked], measurements, metadata)
   end
 
-  defp handle_event([:ops_center, :reconciler, :decided], measurements, metadata, _) do
+  defp dispatch_event([:ops_center, :reconciler, :decided], measurements, metadata, _) do
     metadata = Map.put_new_lazy(metadata, :emitted_at, &DateTime.utc_now/0)
 
     SliWindow.record(:reconciler, :platform, %{
@@ -144,7 +161,7 @@ defmodule OpsCenter.Monitoring.TelemetryHandler do
     broadcast([:ops_center, :reconciler, :decided], measurements, metadata)
   end
 
-  defp handle_event([:ops_center, :database, :replication_lag], measurements, metadata, _) do
+  defp dispatch_event([:ops_center, :database, :replication_lag], measurements, metadata, _) do
     metadata = Map.put_new_lazy(metadata, :emitted_at, &DateTime.utc_now/0)
 
     SliWindow.record(:database_replication, metadata.database_name, %{
@@ -154,7 +171,7 @@ defmodule OpsCenter.Monitoring.TelemetryHandler do
     broadcast([:ops_center, :database, :replication_lag], measurements, metadata)
   end
 
-  defp handle_event([:ops_center, :probe, :https_result], measurements, metadata, _) do
+  defp dispatch_event([:ops_center, :probe, :https_result], measurements, metadata, _) do
     metadata = Map.put_new_lazy(metadata, :emitted_at, &DateTime.utc_now/0)
 
     SliWindow.record(:public_availability, metadata.domain, %{
@@ -175,7 +192,7 @@ defmodule OpsCenter.Monitoring.TelemetryHandler do
   # to the SLI window for the outcome series (note: `:fusebox_vm_lifecycle` is
   # not in SliWindow's @tables, so that half is currently a no-op — see the
   # VmStartStep moduledoc; the persisted row is what makes this observable).
-  defp handle_event([:fusebox, :vm, :start], measurements, metadata, _) do
+  defp dispatch_event([:fusebox, :vm, :start], measurements, metadata, _) do
     record_vm_start_step(:total, measurements, metadata)
 
     route_outcome(
@@ -190,7 +207,7 @@ defmodule OpsCenter.Monitoring.TelemetryHandler do
   # B-445 §A: one sub-step of start_vm_for_version. The step name is supplied
   # by fusebox; an unrecognised one is dropped by the resource's `one_of`
   # constraint rather than widening the enum implicitly.
-  defp handle_event([:fusebox, :vm, :start_step], measurements, metadata, _) do
+  defp dispatch_event([:fusebox, :vm, :start_step], measurements, metadata, _) do
     record_vm_start_step(get_field(metadata, :step, nil), measurements, metadata)
     broadcast([:fusebox, :vm, :start_step], measurements, metadata)
   end
@@ -198,18 +215,18 @@ defmodule OpsCenter.Monitoring.TelemetryHandler do
   # B-445 §C9: a phase INSIDE start_app. Same row shape, same table — the step
   # enum distinguishes them, so `WHERE step LIKE 'app_%'` is the decomposition
   # and `step = 'start_app'` is still its total.
-  defp handle_event([:fusebox, :vm, :start_app_step], measurements, metadata, _) do
+  defp dispatch_event([:fusebox, :vm, :start_app_step], measurements, metadata, _) do
     record_vm_start_step(get_field(metadata, :step, nil), measurements, metadata)
     broadcast([:fusebox, :vm, :start_app_step], measurements, metadata)
   end
 
-  defp handle_event([:fusebox, :vm, :stop], measurements, metadata, _),
+  defp dispatch_event([:fusebox, :vm, :stop], measurements, metadata, _),
     do: route_outcome([:fusebox, :vm, :stop], :fusebox_vm_lifecycle, fusebox_scope(metadata), measurements, metadata)
 
-  defp handle_event([:fusebox, :deploy, :step], measurements, metadata, _),
+  defp dispatch_event([:fusebox, :deploy, :step], measurements, metadata, _),
     do: route_outcome([:fusebox, :deploy, :step], :deploy_step, fusebox_scope(metadata), measurements, metadata)
 
-  defp handle_event([:fusebox, :host, :resources], measurements, metadata, _) do
+  defp dispatch_event([:fusebox, :host, :resources], measurements, metadata, _) do
     metadata = put_emitted_at(metadata)
     # No outcome — resource-pressure sample. Good = disk above floor.
     disk_free = get_field(measurements, :disk_free_gb, 1000)
@@ -225,13 +242,13 @@ defmodule OpsCenter.Monitoring.TelemetryHandler do
     broadcast([:fusebox, :host, :resources], measurements, metadata)
   end
 
-  defp handle_event([:fusebox, :rpc, :call], measurements, metadata, _),
+  defp dispatch_event([:fusebox, :rpc, :call], measurements, metadata, _),
     do: route_outcome([:fusebox, :rpc, :call], :fusebox_rpc, rpc_scope(metadata), measurements, metadata)
 
   # B-094: a fusebox node content-addressed + distributed a Meilisearch snapshot.
   # Record/append the IndexArtifact so the snapshot baseline + per-server presence
   # show up in the control plane (backup history + rollback targets).
-  defp handle_event([:fusebox, :meilisearch_snapshot, :published], measurements, metadata, _) do
+  defp dispatch_event([:fusebox, :meilisearch_snapshot, :published], measurements, metadata, _) do
     metadata = put_emitted_at(metadata)
     hash = get_field(metadata, :artifact_hash, nil)
     origin = server_for_fusebox_node(get_field(metadata, :node, nil))
@@ -253,13 +270,13 @@ defmodule OpsCenter.Monitoring.TelemetryHandler do
     broadcast([:fusebox, :meilisearch_snapshot, :published], measurements, metadata)
   end
 
-  defp handle_event([:build_agent, :build, :step], measurements, metadata, _),
+  defp dispatch_event([:build_agent, :build, :step], measurements, metadata, _),
     do: route_outcome([:build_agent, :build, :step], :build_step, build_step_scope(metadata), measurements, metadata)
 
-  defp handle_event([:build_agent, :deploy, :step], measurements, metadata, _),
+  defp dispatch_event([:build_agent, :deploy, :step], measurements, metadata, _),
     do: route_outcome([:build_agent, :deploy, :step], :deploy_step, build_step_scope(metadata), measurements, metadata)
 
-  defp handle_event([:build_agent, :host_daemon, :request], measurements, metadata, _),
+  defp dispatch_event([:build_agent, :host_daemon, :request], measurements, metadata, _),
     do:
       route_outcome(
         [:build_agent, :host_daemon, :request],
@@ -269,13 +286,13 @@ defmodule OpsCenter.Monitoring.TelemetryHandler do
         metadata
       )
 
-  defp handle_event([:build_agent, :artifact, :copy], measurements, metadata, _),
+  defp dispatch_event([:build_agent, :artifact, :copy], measurements, metadata, _),
     do:
       route_outcome([:build_agent, :artifact, :copy], :artifact_copy, build_step_scope(metadata), measurements, metadata)
 
   # B-051: PgWriter telemetry — count-based events, not outcome-based.
   # A non-zero count means the direct Postgres write path is degraded.
-  defp handle_event([:build_agent, :pg_writer, :fallback], measurements, metadata, _) do
+  defp dispatch_event([:build_agent, :pg_writer, :fallback], measurements, metadata, _) do
     metadata = put_emitted_at(metadata)
     count = get_field(measurements, :count, 1)
 
@@ -287,7 +304,7 @@ defmodule OpsCenter.Monitoring.TelemetryHandler do
     broadcast([:build_agent, :pg_writer, :fallback], measurements, metadata)
   end
 
-  defp handle_event([:build_agent, :pg_writer, :standby_retry], measurements, metadata, _) do
+  defp dispatch_event([:build_agent, :pg_writer, :standby_retry], measurements, metadata, _) do
     metadata = put_emitted_at(metadata)
 
     SliWindow.record(:pg_writer_standby_retry, :build_agent, %{
