@@ -93,6 +93,62 @@ defmodule OpsCenter.Firewall.CheckTest do
     end
   end
 
+  describe "port-knocking rules (B-4963)" do
+    # A knock ruleset: three knock ports feed timed sets; SSH is accepted only
+    # from a source in the last set. The checker decides a first packet from a
+    # source that has not knocked, so the dynamic sets are empty.
+    @knock """
+    table inet filter {
+        set ssh_knock_1 {
+            type ipv4_addr
+            flags timeout
+            timeout 10s
+        }
+        set ssh_knock_2 {
+            type ipv4_addr
+            flags timeout
+            timeout 10s
+        }
+        set ssh_knocked {
+            type ipv4_addr
+            flags timeout
+            timeout 30s
+        }
+        chain input {
+            type filter hook input priority 0; policy drop;
+            ct state established,related accept
+            iifname "eth0" tcp dport 7001 add @ssh_knock_1 { ip saddr } drop
+            iifname "eth0" tcp dport 7002 ip saddr @ssh_knock_1 add @ssh_knock_2 { ip saddr } drop
+            iifname "eth0" tcp dport 7003 ip saddr @ssh_knock_2 update @ssh_knocked { ip saddr timeout 30s } drop
+            iifname "eth0" ip saddr @ssh_knocked tcp dport 22 accept
+            iifname "eth0" tcp dport 443 accept
+        }
+    }
+    """
+
+    @knock_matrix %{
+      "zones" => %{"internet" => %{"iifname" => "@wan", "saddr" => "198.51.100.10"}},
+      "allow" => %{"internet" => ["tcp/443"]},
+      "probe" => ["tcp/22", "tcp/7001", "tcp/7002", "tcp/7003"]
+    }
+
+    test "set-add statements are understood: knock ports drop, SSH is closed to a source that has not knocked" do
+      assert {:ok, _cells} = Check.run(NftText.parse(@knock), @knock_matrix, wan: "eth0")
+    end
+
+    test "SSH outside the knock gate is still caught" do
+      text =
+        String.replace(
+          @knock,
+          "tcp dport 443 accept",
+          "tcp dport 443 accept\n        iifname \"eth0\" tcp dport 22 accept"
+        )
+
+      assert {:error, findings} = Check.run(NftText.parse(text), @knock_matrix, wan: "eth0")
+      assert Enum.any?(findings, &match?(%{zone: "internet", port: 22, got: :accept}, &1))
+    end
+  end
+
   describe "live mode (nft -j list ruleset)" do
     @live %{
       "nftables" => [

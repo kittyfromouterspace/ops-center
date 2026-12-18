@@ -134,6 +134,15 @@ defmodule OpsCenter.Firewall.NftText do
   defp rule(["meta", "mark", "&", mask, "==", v | rest], m, vd),
     do: rule(rest, [{{:mark, int(mask)}, :eq, [{:int, int(v)}]} | m], vd)
 
+  # Set-add/update statements (port knocking: `add @knock_1 { ip saddr }`) are
+  # side effects on a dynamic set, not matches: skip them. The checker decides
+  # a first packet from a source that has not knocked, so dynamic sets (declared
+  # without `elements`) stay empty and gate nothing open.
+  defp rule([op, "@" <> _, "{" | rest], m, vd) when op in ["add", "update"] do
+    {_inner, ["}" | after_set]} = Enum.split_while(rest, &(&1 != "}"))
+    rule(after_set, m, vd)
+  end
+
   defp rule(["counter" | rest], m, vd), do: rule(rest, m, vd)
   defp rule(["log" | rest], m, vd), do: rule(skip_log_opts(rest), m, vd)
   defp rule(["comment", _ | rest], m, vd), do: rule(rest, m, vd)
