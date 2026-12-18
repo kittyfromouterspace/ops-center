@@ -150,13 +150,13 @@ infrastructure/
 
 ```bash
 cd infrastructure
-ANSIBLE_VAULT_PASSWORD_FILE=.vault-password rtk ansible-playbook -i ../ops-center-mgmt/inventories/production/hosts.yml playbooks/site.yml
+ANSIBLE_VAULT_PASSWORD_FILE=.vault-password rtk ansible-playbook -i ../../ops-center-mgmt/ansible/inventories/production/hosts.yml playbooks/site.yml
 ```
 
 ### Security Updates Only
 
 ```bash
-ANSIBLE_VAULT_PASSWORD_FILE=.vault-password rtk ansible-playbook -i ../ops-center-mgmt/inventories/production/hosts.yml playbooks/site.yml --tags security,firewall
+ANSIBLE_VAULT_PASSWORD_FILE=.vault-password rtk ansible-playbook -i ../../ops-center-mgmt/ansible/inventories/production/hosts.yml playbooks/site.yml --tags security,firewall
 ```
 
 ### Check Service Status

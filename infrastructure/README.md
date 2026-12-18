@@ -43,14 +43,16 @@ Your inventory, group_vars and vault live in your private fork of
 `ops-center-mgmt`, never in this repository. `inventories/example/` is the
 template to copy from.
 
-1. Create your inventory from the example:
+1. Create your inventory from the example, in your private mgmt copy
+   (assumed below to sit next to this checkout):
    ```bash
-   cp -r infrastructure/inventories/example ../ops-center-mgmt/inventories/production
-   # Edit hosts.yml (addresses) and group_vars/*.yml
+   cd ../ops-center-mgmt
+   scripts/new-inventory.sh ../ops-center production
+   # Edit ansible/inventories/production/hosts.yml and group_vars/*.yml
    # Generate WireGuard keys:
    wg genkey | tee >(wg pubkey)
    # Private keys go in group_vars/vault.yml, public keys in hosts.yml
-   ansible-vault encrypt ../ops-center-mgmt/inventories/production/group_vars/vault.yml
+   ansible-vault encrypt ansible/inventories/production/group_vars/vault.yml
    ```
 
 2. Where playbooks read variables: Ansible loads the inventory's
@@ -60,34 +62,36 @@ template to copy from.
    Keep the files next to your inventory and nothing else is needed;
    otherwise pass `-e ops_vars_dir=/path/to/group_vars`.
 
-3. Provision servers:
+3. Provision servers (run playbooks from `infrastructure/`, where
+   `ansible.cfg` sets the roles path):
    ```bash
-   ansible-playbook -i ../ops-center-mgmt/inventories/production/hosts.yml playbooks/site.yml
+   cd ../ops-center/infrastructure
+   ansible-playbook -i ../../ops-center-mgmt/ansible/inventories/production/hosts.yml playbooks/site.yml
    ```
 
 4. Deploy projects:
    ```bash
    # Deploy all projects
-   ansible-playbook -i ../ops-center-mgmt/inventories/production/hosts.yml playbooks/deploy-all.yml
+   ansible-playbook -i ../../ops-center-mgmt/ansible/inventories/production/hosts.yml playbooks/deploy-all.yml
    
    # Deploy single project
-   ansible-playbook -i ../ops-center-mgmt/inventories/production/hosts.yml playbooks/deploy-project.yml -e project=ops_center
+   ansible-playbook -i ../../ops-center-mgmt/ansible/inventories/production/hosts.yml playbooks/deploy-project.yml -e project=ops_center
    ```
 
 5. Rolling deploy:
    ```bash
-   ansible-playbook -i ../ops-center-mgmt/inventories/production/hosts.yml playbooks/rolling-deploy.yml -e project=other_app
+   ansible-playbook -i ../../ops-center-mgmt/ansible/inventories/production/hosts.yml playbooks/rolling-deploy.yml -e project=other_app
    ```
 
 6. Maintenance mode:
    ```bash
    # Drain server1
-   ansible-playbook -i ../ops-center-mgmt/inventories/production/hosts.yml playbooks/maintenance.yml -e target=server1 -e state=drain
+   ansible-playbook -i ../../ops-center-mgmt/ansible/inventories/production/hosts.yml playbooks/maintenance.yml -e target=server1 -e state=drain
    
    # Perform maintenance...
    
    # Bring back online
-   ansible-playbook -i ../ops-center-mgmt/inventories/production/hosts.yml playbooks/maintenance.yml -e target=server1 -e state=ready
+   ansible-playbook -i ../../ops-center-mgmt/ansible/inventories/production/hosts.yml playbooks/maintenance.yml -e target=server1 -e state=ready
    ```
 
 ## Directory Structure
