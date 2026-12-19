@@ -20,6 +20,7 @@ vault_wireguard_private_key:
   server3: "CHANGEME"
 vault_secret_key_base: "CHANGEME"
 vault_token_signing_secret: "CHANGEME"
+vault_oauth2_signing_secret: "dev-only-oauth2-signing-secret-change-me"
 vault_cloak_keys: "CHANGEME"
 vault_cloak_key_retired_v1: "CHANGEME"
 vault_postmark_server_token: "CHANGEME"
