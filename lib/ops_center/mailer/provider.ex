@@ -84,7 +84,7 @@ defmodule OpsCenter.Mailer.Provider do
         nil
 
       address ->
-        unless address =~ ~r/^[^@\s]+@[^@\s]+\.[^@\s]+$/ do
+        if !(address =~ ~r/^[^@\s]+@[^@\s]+\.[^@\s]+$/) do
           raise ArgumentError, "MAIL_FROM_ADDRESS is not an email address"
         end
 

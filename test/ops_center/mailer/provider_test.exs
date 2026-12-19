@@ -8,6 +8,8 @@ defmodule OpsCenter.Mailer.ProviderTest do
 
   alias OpsCenter.Mailer.DisabledAdapter
   alias OpsCenter.Mailer.Provider
+  alias Swoosh.Adapters.Brevo
+  alias Swoosh.Adapters.Postmark
 
   describe "provider selection" do
     test "no provider key disables mail" do
@@ -21,7 +23,7 @@ defmodule OpsCenter.Mailer.ProviderTest do
 
     test "a Postmark token selects Postmark" do
       assert %{mailer: mailer} = Provider.from_env(%{"POSTMARK_SERVER_TOKEN" => "pm-test"})
-      assert mailer[:adapter] == Swoosh.Adapters.Postmark
+      assert mailer[:adapter] == Postmark
       assert mailer[:api_key] == "pm-test"
     end
 
@@ -29,7 +31,7 @@ defmodule OpsCenter.Mailer.ProviderTest do
       env = %{"BREVO_API_KEY" => "brevo-test", "MAIL_FROM_ADDRESS" => "ops@example.org"}
 
       assert %{mailer: mailer, from: {"OpsCenter", "ops@example.org"}} = Provider.from_env(env)
-      assert mailer[:adapter] == Swoosh.Adapters.Brevo
+      assert mailer[:adapter] == Brevo
       assert mailer[:api_key] == "brevo-test"
     end
 
@@ -56,10 +58,10 @@ defmodule OpsCenter.Mailer.ProviderTest do
       refute error.message =~ "pm-test"
 
       assert %{mailer: mailer} = Provider.from_env(Map.put(env, "MAIL_PROVIDER", "brevo"))
-      assert mailer[:adapter] == Swoosh.Adapters.Brevo
+      assert mailer[:adapter] == Brevo
 
       assert %{mailer: mailer} = Provider.from_env(Map.put(env, "MAIL_PROVIDER", "postmark"))
-      assert mailer[:adapter] == Swoosh.Adapters.Postmark
+      assert mailer[:adapter] == Postmark
     end
 
     test "MAIL_PROVIDER=none turns mail off even with a key" do
@@ -70,21 +72,31 @@ defmodule OpsCenter.Mailer.ProviderTest do
     test "MAIL_PROVIDER naming a provider without its key fails" do
       error =
         assert_raise ArgumentError, fn ->
-          Provider.from_env(%{"MAIL_PROVIDER" => "brevo", "MAIL_FROM_ADDRESS" => "ops@example.org"})
+          Provider.from_env(%{
+            "MAIL_PROVIDER" => "brevo",
+            "MAIL_FROM_ADDRESS" => "ops@example.org"
+          })
         end
 
       assert error.message =~ "BREVO_API_KEY"
     end
 
     test "an unknown MAIL_PROVIDER fails" do
-      error = assert_raise ArgumentError, fn -> Provider.from_env(%{"MAIL_PROVIDER" => "smtp"}) end
+      error =
+        assert_raise ArgumentError, fn -> Provider.from_env(%{"MAIL_PROVIDER" => "smtp"}) end
+
       assert error.message =~ "brevo, postmark, none"
     end
 
     test "MAIL_PROVIDER is case-insensitive" do
-      env = %{"BREVO_API_KEY" => "brevo-test", "MAIL_FROM_ADDRESS" => "ops@example.org", "MAIL_PROVIDER" => "Brevo"}
+      env = %{
+        "BREVO_API_KEY" => "brevo-test",
+        "MAIL_FROM_ADDRESS" => "ops@example.org",
+        "MAIL_PROVIDER" => "Brevo"
+      }
+
       assert %{mailer: mailer} = Provider.from_env(env)
-      assert mailer[:adapter] == Swoosh.Adapters.Brevo
+      assert mailer[:adapter] == Brevo
     end
   end
 
