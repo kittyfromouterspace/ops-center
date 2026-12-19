@@ -83,6 +83,7 @@
       - patroni # /usr/bin/patroni + patronictl; depends on python3-psycopg2
       - python3-pysyncobj # the raft backend — what `patroni[raft]` used to pull in
       - python3-yaml # read by the "Sync DCS config" task at the end of this role
+      - python3-cryptography # raft.password (pysyncobj encryption)
     state: present
     update_cache: true
 
