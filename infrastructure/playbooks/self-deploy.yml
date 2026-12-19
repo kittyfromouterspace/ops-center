@@ -89,7 +89,11 @@
         CLOAK_KEYS: "{{ vault_cloak_keys }}"
         TOKEN_SIGNING_SECRET: "{{ vault_token_signing_secret }}"
         PHX_HOST: "{{ projects.ops_center.domain }}"
-        POSTMARK_SERVER_TOKEN: "{{ vault_postmark_server_token }}"
+        POSTMARK_SERVER_TOKEN: "{{ vault_postmark_server_token | default('') }}"
+        BREVO_API_KEY: "{{ vault_brevo_api_key | default('') }}"
+        MAIL_PROVIDER: "{{ mail_provider | default('') }}"
+        MAIL_FROM_ADDRESS: "{{ mail_from_address | default('') }}"
+        MAIL_FROM_NAME: "{{ mail_from_name | default('OpsCenter') }}"
 
     - name: Restart ops_center service
       ansible.builtin.systemd:

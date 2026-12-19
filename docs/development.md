@@ -41,7 +41,10 @@ See `config/runtime.exs` for all production env vars. Key ones:
 | TOKEN_SIGNING_SECRET | AshAuthentication token signing |
 | CLOAK_KEY | Secret encryption key (base64-encoded 32 bytes) |
 | PHX_HOST | Public domain name |
-| POSTMARK_SERVER_TOKEN | Email delivery |
+| BREVO_API_KEY | Email through Brevo (optional; needs MAIL_FROM_ADDRESS) |
+| POSTMARK_SERVER_TOKEN | Email through Postmark (optional) |
+| MAIL_PROVIDER | `brevo`, `postmark` or `none`; required only when both keys are set |
+| MAIL_FROM_ADDRESS / MAIL_FROM_NAME | From of every mail (Brevo: a verified sender) |
 | GITHUB_WEBHOOK_SECRET | Webhook signature verification |
 | INTERNAL_API_TOKEN | Build Agent communication |
 | HOST_DAEMON_TOKEN | Host Daemon authentication |

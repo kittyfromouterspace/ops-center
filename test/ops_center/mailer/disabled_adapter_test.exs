@@ -32,6 +32,7 @@ defmodule OpsCenter.Mailer.DisabledAdapterTest do
     runtime = File.read!(Path.expand("../../../config/runtime.exs", __DIR__))
 
     refute runtime =~ "Missing environment variable `POSTMARK_SERVER_TOKEN`"
-    assert runtime =~ "OpsCenter.Mailer.DisabledAdapter"
+    assert runtime =~ "OpsCenter.Mailer.Provider.from_env"
+    assert %{mailer: [adapter: DisabledAdapter]} = OpsCenter.Mailer.Provider.from_env(%{})
   end
 end

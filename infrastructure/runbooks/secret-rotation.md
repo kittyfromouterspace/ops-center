@@ -130,9 +130,10 @@ Rotate by class, least risky first. Measured on 2026-11-25 for ops_center.
      a copy, and rotating first would break heartbeats fleet-wide.
    - `DB_PASSWORD`: `ALTER ROLE` on the Patroni leader + PgBouncer `userlist`
      + the secret, in that order. Schedule it with the database work.
-   - `GITHUB_CLIENT_SECRET`, `POSTMARK_SERVER_TOKEN`: issued by the vendor UI
-     (GitHub OAuth app settings, Postmark server tokens). An operator generates
-     the new value; set it with the staged-file recipe.
+   - `GITHUB_CLIENT_SECRET`, `POSTMARK_SERVER_TOKEN`, `BREVO_API_KEY`: issued
+     by the vendor UI (GitHub OAuth app settings, Postmark server tokens, Brevo
+     SMTP & API keys). An operator generates the new value; set it with the
+     staged-file recipe, then revoke the old key in the vendor UI.
    - `UPGRADE_AUTH_TOKEN` (`system/upgrade_auth_token`) is bound into five
      projects, so rotating it restarts all five.
 

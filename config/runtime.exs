@@ -289,15 +289,15 @@ if config_env() == :prod do
         []
       end
 
-  # Mail is optional: without a provider token OpsCenter runs and drops mail
-  # with a log line (OpsCenter.Mailer.DisabledAdapter). Password-reset and
-  # approval emails then do not arrive; admins are created with a release
-  # command instead.
-  mailer_config =
-    case System.get_env("POSTMARK_SERVER_TOKEN") do
-      token when token in [nil, ""] -> [adapter: OpsCenter.Mailer.DisabledAdapter]
-      token -> [adapter: Swoosh.Adapters.Postmark, api_key: token]
-    end
+  # Mail provider (Brevo, Postmark, or off) and From address, chosen from the
+  # environment: see OpsCenter.Mailer.Provider. Mail is optional: without a
+  # provider key OpsCenter runs and drops mail with a log line, so
+  # password-reset and approval emails do not arrive; admins are created with
+  # a release command instead.
+  %{mailer: mailer_config, from: mailer_from} =
+    OpsCenter.Mailer.Provider.from_env(System.get_env())
+
+  if mailer_from, do: config(:ops_center, mailer_from: mailer_from)
 
   vlogs_remote =
     case System.get_env("VICTORIALOGS_REMOTE_ENDPOINTS") do

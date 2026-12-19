@@ -44,9 +44,23 @@ if config_env() == :prod do
   # B-170: VictoriaMetrics / Prometheus query path retired — host metrics now
   # arrive on the fusebox bare-metal heartbeat.
 
-  config :ops_center, OpsCenter.Mailer,
-    adapter: Swoosh.Adapters.Postmark,
-    api_key: System.get_env("POSTMARK_SERVER_TOKEN") || "{{ vault_postmark_server_token }}"
+  # Mail provider and From address: see OpsCenter.Mailer.Provider. Inventory
+  # values are the defaults; a non-empty environment variable overrides them.
+  mail_env =
+    Map.merge(
+      %{
+        "BREVO_API_KEY" => "{{ vault_brevo_api_key | default('') }}",
+        "POSTMARK_SERVER_TOKEN" => "{{ vault_postmark_server_token | default('') }}",
+        "MAIL_PROVIDER" => "{{ mail_provider | default('') }}",
+        "MAIL_FROM_ADDRESS" => "{{ mail_from_address | default('') }}",
+        "MAIL_FROM_NAME" => "{{ mail_from_name | default('OpsCenter') }}"
+      },
+      System.get_env() |> Map.reject(fn {_k, v} -> v == "" end)
+    )
+
+  %{mailer: mailer_config, from: mailer_from} = OpsCenter.Mailer.Provider.from_env(mail_env)
+  config :ops_center, OpsCenter.Mailer, mailer_config
+  if mailer_from, do: config(:ops_center, mailer_from: mailer_from)
 
   config :ops_center, OpsCenter.Infrastructure.AnsibleRunner,
     infrastructure_path: System.get_env("INFRASTRUCTURE_PATH", "/home/ops_center/ops_center/infrastructure"),

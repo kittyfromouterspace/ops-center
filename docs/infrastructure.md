@@ -395,7 +395,7 @@ infrastructure/
 Encrypted with `ansible-vault` in `<inventory>/group_vars/vault.yml`:
 - PostgreSQL user passwords
 - SECRET_KEY_BASE, TOKEN_SIGNING_SECRET, CLOAK_KEY
-- POSTMARK_SERVER_TOKEN
+- Mail provider key, optional: `vault_brevo_api_key` (Brevo) or `vault_postmark_server_token` (Postmark). Without one, mail is off. See `OpsCenter.Mailer.Provider`.
 - GitHub webhook secret
 - Tarsnap key
 - Internal API token, Host Daemon token

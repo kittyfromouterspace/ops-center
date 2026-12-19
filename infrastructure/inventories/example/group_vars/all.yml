@@ -162,6 +162,15 @@ mgmt_host_ips:
   server2: "10.80.2.1"
 
 letsencrypt_email: "admin@example.org"
+# Transactional mail (password reset, sign-in links, alerts). Optional: with
+# no provider key in the vault, mail is off and OpsCenter still runs.
+#   Brevo:    set vault_brevo_api_key and mail_from_address (a sender
+#             verified in your Brevo account).
+#   Postmark: set vault_postmark_server_token.
+# With both keys set, mail_provider ("brevo", "postmark" or "none") picks one.
+mail_provider: ""
+mail_from_address: ""             # e.g. "ops@example.org"
+mail_from_name: "OpsCenter"
 ops_center_vm_ip: "172.20.1.12"
 build_vm_ip: "172.20.1.11"
 # GitHub organisation that owns your project repos (deploy keys, build clones).
