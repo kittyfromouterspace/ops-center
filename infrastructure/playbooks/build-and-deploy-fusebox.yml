@@ -265,6 +265,11 @@
         rm -rf /opt/fusebox-next
         mkdir -p /opt/fusebox-next
         tar xzf /tmp/fusebox-release.tar.gz --strip-components=1 -C /opt/fusebox-next
+        # Runtime dirs the fusebox role creates inside the install dir. The
+        # release tarball has neither, so without this every swap drops them
+        # (fusebox-ctl doctor: "/opt/fusebox/tmp not writable by fusebox").
+        install -d -m 0750 /opt/fusebox-next/tmp
+        install -d -m 0700 /opt/fusebox-next/.ssh
         chown -R fusebox:fusebox /opt/fusebox-next
 
         # Verify .beam bytecode files (FOR1 magic = 0x464F5231)
