@@ -6,6 +6,82 @@
 # the measurement. Hosts with no `floating_ip` in the inventory are skipped, so
 # the role is safe to include fleet-wide before every box has one.
 
+# systemd-networkd removes addresses it did not configure whenever it restarts
+# or reconfigures the link (e.g. the networkd restart in bringup-new-server-vm
+# that creates fc-bridge). An address bound by the oneshot unit below is then
+# silently gone while the unit still reports "active". When networkd manages
+# the interface, declare the address in a drop-in for its .network file instead,
+# so every networkd (re)start re-applies it. The oneshot stays for hosts whose
+# interface networkd does not manage.
+- name: Find the networkd .network file managing the floating-IP interface
+  ansible.builtin.shell: |
+    set -o pipefail
+    networkctl status {{ floating_ip_iface }} --no-pager 2>/dev/null |
+      awk -F': ' '/Network File:/ {print $2; exit}'
+  args:
+    executable: /bin/bash
+  register: floating_ip_network_file
+  changed_when: false
+  failed_when: false
+  check_mode: false
+  tags: [floating_ip, provision]
+
+- name: Note whether networkd manages the interface
+  ansible.builtin.set_fact:
+    floating_ip_networkd_file: >-
+      {{ (floating_ip_network_file.stdout | default('') | trim)
+         if ((floating_ip_network_file.stdout | default('') | trim) is match('^/(etc|run)/systemd/network/'))
+         else '' }}
+  tags: [floating_ip, provision]
+
+- name: Retire the oneshot bind unit where networkd owns the address
+  ansible.builtin.systemd_service:
+    name: floating-ip
+    enabled: false
+    state: stopped
+  when: floating_ip_networkd_file | length > 0
+  failed_when: false
+  tags: [floating_ip, provision]
+
+- name: Ensure the networkd drop-in directory exists
+  ansible.builtin.file:
+    path: "/etc/systemd/network/{{ floating_ip_networkd_file | basename }}.d"
+    state: directory
+    mode: "0755"
+  when: floating_ip_networkd_file | length > 0
+  tags: [floating_ip, provision]
+
+- name: Declare the floating IP in a networkd drop-in
+  ansible.builtin.copy:
+    dest: "/etc/systemd/network/{{ floating_ip_networkd_file | basename }}.d/60-floating-ip.conf"
+    content: |
+      # Managed by Ansible (roles/floating_ip).
+      [Network]
+      Address={{ floating_ip }}/32
+    owner: root
+    group: root
+    mode: "0644"
+  when:
+    - floating_ip | default('') | length > 0
+    - floating_ip_networkd_file | length > 0
+  register: floating_ip_dropin
+  tags: [floating_ip, provision]
+
+- name: Remove the networkd drop-in where the inventory no longer declares an IP
+  ansible.builtin.file:
+    path: "/etc/systemd/network/{{ floating_ip_networkd_file | basename }}.d/60-floating-ip.conf"
+    state: absent
+  when:
+    - floating_ip | default('') | length == 0
+    - floating_ip_networkd_file | length > 0
+  register: floating_ip_dropin_removed
+  tags: [floating_ip, provision]
+
+- name: Apply the networkd change to the interface
+  ansible.builtin.command: networkctl reload
+  when: (floating_ip_dropin is changed) or (floating_ip_dropin_removed is changed)
+  tags: [floating_ip, provision]
+
 - name: Install the floating-IP bind unit
   ansible.builtin.template:
     src: floating-ip.service.j2
@@ -13,7 +89,9 @@
     owner: root
     group: root
     mode: "0644"
-  when: floating_ip | default('') | length > 0
+  when:
+    - floating_ip | default('') | length > 0
+    - floating_ip_networkd_file | length == 0
   notify: Restart floating-ip
   tags: [floating_ip, provision]
 
@@ -23,7 +101,9 @@
     enabled: true
     state: started
     daemon_reload: true
-  when: floating_ip | default('') | length > 0
+  when:
+    - floating_ip | default('') | length > 0
+    - floating_ip_networkd_file | length == 0
   tags: [floating_ip, provision]
 
 # A host that HAD a floating IP and no longer declares one must release it,

@@ -19,7 +19,7 @@
 # Root is NOT touched here: PermitRootLogin stays `without-password` until
 # H9-P4 (B-2830), which flips it under the B-119 transition discipline.
 
-host_admins_api_url: "https://ops-center.example.com/api/internal/host-admins"
+host_admins_api_url: "{{ (ops_center_url | default('https://ops-center.example.com')) ~ '/api/internal/host-admins' }}"
 host_admins_group: "ops-admin"
 host_admins_agent_user: "ops-agent"
 host_admins_shell: "/bin/bash"

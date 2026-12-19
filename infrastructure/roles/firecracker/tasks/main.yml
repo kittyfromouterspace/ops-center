@@ -103,6 +103,10 @@
     - "{{ firecracker_instance_dir }}"
     - /var/lib/firecracker/images
     - /var/lib/firecracker/releases
+    # Fusebox's content-addressed artifact store (ControlPlane @artifact_dir_default).
+    # Often its own dataset (root-owned at creation); FileTransfer runs as
+    # fusebox and must create <slug>/ under it on every receiving peer.
+    - /var/lib/firecracker/artifacts
 
 - name: Create Firecracker socket directory (writable by app user)
   ansible.builtin.file:
