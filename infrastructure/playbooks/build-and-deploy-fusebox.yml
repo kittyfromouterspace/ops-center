@@ -305,7 +305,11 @@
         echo "Integrity OK: all .beam files and ERTS binary valid"
 
         # Atomic swap: save previous for rollback, then rename staging into place
+        # Drop the older -prev first: with an existing target directory, mv
+        # nests the release inside it (/opt/fusebox-prev/fusebox), which breaks
+        # ExecStartPre rollback and makes the next deploy fail outright.
         if [ -d /opt/fusebox ]; then
+          rm -rf /opt/fusebox-prev
           mv /opt/fusebox /opt/fusebox-prev
         fi
         mv /opt/fusebox-next /opt/fusebox
