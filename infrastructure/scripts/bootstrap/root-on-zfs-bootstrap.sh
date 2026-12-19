@@ -290,7 +290,7 @@ phase_finish() {
   umount -lf "$MNT/boot" 2>/dev/null || true
   zpool export -a || die "export failed: check for busy mounts"
   log "Done. Reboot out of the rescue system and boot from disk."
-  echo "Some rescue systems (seen on Hetzner) hang on a normal reboot after this:"
+  echo "Some rescue systems hang on a normal reboot after this:"
   echo "network up, sshd gone, the disk never booted. Force it instead:"
   echo "  sync; echo 1 > /proc/sys/kernel/sysrq; echo b > /proc/sysrq-trigger"
 }
