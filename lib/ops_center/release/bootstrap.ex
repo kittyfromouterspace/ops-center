@@ -58,6 +58,7 @@ defmodule OpsCenter.Release.Bootstrap do
 
   @doc """
   Registers a fleet host, or updates its address if it is already registered.
+  A new host starts `:online`; an existing host keeps its status.
 
   The mesh (WireGuard) address comes from `OpsCenter.Topology` for the name.
   Options: `ip_address:` (required, the host's public address), `host_type:`
@@ -77,7 +78,7 @@ defmodule OpsCenter.Release.Bootstrap do
 
     result =
       case Server |> Ash.Query.filter(name == ^name) |> Ash.read_one(authorize?: false) do
-        {:ok, nil} -> Server.create(attrs, authorize?: false)
+        {:ok, nil} -> Server.create(Map.put(attrs, :status, :online), authorize?: false)
         {:ok, server} -> Server.update(server, attrs, authorize?: false)
         {:error, _} = error -> error
       end

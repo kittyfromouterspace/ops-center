@@ -293,7 +293,7 @@
     path: /etc/sysctl.conf
     regexp: '^\s*net\.bridge\.bridge-nf-call-(iptables|ip6tables|arptables)\s*='
     state: absent
-  notify: apply sysctl
+  notify: apply sysctl after legacy cleanup
 
 # Belt: warn loudly if br_netfilter manages to load despite the blacklist.
 # The blacklist takes effect for new modprobe attempts; if the module was

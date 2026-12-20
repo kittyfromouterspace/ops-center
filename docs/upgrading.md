@@ -22,6 +22,18 @@ A pre-v1.1.0 installation cannot be upgraded in place. Either:
 
 Back up the database before either path.
 
+## v1.1.1
+
+No database migrations. The Elixir libraries stay at v1.1.0.
+
+- Release tags are signed from this version on: see `release-signing.md`.
+- Run the `falco` role before upgrading ops-center-host. The drift scan now
+  really compares `nftables.conf` and `sshd_config`, so outdated reference
+  copies are reported as `host_config_drift`. The role also removes a
+  world-readable copy of `wg0.conf`. If other people or services have accounts
+  on your hosts, rotate the WireGuard keys.
+- Outgoing mail can read its key and sender from the secret store.
+
 ## Later releases
 
 New schema changes ship as ordinary migrations after the baseline; never edit

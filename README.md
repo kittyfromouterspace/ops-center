@@ -70,8 +70,8 @@ playbooks under `infrastructure/runbooks/`.
 
 ## Status & licence
 
-Current release: **v1.1.0** (see `docs/upgrading.md` when coming from an
-earlier version). Apache-2.0 — see `LICENSE` and `NOTICE`.
+Current release: **v1.1.1** (see `docs/upgrading.md` when coming from an
+earlier version, and `docs/release-signing.md` to verify a tag). Apache-2.0 — see `LICENSE` and `NOTICE`.
 
 OpsCenter is distributed as source only: there are no prebuilt binaries,
 images or GitHub releases, and no hosted CI. Every installation builds its

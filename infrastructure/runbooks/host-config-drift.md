@@ -17,10 +17,9 @@ An on-disk configuration file no longer matches its Ansible-declared reference c
 # Show drift details
 diff /etc/nftables.conf /etc/fusebox/security/declared_state/nftables.conf
 diff /etc/ssh/sshd_config /etc/fusebox/security/declared_state/sshd_config
-diff /etc/wireguard/wg0.conf /etc/fusebox/security/declared_state/wg0.conf
 
 # Check file permissions and ownership
-ls -la /etc/nftables.conf /etc/ssh/sshd_config /etc/wireguard/wg0.conf
+ls -la /etc/nftables.conf /etc/ssh/sshd_config
 ```
 
 ## Remediation

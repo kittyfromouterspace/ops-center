@@ -54,6 +54,7 @@ defmodule OpsCenter.Release.BootstrapTest do
       assert {:ok, server} = Bootstrap.register_server("server1", ip_address: "192.0.2.10")
       assert server.name == "server1"
       assert server.host_type == :server
+      assert server.status == :online
       assert server.ip_address == "192.0.2.10"
       assert server.wireguard_ip == OpsCenter.Topology.wireguard_ip("server1")
     end
@@ -64,6 +65,14 @@ defmodule OpsCenter.Release.BootstrapTest do
 
       assert server.host_type == :vm
       assert server.wireguard_ip == OpsCenter.Topology.wireguard_ip("server3")
+    end
+
+    test "keeps the status an operator set" do
+      {:ok, server} = Bootstrap.register_server("server2", ip_address: "192.0.2.20")
+      {:ok, _} = Server.update(server, %{status: :maintenance}, authorize?: false)
+
+      assert {:ok, server} = Bootstrap.register_server("server2", ip_address: "192.0.2.21")
+      assert server.status == :maintenance
     end
 
     test "is idempotent: a second call updates the address instead of failing" do

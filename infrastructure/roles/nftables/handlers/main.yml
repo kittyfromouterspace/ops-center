@@ -2,11 +2,10 @@
 - name: reload nftables
   ansible.builtin.command: nft -f /etc/nftables.conf
 
-# Triggered only by the legacy-sysctl-conf cleanup task in this role. The
-# steady-state owner of `apply sysctl` is roles/host-network-params, but
-# this role also writes to /etc/sysctl.conf (legacy cleanup), so it needs
-# its own handler to flush those edits.
-- name: apply sysctl
+# Triggered only by the legacy-sysctl-conf cleanup task in this role. Handler
+# names are global to a play: sharing `apply sysctl` with
+# roles/host-network-params made one of the two silently replace the other.
+- name: apply sysctl after legacy cleanup
   ansible.builtin.command: sysctl --system
   changed_when: true
 

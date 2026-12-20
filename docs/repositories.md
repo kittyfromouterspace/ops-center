@@ -188,13 +188,13 @@ OpsCenter is also a tenant project — it deploys via its own pipeline. The watc
 
 ## Repository status snapshot
 
-As of v1.1.0 (2026-12-18):
+As of v1.1.1 (2026-12-20). Repos without changes keep their v1.1.0 tag:
 
 | Repo | Branch | Release | Lifecycle |
 |---|---|---|---|
-| ops-center | main | `v1.1.0` | **active** |
-| ops-center-builder | main | `v1.1.0` | **active** |
-| ops-center-host | main | `v1.1.0` | **active** |
+| ops-center | main | `v1.1.1` | **active** |
+| ops-center-builder | main | `v1.1.1` | **active** |
+| ops-center-host | main | `v1.1.1` | **active** |
 | opscenter-runtime | main | `v1.1.0` | **active** |
 | ops-center-ui | main | `v1.1.0` | **active** |
 | ops-center-mgmt | main | `v1.1.0` (template) | **active** (fork per organisation) |

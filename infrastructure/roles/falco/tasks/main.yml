@@ -183,8 +183,7 @@
       loop:
         - { name: "nftables.conf", live: "/etc/nftables.conf" }
         - { name: "sshd_config", live: "/etc/ssh/sshd_config" }
-        - { name: "wg0.conf", live: "/etc/wireguard/wg0.conf" }
-        # B-851: both Falco rule files. Unlike the three above — whose declared
+        # B-851: both Falco rule files. Unlike the two above — whose declared
         # reference is a snapshot of whatever was live at the last Ansible run —
         # these two are deployed BY this role, so the reference is the repo's own
         # content. That makes drift here mean "somebody or something changed the
@@ -193,6 +192,13 @@
         - { name: "falco_rules.yaml", live: "/etc/falco/falco_rules.yaml" }
         - { name: "falco-firecracker-host.yaml", live: "{{ falco_rules_dir }}/firecracker-host.yaml" }
       failed_when: false
+
+    # Earlier versions copied wg0.conf here, world-readable and with the host's
+    # WireGuard private key in it.
+    - name: Remove the old copy of the WireGuard config
+      ansible.builtin.file:
+        path: "{{ fusebox_declared_state_dir }}/wg0.conf"
+        state: absent
 
     - name: Write FIM baseline version stamp
       ansible.builtin.copy:
