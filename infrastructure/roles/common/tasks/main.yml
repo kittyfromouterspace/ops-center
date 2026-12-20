@@ -101,7 +101,11 @@
     name: ops-passwordless
     state: present
     user: ops
-    runas: root
+    # ALL, not root: playbooks use become_user (e.g. postgres in
+    # create-databases.yml), which sudo refuses without a password under
+    # (root). ops can already become root, and root can become anyone, so
+    # this grants nothing new.
+    runas: ALL
     commands: ALL
     nopassword: true
   ignore_errors: yes

@@ -240,7 +240,7 @@ phase_configure() {
   cp /root/.ssh/authorized_keys "$MNT/root/.ssh/authorized_keys" 2>/dev/null || true
   chmod 700 "$MNT/root/.ssh"
 
-  local base_pkgs="systemd-sysv locales ca-certificates curl gdisk dosfstools sudo python3 openssh-server grub-pc"
+  local base_pkgs="systemd-sysv locales ca-certificates curl gdisk dosfstools sudo python3 openssh-server grub-pc iproute2 iputils-ping systemd-timesyncd cron logrotate less acl"
   local kernel_pkgs zfs_install network_setup
   if [ "$DISTRO" = debian ]; then
     kernel_pkgs="linux-image-amd64 linux-headers-amd64"
@@ -290,6 +290,9 @@ phase_finish() {
   umount -lf "$MNT/boot" 2>/dev/null || true
   zpool export -a || die "export failed: check for busy mounts"
   log "Done. Reboot out of the rescue system and boot from disk."
+  echo "Some rescue systems hang on a normal reboot after this:"
+  echo "network up, sshd gone, the disk never booted. Force it instead:"
+  echo "  sync; echo 1 > /proc/sys/kernel/sysrq; echo b > /proc/sysrq-trigger"
 }
 
 case "${1:-}" in

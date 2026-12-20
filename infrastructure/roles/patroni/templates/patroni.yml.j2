@@ -15,6 +15,16 @@ restapi:
 raft:
   data_dir: /var/lib/patroni/raft
   self_addr: "{{ wireguard_ip }}:{{ patroni_raft_port | default(5010) }}"
+  # Listen on the mesh address only. Unset, pysyncobj binds 0.0.0.0, which
+  # exposes raft on every interface of a host without a host firewall (a
+  # db_voter gets none from harden.yml or the site.yml nftables play).
+  bind_addr: "{{ patroni_raft_bind_addr | default(wireguard_ip ~ ':' ~ (patroni_raft_port | default(5010))) }}"
+{% if (vault_patroni_raft_password | default('')) | length > 0 %}
+  # Authenticates and encrypts raft traffic (pysyncobj, needs python3-cryptography).
+  # All members must share it: enable it on a live cluster with
+  # `patronictl pause`, apply to every member at once, then `resume`.
+  password: {{ vault_patroni_raft_password | to_json }}
+{% endif %}
   partner_addrs:
 {# B-168: subtract the `decommissioned` group so the raft is the live 3-node set #}
 {# (s3/s4/s5). The dead s1/s2 in partner_addrs made it a 5-node raft needing 3 of #}

@@ -83,6 +83,7 @@
       - patroni # /usr/bin/patroni + patronictl; depends on python3-psycopg2
       - python3-pysyncobj # the raft backend — what `patroni[raft]` used to pull in
       - python3-yaml # read by the "Sync DCS config" task at the end of this role
+      - python3-cryptography # raft.password (pysyncobj encryption)
     state: present
     update_cache: true
 
@@ -100,6 +101,11 @@
     name: patroni
     enabled: yes
     state: started
+    # A fresh host has the deb's /usr/lib unit loaded (ConditionPathExists=
+    # /etc/patroni/config.yml, which we never write). The "Reload systemd"
+    # handler only fires at the end of the play, so without this the start
+    # uses the stale unit and is silently skipped.
+    daemon_reload: true
 
 - name: Wait for Patroni to be ready
   ansible.builtin.wait_for:

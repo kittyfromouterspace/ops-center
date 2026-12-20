@@ -59,20 +59,18 @@ defmodule OpsCenter.Repo.Migrations.BaselineV11 do
   end
 
   defp create_schema do
+    # No COMMENT ON EXTENSION (pg_dump emits it): only the extension owner may
+    # run it. pgvector is not a trusted extension, so the provisioning
+    # superuser creates it (create-databases.yml, postgresql_extensions) and
+    # the application role can never own it; the comment then aborted the
+    # first migration with "must be owner of extension vector". Databases that
+    # already ran this baseline skip it, so they are unaffected.
     execute(~S"""
     CREATE EXTENSION IF NOT EXISTS citext WITH SCHEMA public
     """)
 
     execute(~S"""
-    COMMENT ON EXTENSION citext IS 'data type for case-insensitive character strings'
-    """)
-
-    execute(~S"""
     CREATE EXTENSION IF NOT EXISTS vector WITH SCHEMA public
-    """)
-
-    execute(~S"""
-    COMMENT ON EXTENSION vector IS 'vector data type and ivfflat and hnsw access methods'
     """)
 
     execute(~S"""

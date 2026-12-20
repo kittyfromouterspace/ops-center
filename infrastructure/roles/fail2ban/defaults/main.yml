@@ -3,3 +3,9 @@ fail2ban_ssh_port: "{{ ssh_port | default(22) }}"
 fail2ban_max_retry: 5
 fail2ban_bantime: 3600
 fail2ban_findtime: 600
+# Addresses fail2ban never bans (beyond localhost). The allports action blocks
+# every protocol, so an operator who mistypes a few logins from the admin
+# network also loses HTTPS to the host for bantime. List the admin source(s)
+# here, e.g. the sshd AllowUsers source and the mesh.
+fail2ban_ignore_ips: []
+

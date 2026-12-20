@@ -50,6 +50,7 @@ Usage:
                         [--absent-for S] [--raft-replied {yes,no}]
                                              # print the decision only (tests)
   patroni-raft-watchdog --journal-age-of DIR # the journal age it would use
+  patroni-raft-watchdog --raft-status-of YML # the raft probe alone (tests)
 """
 
 import glob
@@ -107,16 +108,22 @@ def decide(journal_age_s, listed_status, since_restart_s, active, absent_for_s=N
     return "restart", f"WEDGED: {absent} from the majority view, {why}"
 
 
-def load_config():
+def load_config(path=PATRONI_YML):
     import yaml  # python3-yaml ships with patroni
 
-    with open(PATRONI_YML) as f:
+    with open(path) as f:
         cfg = yaml.safe_load(f)
     raft = cfg.get("raft", {})
     addrs = [raft.get("self_addr", "")] + list(raft.get("partner_addrs") or [])
     hosts = sorted({a.rsplit(":", 1)[0] for a in addrs if a})
     voters = [f"http://{h}:{REST_PORT}" for h in hosts]
-    return cfg["name"], raft.get("data_dir", "/var/lib/patroni/raft"), voters, raft.get("self_addr", "")
+    return (
+        cfg["name"],
+        raft.get("data_dir", "/var/lib/patroni/raft"),
+        voters,
+        raft.get("self_addr", ""),
+        raft.get("password") or None,
+    )
 
 
 def journal_age(data_dir, now):
@@ -155,21 +162,41 @@ def absent_for(listed_status, now):
         return 0.0
 
 
-def raft_status(self_addr):
-    """(replied, summary) from `syncobj_admin -status` on this node's raft port.
+def raft_status(self_addr, password=None):
+    """(replied, summary) from a raft `status` on this node's raft port.
     The summary is the evidence that was missing on 2026-11-08: who leads
-    raft, which partners are connected (2 = connected), and commit lag."""
-    try:
-        out = subprocess.run(
-            ["syncobj_admin", "-conn", self_addr, "-status"], capture_output=True, text=True, timeout=5
-        ).stdout
-    except FileNotFoundError:
-        return True, "syncobj_admin not installed"
-    except subprocess.TimeoutExpired:
-        return False, "syncobj_admin: no reply in 5s"
-    st = dict(line.split(": ", 1) for line in out.splitlines() if ": " in line)
-    if "leader" not in st:
-        return False, "syncobj_admin: no status"
+    raft, which partners are connected (2 = connected), and commit lag.
+
+    With raft.password set, an unauthenticated probe never gets an answer and
+    a healthy raft would read as dead. Ask in-process through pysyncobj's own
+    TcpUtility then: `syncobj_admin -pass` would put the password on a command
+    line, readable by every local user through ps."""
+    if password:
+        try:
+            from pysyncobj.utility import TcpUtility, UtilityException
+        except ImportError:
+            return True, "pysyncobj not importable; raft not probed"
+        try:
+            raw = TcpUtility(password=password, timeout=5).executeCommand(self_addr, ["status"])
+        except UtilityException:
+            return False, "raft: no reply in 5s"
+        except Exception as e:  # never crash the check on a probe error
+            return False, f"raft: probe failed ({type(e).__name__})"
+        st = {str(k): str(v) for k, v in (raw or {}).items()} if isinstance(raw, dict) else {}
+        if "leader" not in st:
+            return False, "raft: no status"
+    else:
+        try:
+            out = subprocess.run(
+                ["syncobj_admin", "-conn", self_addr, "-status"], capture_output=True, text=True, timeout=5
+            ).stdout
+        except FileNotFoundError:
+            return True, "syncobj_admin not installed"
+        except subprocess.TimeoutExpired:
+            return False, "syncobj_admin: no reply in 5s"
+        st = dict(line.split(": ", 1) for line in out.splitlines() if ": " in line)
+        if "leader" not in st:
+            return False, "syncobj_admin: no status"
     partners = ",".join(
         f"{k.rsplit('_', 1)[-1].split(':')[0]}={v}" for k, v in sorted(st.items()) if k.startswith("partner_node_status")
     )
@@ -218,6 +245,12 @@ def main(argv):
         print(f"{action}: {reason}")
         return 0
 
+    if argv[:1] == ["--raft-status-of"] and len(argv) == 2:
+        _name, _data_dir, _voters, self_addr, password = load_config(argv[1])
+        replied, summary = raft_status(self_addr, password)
+        print(f"{'yes' if replied else 'no'}: {summary}")
+        return 0
+
     if argv[:1] == ["--journal-age-of"] and len(argv) == 2:
         age = journal_age(argv[1], time.time())
         print("none" if age is None else int(age))
@@ -225,7 +258,7 @@ def main(argv):
 
     now = time.time()
     active = subprocess.run(["systemctl", "is-active", "--quiet", "patroni"]).returncode == 0
-    name, data_dir, voters, self_addr = load_config()
+    name, data_dir, voters, self_addr, raft_password = load_config()
     # Capture the helper's explanation: it is only worth logging when something
     # is off. Letting it through printed one line per host per minute while
     # healthy.
@@ -236,7 +269,7 @@ def main(argv):
     af = absent_for(listed_status, now)
     # Only ask raft when something is already off: it is an extra TCP round
     # trip per minute on a healthy member otherwise.
-    replied, raft = (True, "") if listed_status == 0 else raft_status(self_addr)
+    replied, raft = (True, "") if listed_status == 0 else raft_status(self_addr, raft_password)
     action, reason = decide(ja, listed_status, since_restart(now), active, af, replied)
 
     if action == "none":

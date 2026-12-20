@@ -115,6 +115,49 @@ defmodule OpsCenter.Infrastructure.PatroniRaftWatchdogTest do
     end
   end
 
+  describe "raft probe" do
+    # With raft.password set, an unauthenticated `syncobj_admin -status` never
+    # gets an answer, so the watchdog would read a healthy raft as dead and
+    # restart patroni. It must authenticate, and in-process: a `-pass` argv
+    # would expose the password to every local user through ps.
+    defp probe(dir, raft) do
+      bin = Path.join(dir, "bin")
+      File.mkdir_p!(bin)
+      marker = Path.join(dir, "syncobj_admin_called")
+      fake = Path.join(bin, "syncobj_admin")
+      File.write!(fake, "#!/bin/sh\necho \"$@\" > '#{marker}'\n")
+      File.chmod!(fake, 0o755)
+
+      yml = Path.join(dir, "patroni.yml")
+      File.write!(yml, Jason.encode!(%{"name" => "server9", "raft" => raft}))
+
+      {out, 0} =
+        System.cmd("python3", ["-I", @watchdog, "--raft-status-of", yml],
+          env: [{"PATH", bin <> ":" <> System.get_env("PATH", "")}]
+        )
+
+      {out, File.exists?(marker)}
+    end
+
+    @tag :tmp_dir
+    test "a password-protected raft is never probed through a command line", %{tmp_dir: dir} do
+      {out, called?} =
+        probe(dir, %{"self_addr" => "127.0.0.1:1", "password" => "s3cret-raft-pass"})
+
+      refute called?
+      refute out =~ "s3cret-raft-pass"
+      assert out =~ ~r/^(yes|no): /
+    end
+
+    @tag :tmp_dir
+    test "without a password it still asks syncobj_admin", %{tmp_dir: dir} do
+      {out, called?} = probe(dir, %{"self_addr" => "127.0.0.1:1"})
+
+      assert called?
+      assert out =~ ~r/^no: syncobj_admin: no status/
+    end
+  end
+
   describe "--listed parity with Patroni.quorum/2" do
     defp member(name, role, host), do: %{"name" => name, "role" => role, "state" => "streaming", "host" => host}
 
