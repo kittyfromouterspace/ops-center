@@ -28,11 +28,13 @@ defmodule OpsCenter.Mailer.DisabledAdapterTest do
     refute log =~ "person@example.com"
   end
 
-  test "runtime.exs falls back to the disabled adapter instead of raising" do
+  test "runtime.exs falls back to the secret store instead of raising" do
     runtime = File.read!(Path.expand("../../../config/runtime.exs", __DIR__))
 
     refute runtime =~ "Missing environment variable `POSTMARK_SERVER_TOKEN`"
     assert runtime =~ "OpsCenter.Mailer.Provider.from_env"
-    assert %{mailer: [adapter: DisabledAdapter]} = OpsCenter.Mailer.Provider.from_env(%{})
+
+    assert %{mailer: [adapter: OpsCenter.Mailer.SecretStoreAdapter]} =
+             OpsCenter.Mailer.Provider.from_env(%{})
   end
 end

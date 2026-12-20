@@ -8,17 +8,18 @@ defmodule OpsCenter.Mailer.ProviderTest do
 
   alias OpsCenter.Mailer.DisabledAdapter
   alias OpsCenter.Mailer.Provider
+  alias OpsCenter.Mailer.SecretStoreAdapter
   alias Swoosh.Adapters.Brevo
   alias Swoosh.Adapters.Postmark
 
   describe "provider selection" do
-    test "no provider key disables mail" do
-      assert %{mailer: [adapter: DisabledAdapter], from: nil} = Provider.from_env(%{})
+    test "no provider key reads the secret store" do
+      assert %{mailer: [adapter: SecretStoreAdapter], from: nil} = Provider.from_env(%{})
     end
 
     test "empty values count as unset" do
       env = %{"BREVO_API_KEY" => "", "POSTMARK_SERVER_TOKEN" => "", "MAIL_FROM_ADDRESS" => ""}
-      assert %{mailer: [adapter: DisabledAdapter], from: nil} = Provider.from_env(env)
+      assert %{mailer: [adapter: SecretStoreAdapter], from: nil} = Provider.from_env(env)
     end
 
     test "a Postmark token selects Postmark" do

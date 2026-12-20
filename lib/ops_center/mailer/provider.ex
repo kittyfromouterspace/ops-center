@@ -7,10 +7,12 @@ defmodule OpsCenter.Mailer.Provider do
     * `BREVO_API_KEY`: send through Brevo (`Swoosh.Adapters.Brevo`). Needs
       `MAIL_FROM_ADDRESS`, a sender verified in the Brevo account.
     * `POSTMARK_SERVER_TOKEN`: send through Postmark.
-    * neither: mail is off (`OpsCenter.Mailer.DisabledAdapter`), and the
-      installation still boots.
+    * neither: the key and sender come from the secret store
+      (`OpsCenter.Mailer.SecretStoreAdapter`); with no key there either, mail
+      is off and the installation still boots.
     * `MAIL_PROVIDER` (`brevo`, `postmark` or `none`): picks one explicitly.
-      Required when both keys are set.
+      Required when both keys are set. `none` turns mail off, whatever the
+      secret store holds.
     * `MAIL_FROM_ADDRESS` and optionally `MAIL_FROM_NAME` (default
       "OpsCenter"): the From of every mail, see `OpsCenter.Site.mailer_from/0`.
 
@@ -19,6 +21,7 @@ defmodule OpsCenter.Mailer.Provider do
   """
 
   alias OpsCenter.Mailer.DisabledAdapter
+  alias OpsCenter.Mailer.SecretStoreAdapter
 
   @providers ~w(brevo postmark none)
   @default_from_name "OpsCenter"
@@ -48,7 +51,7 @@ defmodule OpsCenter.Mailer.Provider do
         :postmark
 
       nil ->
-        :none
+        :secret_store
 
       name ->
         explicit(String.downcase(name))
@@ -61,6 +64,7 @@ defmodule OpsCenter.Mailer.Provider do
     raise ArgumentError, "MAIL_PROVIDER must be one of: #{Enum.join(@providers, ", ")}"
   end
 
+  defp mailer(:secret_store, _env, _from), do: [adapter: SecretStoreAdapter]
   defp mailer(:none, _env, _from), do: [adapter: DisabledAdapter]
 
   defp mailer(:postmark, env, _from) do
