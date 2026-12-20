@@ -9,12 +9,15 @@ host agent from the install's own builder, like every other project.
 - The builder has built `fusebox` at the release tag: a `ready` build artifact
   exists (Platform → Fusebox → Builds).
 - **The builder links against musl.** The hosts are glibc, so every host that
-  runs the agent needs the musl runtime libraries in `/lib/x86_64-linux-musl`.
-  The `musl` apt package provides only `libc.so`. Set
-  `fusebox_release_libc: musl` in the inventory and run the `fusebox` role: it
-  copies libstdc++, libgcc_s, ncursesw, OpenSSL, zlib and zstd from the build
-  VM. Without them the new agent fails with
-  `Error relocating …/beam.smp: … symbol not found`.
+  runs the agent needs the musl runtime libraries in
+  `/usr/lib/x86_64-linux-musl` (the `musl` apt package provides only
+  `libc.so`). Set `fusebox_release_libc: musl` in the inventory and run
+  `playbooks/apply-fusebox-role.yml --tags musl_runtime`. It takes libstdc++,
+  libgcc_s, ncursesw, OpenSSL, zlib and zstd from the builder's base image,
+  refreshes them when that image changes, removes anything else in the
+  directory, and verifies that the musl loader resolves the installed agent.
+  Run it again after every builder replacement. Without the libraries the new
+  agent fails with `Error relocating …/beam.smp: … symbol not found`.
 - Prove the release starts on each host, unprivileged and without touching the
   running agent:
 

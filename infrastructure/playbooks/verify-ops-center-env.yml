@@ -1,0 +1,146 @@
+---
+# Verify that each host's OpsCenter env file is exactly what the template and
+# inventory render: the "verify in code" step after sync-ops-center-env.yml, and
+# the check that nobody changed the file by hand.
+#
+# Renders the template to a temporary file on the host, compares it with the
+# live file key by key and fails listing the KEY NAMES that are missing, extra
+# or different. Values are never printed or returned.
+#
+#   ansible-playbook playbooks/verify-ops-center-env.yml
+#
+# Without the real vault (a controller with placeholder secrets), pass
+# -e verify_vault_keys=false. Every vault_* variable is then replaced by a
+# placeholder and the template is rendered twice with two different ones: the
+# keys that change between the two depend on the vault (directly or through
+# another variable) and are left out. Everything else is still checked.
+
+- name: Verify the OpsCenter env file against the template
+  hosts: compute
+  become: true
+  gather_facts: false
+  vars_files:
+    - "{{ ops_vars_dir | default(inventory_dir ~ '/group_vars') }}/all.yml"
+  vars:
+    verify_vault_keys: true
+    env_template: ../roles/firecracker/templates/ops-center.env.j2
+    env_live: /etc/firecracker/ops_center.env
+    compare_py: |
+      import json, sys
+      def read(p):
+          out = {}
+          for line in open(p):
+              line = line.rstrip("\n")
+              if line and not line.startswith("#") and "=" in line:
+                  k, v = line.split("=", 1)
+                  out[k.strip()] = v
+          return out
+      want, have = read(sys.argv[1]), read(sys.argv[2])
+      skip = set()
+      if len(sys.argv) > 3:
+          other = read(sys.argv[3])
+          skip = {k for k in set(want) | set(other) if want.get(k) != other.get(k)}
+      keys = (set(want) | set(have)) - skip
+      print(json.dumps({
+          "missing": sorted(k for k in keys if k in want and k not in have),
+          "extra": sorted(k for k in keys if k in have and k not in want),
+          "different": sorted(k for k in keys if k in want and k in have and want[k] != have[k]),
+          "skipped": sorted(skip),
+      }))
+  pre_tasks:
+    - name: Load secrets
+      ansible.builtin.include_vars:
+        file: "{{ ops_vars_dir | default(inventory_dir ~ '/group_vars') }}/vault.yml"
+    - name: Include server group_vars
+      ansible.builtin.include_vars:
+        file: "{{ ops_vars_dir | default(inventory_dir ~ '/group_vars') }}/compute.yml"
+  tasks:
+    - name: Vault variables
+      ansible.builtin.set_fact:
+        vault_var_names: >-
+          {{ (query('ansible.builtin.varnames', '^vault_')
+              + (lookup('ansible.builtin.file', env_template) | regex_findall('vault_[a-z0-9_]+')))
+             | unique | list }}
+
+    - name: Verify
+      block:
+        - name: Temporary files for the rendered env
+          ansible.builtin.tempfile:
+            state: file
+            suffix: ".{{ item }}.env"
+          loop: [a, b]
+          register: rendered
+          changed_when: false
+
+        - name: Placeholder A for every vault variable
+          ansible.builtin.set_fact:
+            "{{ item }}": >-
+              {{ dict(lookup('ansible.builtin.vars', item).keys()
+                       | zip(['unverified-a'] * (lookup('ansible.builtin.vars', item) | length)))
+                 if lookup('ansible.builtin.vars', item, default='') is mapping
+                 else 'unverified-a' }}
+          loop: "{{ vault_var_names }}"
+          when: not (verify_vault_keys | bool)
+
+        - name: Render the template
+          ansible.builtin.template:
+            src: "{{ env_template }}"
+            dest: "{{ rendered.results[0].path }}"
+            mode: "0600"
+          no_log: true
+          diff: false
+          changed_when: false
+
+        - name: Placeholder B for every vault variable
+          ansible.builtin.set_fact:
+            "{{ item }}": >-
+              {{ dict(lookup('ansible.builtin.vars', item).keys()
+                       | zip(['unverified-b'] * (lookup('ansible.builtin.vars', item) | length)))
+                 if lookup('ansible.builtin.vars', item, default='') is mapping
+                 else 'unverified-b' }}
+          loop: "{{ vault_var_names }}"
+          when: not (verify_vault_keys | bool)
+
+        - name: Render the template again to find the vault-backed keys
+          ansible.builtin.template:
+            src: "{{ env_template }}"
+            dest: "{{ rendered.results[1].path }}"
+            mode: "0600"
+          no_log: true
+          diff: false
+          changed_when: false
+          when: not (verify_vault_keys | bool)
+
+        - name: Compare key by key (names only)
+          ansible.builtin.command:
+            argv: >-
+              {{ ['python3', '-c', compare_py, rendered.results[0].path, env_live]
+                 + ([] if verify_vault_keys | bool else [rendered.results[1].path]) }}
+          register: env_compare
+          changed_when: false
+          check_mode: false
+      always:
+        - name: Remove the rendered env files
+          ansible.builtin.file:
+            path: "{{ item.path }}"
+            state: absent
+          loop: "{{ rendered.results | default([]) }}"
+          changed_when: false
+          loop_control:
+            label: "{{ item.item | default('') }}"
+          when: item.path is defined
+
+    - name: The live env file matches the code
+      vars:
+        result: "{{ env_compare.stdout | from_json }}"
+      ansible.builtin.assert:
+        that:
+          - result.missing | length == 0
+          - result.extra | length == 0
+          - result.different | length == 0
+        fail_msg: >-
+          {{ env_live }} differs from the template. missing={{ result.missing }}
+          extra={{ result.extra }} different={{ result.different }}
+        success_msg: >-
+          {{ env_live }} matches the template{{ '' if verify_vault_keys | bool else
+          ' (vault-backed keys not checked: ' ~ (result.skipped | join(', ')) ~ ')' }}

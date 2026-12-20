@@ -192,58 +192,18 @@
     label: "{{ item.key }}"
   when: fusebox_cluster_bridges is defined and fusebox_cluster_bridges | length > 0
 
-# ── musl shared libraries ────────────────────────────────────────────
-# Only for a musl-linked release (built in the Alpine build VM): the `musl` apt
-# package provides only libc.so, while the BEAM JIT and NIFs also need
-# libstdc++, libgcc_s, libncursesw, libcrypto, libssl, libz, libzstd compiled
-# against musl. These are copied from the build VM into the musl linker path.
-# A release built natively on the host OS (glibc, the bootstrap path) needs
-# none of this: fusebox_release_libc defaults to glibc.
+# ── musl runtime libraries ───────────────────────────────────────────
+# Only for a musl-linked release (built by the install's Alpine builder). See
+# musl_runtime.yml. A release built natively on the host (glibc, the bootstrap
+# path) needs none of this: fusebox_release_libc defaults to glibc.
 
-- name: Ensure musl library directory exists
+- name: musl runtime libraries for the host agent
+  ansible.builtin.include_tasks:
+    file: musl_runtime.yml
+    apply:
+      tags: [musl_runtime, provision]
   when: fusebox_release_libc == 'musl'
-  ansible.builtin.file:
-    path: /lib/x86_64-linux-musl
-    state: directory
-    owner: root
-    group: root
-    mode: "0755"
-
-- name: Copy musl shared libraries from build VM (local bridge)
-  ansible.builtin.shell: |
-    ssh -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null \
-      -i /var/lib/firecracker/ssh/exec_key root@{{ build_vm_ip }} \
-      'cd /usr/lib && tar cf - libstdc++.so.6 libstdc++.so.6.0.* libgcc_s.so.1 \
-       libncursesw.so.6 libncursesw.so.6.* libcrypto.so.3 libssl.so.3 \
-       libz.so.1 libz.so.1.* libzstd.so.1 libzstd.so.1.*' \
-    | tar xf - -C /lib/x86_64-linux-musl/
-  args:
-    creates: /lib/x86_64-linux-musl/libstdc++.so.6
-  when:
-    - fusebox_release_libc == 'musl'
-    - fusebox_build_vm_ip | default('') | length > 0
-    - fusebox_start_result is not defined or not fusebox_start_result.failed | default(false)
-
-# WG-fallback for hosts without a local build VM (e.g. build_hosts/server6):
-# pull the already-staged musl libs from the first compute host over WireGuard.
-# B-264: gate was `groups['servers']` — a group B-239 DELETED, so this could
-# never fire — now keyed on `compute`. (Requires host→host root ssh; the operator
-# may pre-stage the libs instead.)
-- name: Copy musl shared libraries from a compute host (via WireGuard)
-  ansible.builtin.shell: |
-    ssh -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null \
-      -p {{ hostvars[groups['compute'][0]].ansible_port | default(22) }} \
-      root@{{ hostvars[groups['compute'][0]].wireguard_ip }} \
-      'cd /lib/x86_64-linux-musl && tar cf - libstdc++.so.6 libstdc++.so.6.0.* libgcc_s.so.1 \
-       libncursesw.so.6 libncursesw.so.6.* libcrypto.so.3 libssl.so.3 \
-       libz.so.1 libz.so.1.* libzstd.so.1 libzstd.so.1.*' \
-    | tar xf - -C /lib/x86_64-linux-musl/
-  args:
-    creates: /lib/x86_64-linux-musl/libstdc++.so.6
-  when:
-    - fusebox_release_libc == 'musl'
-    - fusebox_build_vm_ip | default('') | length == 0
-    - groups.get('compute', []) | length > 0
+  tags: [musl_runtime, provision]
 
 # ── CLI wrapper ──────────────────────────────────────────────────────
 
