@@ -34,6 +34,17 @@ No database migrations. The Elixir libraries stay at v1.1.0.
   on your hosts, rotate the WireGuard keys.
 - Outgoing mail can read its key and sender from the secret store.
 
+## v1.1.5
+
+- Builder: two more sandbox fixes. Git dependencies are fetched from the
+  shared mirrors (git ignored the environment-only `safe.directory` and reported
+  "dubious ownership"), and `/tmp` is writable for the build user (asset builds
+  failed with ERR_DLOPEN_FAILED). Replace the builder as for 1.1.3.
+- `bootstrap-builder.yml` and `register-platform.yml` no longer fail at random
+  while looking up the control-plane VM.
+- After upgrading, run `register-platform.yml -e register_platform_repoint=true`
+  so the platform projects follow the new release tag.
+
 ## v1.1.4
 
 - Builder: builds find the shared Erlang/Elixir installs inside the sandbox
