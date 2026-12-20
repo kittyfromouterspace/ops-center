@@ -79,6 +79,8 @@ defmodule OpsCenter.Domain.ProjectIntent do
         :desired_version_set_at
       ]
 
+      validate __MODULE__.Validations.ControlPlaneAdoption
+
       change BroadcastIntentChange
     end
 
@@ -324,11 +326,12 @@ defmodule OpsCenter.Domain.ProjectIntent do
         {:error, "no intent row for project #{project_id}"}
 
       {:ok, intent} ->
-        intent
-        |> Ash.Changeset.for_update(:update, %{paused: value})
-        |> Ash.update(authorize?: false)
-
-        {:ok, "intent for project #{project_id} #{label}"}
+        with {:ok, _} <-
+               intent
+               |> Ash.Changeset.for_update(:update, %{paused: value})
+               |> Ash.update(authorize?: false) do
+          {:ok, "intent for project #{project_id} #{label}"}
+        end
 
       {:error, reason} ->
         {:error, reason}

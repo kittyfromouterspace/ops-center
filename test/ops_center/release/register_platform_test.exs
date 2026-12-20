@@ -50,15 +50,15 @@ defmodule OpsCenter.Release.RegisterPlatformTest do
   end
 
   test "is idempotent and does not touch an operator's intent" do
-    {:ok, [ops_center | _]} = register()
+    {:ok, [_, builder, _]} = register()
 
-    ops_center
+    builder
     |> intent()
     |> Ash.Changeset.for_update(:update, %{paused: false}, authorize?: false)
     |> Ash.update!()
 
-    assert {:ok, [again | _]} = register(version: "v1.1.2")
-    assert again.id == ops_center.id
+    assert {:ok, [_, again, _]} = register(version: "v1.1.2")
+    assert again.id == builder.id
     assert again.branch == "v1.1.1"
     refute intent(again).paused
   end
@@ -144,6 +144,17 @@ defmodule OpsCenter.Release.RegisterPlatformTest do
     test "an ordinary project can still be deleted" do
       assert :ok = Ash.destroy(Factory.create!(:project), authorize?: false)
     end
+  end
+
+  test "OpsCenter cannot be resumed before its own settings are bound" do
+    {:ok, [ops_center, _, host_agent]} = register()
+
+    assert {:error, error} = ProjectIntent.resume(ops_center.id, authorize?: false)
+    assert Exception.message(error) =~ "DATABASE_URL"
+    assert intent(ops_center).paused
+
+    assert {:ok, _} = ProjectIntent.resume(host_agent.id, authorize?: false)
+    refute intent(host_agent).paused
   end
 
   describe "adopt_builder/1" do

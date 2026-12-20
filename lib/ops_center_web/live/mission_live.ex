@@ -536,8 +536,8 @@ defmodule OpsCenterWeb.MissionLive do
            |> load_mission_data_async()
            |> put_flash(:info, "RECONCILER RESUMED // Mission #{project.name}")}
 
-        {:error, _} ->
-          {:noreply, put_flash(socket, :error, "FAILED TO RESUME — NO INTENT REGISTERED")}
+        {:error, error} ->
+          {:noreply, put_flash(socket, :error, "FAILED TO RESUME // #{config_error_message(error)}")}
       end
     else
       {:noreply, put_flash(socket, :error, "INSUFFICIENT CLEARANCE // Deploy access required")}
