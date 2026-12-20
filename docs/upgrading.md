@@ -34,6 +34,15 @@ No database migrations. The Elixir libraries stay at v1.1.0.
   on your hosts, rotate the WireGuard keys.
 - Outgoing mail can read its key and sender from the secret store.
 
+## v1.1.3
+
+- Builder: the build sandbox creates its mount-point directories readable for
+  the build user. Builder 1.1.2 and earlier, under the agent's 077 umask, made
+  `/etc` and `/root` owner-only inside the sandbox, and every build failed right
+  after the toolchain step ("Error loading shared library ...: Permission
+  denied"). Replace a builder that cannot build with
+  `bootstrap-builder.yml -e builder_replace=true`.
+
 ## v1.1.2
 
 - One migration: `projects.system`.
