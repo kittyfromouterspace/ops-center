@@ -34,12 +34,23 @@ No database migrations. The Elixir libraries stay at v1.1.0.
   on your hosts, rotate the WireGuard keys.
 - Outgoing mail can read its key and sender from the secret store.
 
-## Unreleased
+## v1.1.6
 
-- `OpsCenter.Release.Bootstrap.adopt_host_agent/1` hands the host agents to the
-  reconciler at a release the install's builder made. Read
-  `infrastructure/runbooks/host-agent-adoption.md` first: the hosts need the
-  musl runtime libraries.
+- Host agent adoption: `OpsCenter.Release.Bootstrap.adopt_host_agent/1` hands
+  the host agents to the reconciler at a release the install's builder made.
+  Read `infrastructure/runbooks/host-agent-adoption.md` first.
+- The builder links against musl. Hosts running a pipeline-built host agent
+  need `fusebox_release_libc: musl` and
+  `playbooks/apply-fusebox-role.yml --tags musl_runtime`, which now takes the
+  libraries from the builder's base image, refreshes them and verifies them.
+- `apply-fusebox-role.yml` no longer loads the role defaults as play vars:
+  inventory values for fusebox role variables now take effect. Check your
+  inventory for stale ones before the next full run.
+- Host agents smoke-test every bare-metal release before swapping it in, and
+  leave `/opt/fusebox-staging` (owned by the role) in place.
+- New `playbooks/verify-ops-center-env.yml`: fails listing the key names where
+  the control-plane env file differs from the template. Run it after
+  `sync-ops-center-env.yml`.
 
 ## v1.1.5
 
