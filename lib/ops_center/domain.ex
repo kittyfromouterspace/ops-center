@@ -625,6 +625,8 @@ defmodule OpsCenter.Domain do
     resource OpsCenter.Domain.DepPackageCache
     resource OpsCenter.Domain.DepPackageAdvisory
     resource AdvisoryWaiver
+    # B-5059: the add-on registry.
+    resource OpsCenter.Domain.Addon
     resource AlertDeferral
     resource OpsCenter.Domain.ProjectGitState
     resource AgentActionProposal

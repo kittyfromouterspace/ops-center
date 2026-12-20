@@ -153,9 +153,12 @@ defmodule OpsCenter.Integrations.CodingAgent do
 
   defp headers(authorization) do
     service =
-      case Application.get_env(:ops_center, :coding_agent_token) do
-        token when is_binary(token) and token != "" -> [{"authorization", "Bearer " <> token}]
-        _ -> []
+      case OpsCenter.Addons.entry("agents") do
+        %{token: token} when is_binary(token) and token != "" ->
+          [{"authorization", "Bearer " <> token}]
+
+        _ ->
+          []
       end
 
     service ++ legacy_forwarded(authorization)
@@ -173,7 +176,14 @@ defmodule OpsCenter.Integrations.CodingAgent do
     end
   end
 
-  defp base_url, do: Application.get_env(:ops_center, :coding_agent_url)
+  # B-5059: the registry's `agents` entry, or the CODING_AGENT_URL /
+  # CODING_AGENT_TOKEN environment when none is registered.
+  defp base_url do
+    case OpsCenter.Addons.entry("agents") do
+      %{base_url: url} -> url
+      nil -> nil
+    end
+  end
 
   defp http_opts, do: Application.get_env(:ops_center, :coding_agent_http_opts, [])
 end

@@ -88,6 +88,8 @@ config :ops_center, :meili_serving_index_prefixes, ["docs_", "gold_"]
 # B-3256: in prod only the Oban peer leader runs the reconciler Loop. Tests have no
 # peer, so evaluate everywhere unless a test drives the gate (:reconciler_leader_check).
 config :ops_center, :reconciler_leader_only, false
+# B-5059: tests call OpsCenter.Addons.refresh/0 themselves.
+config :ops_center, :start_addon_monitor, false
 
 # Convergers (B-627/B-628) exercise their pure diagnose logic in tests; the live
 # runner (RPC + host_facts read loop) stays off.

@@ -154,6 +154,7 @@ Alert visibility (B-2316): `admin` and `user` see every alert; a `mission_user` 
 - Invite new users
 
 **Settings** (`/settings`) — System configuration:
+- Add-ons: register, enable/disable, check and remove add-ons, and see their health (see [addons.md](addons.md))
 - GitHub OAuth integration
 - Consul/Prometheus/Ansible connection settings
 - Notification preferences
