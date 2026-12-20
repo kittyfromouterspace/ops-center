@@ -119,6 +119,9 @@ defmodule OpsCenterWeb.Api.V1.ApprovalsControllerTest do
   end
 
   defp record_auth(conn) do
+    {:ok, raw, _conn} = Plug.Conn.read_body(conn)
+    if raw != "", do: Process.put({__MODULE__, :forge_last_body}, Jason.decode!(raw))
+
     case Plug.Conn.get_req_header(conn, "authorization") do
       [v | _] -> Process.put(@last_auth, v)
       [] -> Process.put(@last_auth, nil)
@@ -342,6 +345,10 @@ defmodule OpsCenterWeb.Api.V1.ApprovalsControllerTest do
 
       assert body["approval_id"] == "gate-9"
       assert body["actor"]
+      # B-5057: the human is named in the body, so a service that trusts
+      # core's credential attributes the decision without the legacy
+      # credential forwarding.
+      assert Process.get({__MODULE__, :forge_last_body})["actor_email"] == body["actor"]
       assert Process.get(@last_auth) == "Bearer svc-token"
       refute Process.get(@last_auth) =~ credential
     end

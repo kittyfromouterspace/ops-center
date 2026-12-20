@@ -260,6 +260,11 @@ defmodule OpsCenterWeb.MissionControlLive do
           tone="warning"
           empty="Nothing awaiting approval"
         >
+          <:row :if={@needs_you.counts.approvals > 0}>
+            <.link id="needs-you-approvals" navigate="/approvals" class="link link-primary text-xs">
+              Open approvals →
+            </.link>
+          </:row>
           <:row :for={p <- @needs_you.approvals}>
             <span class="font-mono">{p.tool_name}</span>
             <span class="text-base-content/50 ml-2">{p.scope_key}</span>

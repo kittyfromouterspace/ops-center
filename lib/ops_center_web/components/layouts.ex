@@ -157,6 +157,18 @@ defmodule OpsCenterWeb.Layouts do
             </span>
           </li>
           <li :if={admin?(assigns)}>
+            <.link navigate="/approvals" class={nav_active(assigns, :approvals)}>
+              <.icon name="hero-hand-raised" class="size-4" /> Approvals
+              <span
+                :if={(assigns[:sidebar_approvals_count] || 0) > 0}
+                id="nav-approvals-count"
+                class="badge badge-xs badge-warning"
+              >
+                {assigns[:sidebar_approvals_count]}
+              </span>
+            </.link>
+          </li>
+          <li :if={admin?(assigns)}>
             <.link navigate="/dispatch-audit" class={nav_active(assigns, :dispatch_audit)}>
               <.icon name="hero-shield-check" class="size-4" /> Dispatch Audit
             </.link>
@@ -257,6 +269,7 @@ defmodule OpsCenterWeb.Layouts do
     secrets: "/secrets",
     host_security: "/host-security",
     users: "/users",
+    approvals: "/approvals",
     dispatch_audit: "/dispatch-audit",
     reboot_waves: "/reboot-waves",
     security: "/security",

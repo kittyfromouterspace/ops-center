@@ -141,6 +141,13 @@ Alert visibility (B-2316): `admin` and `user` see every alert; a `mission_user` 
 - Bindings tab: Map secrets to project env vars
 - Changes trigger automatic env file regeneration
 
+**Approvals** (`/approvals`) — Admin-only (B-5057). The sidebar entry shows how many proposals are waiting.
+- Agent action proposals: approve, reject or approve & dispatch. A reason is always required.
+- Approved proposals that have not run yet: dispatch.
+- Proposals whose triggering alert has since resolved are marked moot and can be rejected in one click.
+- With a coding-agent service configured (`CODING_AGENT_URL`, the Agents add-on), its gate cards (approve/deny) and held pull requests (merge) also appear. These decisions use core's `CODING_AGENT_TOKEN` and name the signed-in human. If the service is unreachable, a banner says so and proposals still work.
+- The page refreshes on every approvals event and polls the service every 15 s.
+
 **Users** (`/users`) — Admin-only:
 - Pending user approvals
 - Active user list with role management

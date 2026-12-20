@@ -79,11 +79,18 @@ defmodule OpsCenter.Integrations.CodingAgent do
   @doc """
   Resolve a gate card. `decision` is `"approved"` or `"denied"`. Returns `:ok`
   or `{:error, {:upstream, status}}` (404 = card already gone).
+
+  `actor_email` names the human who decided. The service records it only
+  when the request carries core's own credential (B-5057/B-5058).
   """
-  @spec resolve_gate(String.t(), String.t(), String.t() | nil) :: :ok | {:error, term()}
-  def resolve_gate(approval_id, decision, authorization) when decision in ["approved", "denied"] do
+  @spec resolve_gate(String.t(), String.t(), String.t() | nil, String.t() | nil) ::
+          :ok | {:error, term()}
+  def resolve_gate(approval_id, decision, authorization, actor_email \\ nil)
+
+  def resolve_gate(approval_id, decision, authorization, actor_email) when decision in ["approved", "denied"] do
     with_configured(fn ->
-      opts = Keyword.put(options(authorization), :json, %{decision: decision})
+      body = with_actor(%{decision: decision}, actor_email)
+      opts = Keyword.put(options(authorization), :json, body)
 
       case Req.post("#{base_url()}/api/approvals/#{approval_id}/resolve", opts) do
         {:ok, %Req.Response{status: 200}} -> :ok
@@ -92,7 +99,39 @@ defmodule OpsCenter.Integrations.CodingAgent do
     end)
   end
 
-  def resolve_gate(_id, _decision, _auth), do: {:error, :invalid_decision}
+  def resolve_gate(_id, _decision, _auth, _actor), do: {:error, :invalid_decision}
+
+  @doc "Pull requests the service holds for a human merge (B-5057)."
+  @spec held_prs() :: {:ok, [map()]} | {:error, term()}
+  def held_prs do
+    with_configured(fn ->
+      case Req.get("#{base_url()}/api/held_prs", options(nil)) do
+        {:ok, %Req.Response{status: 200, body: %{"held_prs" => rows}}} when is_list(rows) ->
+          {:ok, rows}
+
+        other ->
+          upstream_error("held PRs", other)
+      end
+    end)
+  end
+
+  @doc "Merge a held pull request, naming the human who decided."
+  @spec merge_held_pr(String.t(), integer() | String.t(), String.t()) :: :ok | {:error, term()}
+  def merge_held_pr(project, number, actor_email) do
+    with_configured(fn ->
+      opts = Keyword.put(options(nil), :json, with_actor(%{}, actor_email))
+      path = "/api/held_prs/#{URI.encode_www_form(project)}/#{number}/merge"
+
+      case Req.post(base_url() <> path, opts) do
+        {:ok, %Req.Response{status: 200}} -> :ok
+        other -> upstream_error("merge #{project}##{number}", other)
+      end
+    end)
+  end
+
+  defp with_actor(body, email) when is_binary(email) and email != "", do: Map.put(body, :actor_email, email)
+
+  defp with_actor(body, _), do: body
 
   defp with_configured(fun) do
     if configured?(), do: fun.(), else: {:error, :not_configured}
