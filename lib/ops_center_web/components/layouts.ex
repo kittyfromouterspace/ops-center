@@ -149,6 +149,25 @@ defmodule OpsCenterWeb.Layouts do
             </.link>
           </li>
 
+          <%!-- B-5059: one section per healthy add-on with a UI ("Agents").
+               Its pages are another application under ops center's edge,
+               so these are plain links (full page loads). --%>
+          <li :for={addon <- assigns[:sidebar_addons] || []} id={"nav-addon-#{addon.slug}"}>
+            <h2 class="menu-title mt-4">
+              <span class="flex items-center gap-1">
+                <span class="w-2 h-px bg-secondary/50"></span>
+                {addon.name} <span class="flex-1 h-px bg-secondary/20"></span>
+              </span>
+            </h2>
+            <ul>
+              <li :for={item <- addon.items}>
+                <a href={item.href}>
+                  <.icon name={item.icon || "hero-puzzle-piece"} class="size-4" /> {item.label}
+                </a>
+              </li>
+            </ul>
+          </li>
+
           <%!-- Admin tools --%>
           <li :if={!mission_user?(assigns)} class="menu-title mt-4">
             <span class="flex items-center gap-1">

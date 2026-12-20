@@ -103,6 +103,7 @@ defmodule OpsCenter.Application do
         intent_notification_listener_child() ++
         converger_children() ++
         monitor_bootstrap_child() ++
+        addon_monitor_child() ++
         [OpsCenter.Startup.ControlPlaneCleanup]
 
     # See https://hexdocs.pm/elixir/Supervisor.html
@@ -149,6 +150,15 @@ defmodule OpsCenter.Application do
   defp topology_address_cache_child do
     if Application.get_env(:ops_center, :start_topology_address_cache, true) do
       [OpsCenter.Topology.AddressCache]
+    else
+      []
+    end
+  end
+
+  # B-5059: the add-on registry's manifest/health cache.
+  defp addon_monitor_child do
+    if Application.get_env(:ops_center, :start_addon_monitor, true) do
+      [OpsCenter.Addons.Monitor]
     else
       []
     end

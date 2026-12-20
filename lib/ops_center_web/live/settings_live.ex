@@ -4,6 +4,7 @@ defmodule OpsCenterWeb.SettingsLive do
 
   alias OpsCenter.Accounts.ApiKey
   alias OpsCenter.Accounts.AuthEvent
+  alias OpsCenter.Addons
   alias OpsCenter.Domain.Secret
   alias OpsCenter.Infrastructure.GitHubClient
   alias OpsCenter.Infrastructure.GitHubProvisioner
@@ -19,7 +20,8 @@ defmodule OpsCenterWeb.SettingsLive do
 
     if current_user.platform_role == :admin do
       {:ok,
-       assign(socket,
+       socket
+       |> assign(
          page_title: "Sys Config",
          active_tab: :general,
          github_connected: GitHubProvisioner.github_connected?(),
@@ -30,7 +32,8 @@ defmodule OpsCenterWeb.SettingsLive do
          fleet_api_keys: fleet_api_keys,
          last_login_by_user: last_login_by_user,
          discord_webhook_configured: discord_webhook_configured?()
-       )}
+       )
+       |> assign_addons()}
     else
       {:ok,
        socket
@@ -71,6 +74,7 @@ defmodule OpsCenterWeb.SettingsLive do
   def handle_event("disconnect_github", _params, socket) do
     # Delete GitHub secrets
     for key <- ~w(access_token username) do
+      # --- B-5059: add-on registry ---------------------------------------------------
       case Secret.get_by_service_and_key("github", key,
              actor: socket.assigns.current_user,
              not_found_error?: false
@@ -89,6 +93,47 @@ defmodule OpsCenterWeb.SettingsLive do
      |> put_flash(:info, "GitHub disconnected")}
   end
 
+  def handle_event("save_addon", %{"addon" => params}, socket) do
+    case Addons.create(params, socket.assigns.current_user) do
+      {:ok, addon} ->
+        Addons.refresh(addon.slug)
+
+        {:noreply,
+         socket
+         |> put_flash(:info, "Add-on #{addon.slug} registered.")
+         |> assign_addons()}
+
+      {:error, msg} ->
+        {:noreply,
+         socket
+         |> put_flash(:error, "Could not register the add-on: #{msg}")
+         |> assign(addon_form: to_form(Map.delete(params, "token"), as: :addon))}
+    end
+  end
+
+  def handle_event("check_addon", %{"slug" => slug}, socket) do
+    Addons.refresh(slug)
+    {:noreply, assign_addons(socket)}
+  end
+
+  def handle_event("toggle_addon", %{"id" => id, "enabled" => enabled}, socket) do
+    case Addons.set_enabled(id, enabled == "true", socket.assigns.current_user) do
+      {:ok, addon} ->
+        Addons.refresh(addon.slug)
+        {:noreply, assign_addons(socket)}
+
+      {:error, msg} ->
+        {:noreply, put_flash(socket, :error, msg)}
+    end
+  end
+
+  def handle_event("delete_addon", %{"id" => id}, socket) do
+    case Addons.delete(id, socket.assigns.current_user) do
+      :ok -> {:noreply, socket |> put_flash(:info, "Add-on removed.") |> assign_addons()}
+      {:error, msg} -> {:noreply, put_flash(socket, :error, msg)}
+    end
+  end
+
   @impl true
   def render(assigns) do
     ~H"""
@@ -100,7 +145,8 @@ defmodule OpsCenterWeb.SettingsLive do
         {"GITHUB", :github},
         {"ANSIBLE", :ansible},
         {"NOTIFICATIONS", :notifications},
-        {"API KEY STATUS", :api_keys}
+        {"API KEY STATUS", :api_keys},
+        {"ADD-ONS", :addons}
       ]}
       active_tab={@active_tab}
     />
@@ -240,6 +286,120 @@ defmodule OpsCenterWeb.SettingsLive do
       </.dossier_card>
     </div>
 
+    <div :if={@active_tab == :addons} id="addons-tab" class="space-y-6">
+      <p class="text-sm opacity-70">
+        Add-ons are separate services served under a path on this ops center (the Agents add-on at <code>/agents</code>).
+        Each describes itself with a manifest at <code>&lt;base URL&gt;/api/addon/manifest</code>; a healthy one with a UI gets its own sidebar section.
+        Health is checked every minute.
+      </p>
+
+      <p :if={@addons == []} class="text-sm opacity-60">No add-ons registered.</p>
+
+      <div :if={@addons != []} class="overflow-x-auto">
+        <table class="table table-sm">
+          <thead>
+            <tr>
+              <th>Add-on</th>
+              <th>Base URL</th>
+              <th>State</th>
+              <th>Version</th>
+              <th>Checked</th>
+              <th></th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr :for={a <- @addons} id={"addon-#{a.slug}"}>
+              <td>
+                <span class="font-semibold">{a.name}</span>
+                <span class="font-mono text-xs opacity-60 ml-1">{a.slug}</span>
+                <div :if={a.source == :env} class="text-xs opacity-60">
+                  from CODING_AGENT_URL / CODING_AGENT_TOKEN
+                </div>
+              </td>
+              <td class="font-mono text-xs">{a.base_url}</td>
+              <td>
+                <span class={["badge badge-sm", addon_state_class(addon_state(a, @addon_status))]}>
+                  {addon_state(a, @addon_status)}
+                </span>
+                <div :if={@addon_status[a.slug][:error]} class="text-xs text-error mt-1">
+                  {@addon_status[a.slug].error}
+                </div>
+              </td>
+              <td class="text-xs">{@addon_status[a.slug][:version] || "—"}</td>
+              <td class="text-xs">
+                {if t = @addon_status[a.slug][:checked_at],
+                  do: Calendar.strftime(t, "%H:%M:%S UTC"),
+                  else: "—"}
+              </td>
+              <td class="flex gap-1 justify-end">
+                <button
+                  :if={a.enabled}
+                  type="button"
+                  phx-click="check_addon"
+                  phx-value-slug={a.slug}
+                  class="btn btn-xs btn-outline"
+                >
+                  Check now
+                </button>
+                <button
+                  :if={a.source == :registry}
+                  type="button"
+                  phx-click="toggle_addon"
+                  phx-value-id={a.id}
+                  phx-value-enabled={to_string(!a.enabled)}
+                  class="btn btn-xs btn-outline"
+                >
+                  {if a.enabled, do: "Disable", else: "Enable"}
+                </button>
+                <button
+                  :if={a.source == :registry}
+                  type="button"
+                  phx-click="delete_addon"
+                  phx-value-id={a.id}
+                  data-confirm={"Remove the #{a.slug} add-on and its stored token?"}
+                  class="btn btn-xs btn-error btn-outline"
+                >
+                  Delete
+                </button>
+              </td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+
+      <.dossier_card
+        title="Register an add-on"
+        subtitle="the token is stored encrypted in the secret store"
+      >
+        <:actions>
+          <.form
+            for={@addon_form}
+            id="addon-form"
+            phx-submit="save_addon"
+            class="grid grid-cols-1 md:grid-cols-2 gap-3"
+          >
+            <.input field={@addon_form[:slug]} label="Slug" placeholder="agents" required />
+            <.input field={@addon_form[:name]} label="Name" placeholder="Agents" required />
+            <.input
+              field={@addon_form[:base_url]}
+              label="Base URL"
+              placeholder="https://agents.internal:4000"
+              required
+            />
+            <.input
+              field={@addon_form[:token]}
+              type="password"
+              label="Token (the bearer the add-on expects from ops center)"
+              value=""
+            />
+            <div class="md:col-span-2">
+              <button type="submit" class="btn btn-sm btn-primary">Register</button>
+            </div>
+          </.form>
+        </:actions>
+      </.dossier_card>
+    </div>
+
     <div :if={@active_tab == :api_keys}>
       <div class="grid grid-cols-1 md:grid-cols-2 gap-4 mb-4">
         <.dossier_card title="System API Keys" subtitle="fleet-wide credential posture">
@@ -335,6 +495,22 @@ defmodule OpsCenterWeb.SettingsLive do
     </div>
     """
   end
+
+  defp assign_addons(socket) do
+    assign(socket,
+      addons: Addons.all(),
+      addon_status: Addons.status(),
+      addon_form: socket.assigns[:addon_form] || to_form(%{}, as: :addon)
+    )
+  end
+
+  defp addon_state(%{enabled: false}, _status), do: "disabled"
+
+  defp addon_state(addon, status), do: to_string((status[addon.slug] || %{status: :unchecked}).status)
+
+  defp addon_state_class("healthy"), do: "badge-success"
+  defp addon_state_class("unhealthy"), do: "badge-error"
+  defp addon_state_class(_), do: "badge-ghost"
 
   defp ansible_config(key, default) do
     config = Application.get_env(:ops_center, OpsCenter.Infrastructure.AnsibleRunner, [])

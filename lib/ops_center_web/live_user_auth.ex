@@ -124,5 +124,7 @@ defmodule OpsCenterWeb.LiveUserAuth do
     |> Phoenix.Component.assign(:sidebar_projects, sidebar_projects)
     |> Phoenix.Component.assign(:sidebar_project_statuses, sidebar_project_statuses)
     |> Phoenix.Component.assign(:sidebar_approvals_count, approvals_count)
+    # B-5059: a section per healthy add-on with a UI (cache only, no HTTP).
+    |> Phoenix.Component.assign(:sidebar_addons, OpsCenter.Addons.nav_for(user))
   end
 end
