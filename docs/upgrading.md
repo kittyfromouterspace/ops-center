@@ -34,6 +34,14 @@ No database migrations. The Elixir libraries stay at v1.1.0.
   on your hosts, rotate the WireGuard keys.
 - Outgoing mail can read its key and sender from the secret store.
 
+## v1.1.4
+
+- Builder: builds find the shared Erlang/Elixir installs inside the sandbox
+  (`ASDF_DATA_DIR`). With 1.1.3 every build stopped at `mix deps.get` with
+  "unknown command: mix". Replace the builder as for 1.1.3.
+- The host agent's project page lists the agent on each server: connected,
+  version, uptime, and whether the version is the pinned release.
+
 ## v1.1.3
 
 - Builder: the build sandbox creates its mount-point directories readable for

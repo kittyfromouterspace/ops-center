@@ -148,6 +148,7 @@ defmodule OpsCenterWeb.MissionLive do
               |> assign(:drift_count, 0)
               |> assign(:replicas, [])
               |> assign(:replica_rows, [])
+              |> assign(:host_agents, [])
               |> assign(:decisions, [])
               |> assign(:current_artifact, nil)
               |> assign(:artifact_view, %{kind: :none, artifact: nil})
@@ -1148,6 +1149,7 @@ defmodule OpsCenterWeb.MissionLive do
       intent: intent,
       replicas: replicas,
       replica_rows: rows,
+      host_agents: load_host_agents(project),
       decisions: decisions,
       current_artifact: artifact,
       artifact_view: pick_artifact_view(intent, artifact, artifacts),
@@ -1434,6 +1436,15 @@ defmodule OpsCenterWeb.MissionLive do
     end
   end
 
+  # The host agent runs on the servers, not in a VM: ask each one (B-5043).
+  defp load_host_agents(%Project{system: true, slug: "fusebox"} = project),
+    do: OpsCenter.ControlPlane.HostAgents.status(expected: project.branch)
+
+  defp load_host_agents(_project), do: []
+
+  defp host_agent_project?(%Project{system: true, slug: "fusebox"}), do: true
+  defp host_agent_project?(_project), do: false
+
   defp build_replica_rows(nil, _replicas, _decisions, _idx, _artifact), do: []
 
   defp build_replica_rows(intent, replicas, decisions, server_index, artifact) do
@@ -1550,7 +1561,16 @@ defmodule OpsCenterWeb.MissionLive do
 
     <div :if={@active_tab == :replicas}>
       <.tab_loading :if={!@mission_data_loaded} label="REPLICAS" />
-      <.replicas_panel :if={@mission_data_loaded} replica_rows={@replica_rows} intent={@intent} />
+      <.host_agents_panel
+        :if={@mission_data_loaded and host_agent_project?(@project)}
+        agents={@host_agents}
+        expected={@project.branch}
+      />
+      <.replicas_panel
+        :if={@mission_data_loaded and not host_agent_project?(@project)}
+        replica_rows={@replica_rows}
+        intent={@intent}
+      />
     </div>
 
     <div :if={@active_tab == :config}>
@@ -2678,6 +2698,55 @@ defmodule OpsCenterWeb.MissionLive do
 
   attr :replica_rows, :list, default: []
   attr :intent, :any, default: nil
+
+  attr :agents, :list, required: true
+  attr :expected, :string, default: nil
+
+  defp host_agents_panel(assigns) do
+    ~H"""
+    <p class="text-sm text-base-content/60 tracking-wider mb-4">
+      The host agent runs on each server, outside the VMs. OpsCenter asks each one
+      directly. Pinned release: <span class="font-mono">{@expected || "—"}</span>
+    </p>
+
+    <div :if={@agents != []} class="cyber-card overflow-x-auto">
+      <table class="table" id="host-agents">
+        <thead>
+          <tr>
+            <th class="uppercase text-xs tracking-wider">Server</th>
+            <th class="uppercase text-xs tracking-wider">Node</th>
+            <th class="uppercase text-xs tracking-wider">Connected</th>
+            <th class="uppercase text-xs tracking-wider">Version</th>
+            <th class="uppercase text-xs tracking-wider">Up</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr :for={a <- @agents} class={!a.connected && "bg-error/10"}>
+            <td class="font-mono text-xs">{a.server}</td>
+            <td class="font-mono text-xs">{a.node || "—"}</td>
+            <td>
+              <span class={"badge badge-sm " <> if(a.connected, do: "badge-success", else: "badge-error")}>
+                {if a.connected, do: "yes", else: "no"}
+              </span>
+            </td>
+            <td class="font-mono text-xs">
+              {a.version || "—"}
+              <span :if={a.current == false} class="badge badge-warning badge-xs ml-1">not the pinned release</span>
+            </td>
+            <td class="text-xs">{agent_uptime(a.uptime_s)}</td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+
+    <.empty_state :if={@agents == []} message="No servers registered" icon_name="hero-server-stack" />
+    """
+  end
+
+  defp agent_uptime(nil), do: "—"
+  defp agent_uptime(s) when s >= 86_400, do: "#{div(s, 86_400)}d #{div(rem(s, 86_400), 3600)}h"
+  defp agent_uptime(s) when s >= 3600, do: "#{div(s, 3600)}h #{div(rem(s, 3600), 60)}m"
+  defp agent_uptime(s), do: "#{div(s, 60)}m"
 
   defp replicas_panel(assigns) do
     ~H"""
