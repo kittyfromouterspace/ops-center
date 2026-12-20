@@ -32,7 +32,9 @@ defmodule OpsCenterWeb.MissionsLive do
 
   defp load(socket) do
     groups =
-      MissionControl.mission_groups(socket.assigns.current_user, &filter_projects(&1, socket))
+      MissionControl.mission_groups(socket.assigns.current_user, fn projects ->
+        projects |> Enum.reject(& &1.system) |> filter_projects(socket)
+      end)
 
     count =
       Enum.reduce(groups, 0, fn
@@ -40,7 +42,23 @@ defmodule OpsCenterWeb.MissionsLive do
         _, acc -> acc + 1
       end)
 
-    assign(socket, mission_groups: groups, mission_count: count)
+    assign(socket, mission_groups: groups, mission_count: count, platform: platform(socket))
+  end
+
+  # B-5043: the platform's own projects, listed apart from the tenants' and
+  # ungrouped. The read policy returns none to a non-admin.
+  defp platform(socket) do
+    user = socket.assigns.current_user
+
+    if user.platform_role == :admin do
+      user
+      |> MissionControl.mission_groups(fn projects ->
+        for p <- projects, p.system, do: %{p | mission_group: nil}
+      end)
+      |> Enum.map(& &1.summary)
+    else
+      []
+    end
   end
 
   @impl true
@@ -87,6 +105,20 @@ defmodule OpsCenterWeb.MissionsLive do
         message="No missions registered"
         icon_name="hero-folder"
       />
+
+      <section :if={@platform != []} id="platform-projects" class="mt-10">
+        <div class="flex items-center gap-2 mb-2">
+          <span class="text-primary/40 text-xs font-bold">//</span>
+          <h2 class="text-lg font-bold tracking-wider text-primary uppercase">Platform</h2>
+          <span class="flex-1 h-px bg-primary/10"></span>
+        </div>
+        <p class="text-xs text-base-content/50 mb-4">
+          OpsCenter's own parts. Only admins see them, and they cannot be deleted.
+        </p>
+        <div class="flex flex-col gap-2">
+          <.mission_card :for={s <- @platform} s={s} />
+        </div>
+      </section>
     </div>
     """
   end

@@ -48,6 +48,7 @@ defmodule OpsCenter.Domain do
   # test/ops_center_web/mcp_project_secrets_test.exs fails when a new public
   # attribute is neither listed here nor deliberately excluded.
   @mcp_project_fields [
+    :system,
     :id,
     :name,
     # B-2493: situation-scoring importance (critical / standard / low). Not secret.

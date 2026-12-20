@@ -34,6 +34,14 @@ No database migrations. The Elixir libraries stay at v1.1.0.
   on your hosts, rotate the WireGuard keys.
 - Outgoing mail can read its key and sender from the secret store.
 
+## v1.1.2
+
+- One migration: `projects.system`.
+- OpsCenter, the builder and the host agent are now *system projects*: admins
+  see them in their own section, nobody else does, and they cannot be deleted.
+  Run `playbooks/register-platform.yml` once after the upgrade. It creates the
+  missing ones paused. Existing ones keep their repo, branch and settings.
+
 ## Later releases
 
 New schema changes ship as ordinary migrations after the baseline; never edit

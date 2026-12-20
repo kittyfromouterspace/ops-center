@@ -95,6 +95,12 @@ defmodule OpsCenter.Domain.ContainerBinding do
       authorize_if relates_to_actor_via([:project, :memberships, :user])
     end
 
+    # B-5043: what the control plane itself is configured with is admin-only.
+    policy action_type(:read) do
+      authorize_if actor_attribute_equals(:platform_role, :admin)
+      authorize_if expr(not exists(project, system == true))
+    end
+
     policy action_type([:create, :update, :destroy]) do
       authorize_if actor_attribute_equals(:platform_role, :admin)
     end

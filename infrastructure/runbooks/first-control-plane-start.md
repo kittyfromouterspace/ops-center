@@ -102,11 +102,14 @@ once written).
 ## 7. After the first boot
 
 1. `playbooks/create-databases.yml` again (table grants need the tables).
-2. Register the hosts, from inside the control-plane VM
+2. `playbooks/register-platform.yml` registers every host of the inventory, and
+   OpsCenter, the builder and the host agent as system projects. It is safe to
+   run again and restarts nothing. The projects start paused; only admins see
+   them, under Missions > Platform. You can bind secrets to them right away, but
+   a paused project does not apply them.
+3. The first admin, from inside the control-plane VM
    (`set -a; . /etc/app.env; set +a; /opt/app/bin/ops_center rpc ...`):
-   `OpsCenter.Release.Bootstrap.register_server("server1", ip_address: "...")`,
-   with `host_type: :vm` for the voter.
-3. The first admin: `OpsCenter.Release.Bootstrap.create_admin("you@example.org")`
+   `OpsCenter.Release.Bootstrap.create_admin("you@example.org")`
    prints a generated password once. Run it yourself; public sign-up is off.
 4. Set `ops_center_bootstrap: false` and re-run
    `playbooks/site.yml --tags ssh_hardening` so `host_admins` reads the roster

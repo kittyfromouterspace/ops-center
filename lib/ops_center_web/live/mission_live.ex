@@ -3539,7 +3539,7 @@ defmodule OpsCenterWeb.MissionLive do
     />
 
     <%!-- Decommission --%>
-    <div :if={@can_manage} class="mt-8 pt-6 border-t border-base-content/10">
+    <div :if={@can_manage and not @project.system} class="mt-8 pt-6 border-t border-base-content/10">
       <div class="flex items-center justify-between">
         <div>
           <p class="text-sm font-bold tracking-wider text-error/80 uppercase">Danger Zone</p>
