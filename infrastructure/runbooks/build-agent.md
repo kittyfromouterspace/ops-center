@@ -31,6 +31,9 @@ empty, and calls `OpsCenter.Release.Bootstrap.adopt_builder/1`. The reconciler
 then starts the VM. An unsigned tag, or one signed with another key, stops the
 run before anything is compiled.
 
+If the builder is broken and can't build its own successor, run the same command
+for a newer tag with `-e builder_replace=true`.
+
 The first build of a project also installs its Erlang, Elixir and Node on the
 cache volume, which takes several minutes.
 

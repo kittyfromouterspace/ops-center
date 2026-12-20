@@ -211,6 +211,11 @@ defmodule OpsCenter.Release.RegisterPlatformTest do
       assert {:ok, _} = adopt()
       assert {:error, _} = adopt(artifact_hash: String.duplicate("c", 64))
       assert intent(project).desired_version == @hash
+
+      # Unless the operator says so, for a builder that can't build itself.
+      other = String.duplicate("c", 64)
+      assert {:ok, _} = adopt(artifact_hash: other, replace: true)
+      assert intent(project).desired_version == other
     end
 
     test "leaves the builder paused when something is missing" do

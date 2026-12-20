@@ -5,7 +5,8 @@
 # builds itself, so the first one has to come from somewhere else: this playbook
 # verifies the signed release tag, compiles it in a throwaway container, prepares
 # the builder's base image and hands both to OpsCenter. Run it once, after
-# register-platform.yml. It refuses to replace a running builder.
+# register-platform.yml. It refuses to replace an existing builder, unless you
+# add -e builder_replace=true because it can no longer build its own successor.
 #
 #   ansible-playbook -i <inventory> playbooks/bootstrap-builder.yml \
 #     -e release_signers_file=/path/to/your/release-signers
@@ -166,7 +167,8 @@
         builder_code: >-
           {:ok, _} = OpsCenter.Release.Bootstrap.adopt_builder(server: "{{ inventory_hostname }}",
           artifact_hash: "{{ builder_result.stdout_lines[0] }}",
-          source_ref: "{{ builder_result.stdout_lines[1] }}"); IO.puts("ADOPTED")
+          source_ref: "{{ builder_result.stdout_lines[1] }}",
+          replace: {{ builder_replace | default(false) | bool | lower }}); IO.puts("ADOPTED")
       ansible.builtin.command:
         argv:
           - fusebox-ctl

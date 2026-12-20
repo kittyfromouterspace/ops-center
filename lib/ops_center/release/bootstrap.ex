@@ -249,8 +249,9 @@ defmodule OpsCenter.Release.Bootstrap do
   delivered in the sealed boot bundle. Build API access is a grant that the
   control plane issues itself.
 
-  Refuses to replace a builder that already has a version: from then on updates
-  go through the pipeline.
+  Refuses to replace a builder that already has a version, because updates go
+  through the pipeline. `replace: true` overrides that, for a builder that can
+  no longer build its own successor.
   """
   @spec adopt_builder(keyword()) :: {:ok, Project.t()} | {:error, term()}
   def adopt_builder(opts) do
@@ -264,7 +265,11 @@ defmodule OpsCenter.Release.Bootstrap do
          {:ok, %{}} <- find_server(server),
          {:ok, %{system: true} = project} <- find_platform_project("build_agent"),
          {:ok, intent} <- ProjectIntent.for_project(project.id, authorize?: false),
-         :ok <- check(intent.desired_version in [nil, hash], "the builder already runs a version"),
+         :ok <-
+           check(
+             intent.desired_version in [nil, hash] or Keyword.get(opts, :replace, false),
+             "the builder already runs a version (replace: true overrides)"
+           ),
          :ok <-
            Secret.set_secret("build_agent", "release_cookie", cookie, "Host agent cookie", authorize?: false),
          :ok <- bind_builder_cookie(),
