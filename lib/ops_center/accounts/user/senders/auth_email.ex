@@ -35,7 +35,7 @@ defmodule OpsCenter.Accounts.User.Senders.AuthEmail do
       email
       |> subject(subject)
       |> text_body("#{intro}\n\n#{url}\n\n#{note}\n\n--\nOpsCenter\n#{Site.public_url()}\n")
-      |> html_body(html(intro, url, note))
+      |> html_body(link_markup(intro, url, note))
     end
   end
 
@@ -45,7 +45,7 @@ defmodule OpsCenter.Accounts.User.Senders.AuthEmail do
     |> Keyword.get(:adapter) == Swoosh.Adapters.Postmark
   end
 
-  defp html(intro, url, note) do
+  defp link_markup(intro, url, note) do
     href = Plug.HTML.html_escape(url)
 
     """
