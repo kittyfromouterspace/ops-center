@@ -43,6 +43,13 @@ fusebox_tenant_conn_drain_budget_ms: 0
 # Defaults to sibling directory relative to the ops_center repo.
 # Override via FUSEBOX_SOURCE_DIR env var or host_vars if repos live elsewhere.
 fusebox_source_dir: "{{ lookup('env', 'FUSEBOX_SOURCE_DIR') | default(playbook_dir ~ '/../../../ops-center-host', true) }}"
+# Release the files copied from fusebox_source_dir must come from (tag or
+# commit). Defaults to the install's release pin. When set, the role first
+# checks that fusebox_source_dir is a clean checkout at exactly this ref.
+fusebox_source_ref: "{{ ops_center_release_ref | default('') }}"
+# Optional allowed-signers file (git SSH signatures). When set, the ref must be
+# a tag signed by one of its keys.
+fusebox_source_allowed_signers: "{{ release_signers_file | default('') }}"
 
 # Per-project VXLAN cluster bridges — map bridge name to host IP.
 # Override in host_vars or group_vars with server-specific IPs.

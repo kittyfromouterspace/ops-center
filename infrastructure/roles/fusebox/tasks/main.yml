@@ -1,4 +1,8 @@
 ---
+- name: Check the host-agent source is the pinned release
+  ansible.builtin.import_tasks: source_check.yml
+  tags: [sudoers, provision, fusebox_priv, fusebox_source]
+
 # ── Fusebox system user ─────────────────────────────────────────────
 # Fusebox runs as a dedicated non-root user. Privileged operations
 # (systemd-run, mount, ip tuntap) go through sudoers whitelist.
@@ -63,6 +67,8 @@
   tags: [sudoers, provision]
 
 # ── Directories ──────────────────────────────────────────────────────
+# Tagged fusebox_dirs: `apply-fusebox-role.yml --tags fusebox_dirs` restores
+# the layout without rendering any secret.
 
 - name: Create fusebox install directory
   ansible.builtin.file:
@@ -71,6 +77,7 @@
     owner: fusebox
     group: fusebox
     mode: "0755"
+  tags: [fusebox_dirs]
 
 - name: Create fusebox configuration directory
   ansible.builtin.file:
@@ -79,6 +86,7 @@
     owner: fusebox
     group: fusebox
     mode: "0700"
+  tags: [fusebox_dirs]
 
 - name: Create fusebox tmp directory
   ansible.builtin.file:
@@ -87,6 +95,7 @@
     owner: fusebox
     group: fusebox
     mode: "0750"
+  tags: [fusebox_dirs]
 
 # B-027 Fix 2: staging directory for atomic deploy swap.
 # Must exist and be writable by the fusebox user before
@@ -99,6 +108,7 @@
     owner: fusebox
     group: fusebox
     mode: "0755"
+  tags: [fusebox_dirs]
 
 # B-027 Fix 2: atomic_swap renames install_dir → install_dir-prev
 # and staging → install_dir. rename(2) requires write permission
@@ -110,6 +120,7 @@
     owner: root
     group: fusebox
     mode: "0775"
+  tags: [fusebox_dirs]
 
 - name: Create Firecracker data directories
   ansible.builtin.file:
@@ -124,6 +135,7 @@
     - /var/lib/firecracker/images
     - /var/lib/firecracker/releases
     - /etc/firecracker
+  tags: [fusebox_dirs]
 
 - name: Create Fusebox security data directories
   ansible.builtin.file:
@@ -137,6 +149,7 @@
     - /etc/fusebox/security/declared_state
     - /var/lib/fusebox
     - /var/lib/fusebox/security
+  tags: [fusebox_dirs]
 
 # NOT /var/lib/firecracker: since B-2753 each VM's API socket
 # (instances/<vm>/firecracker.sock) is owned by the non-root VMM user
@@ -153,6 +166,7 @@
   loop:
     - /var/run/firecracker
     - /etc/firecracker
+  tags: [fusebox_dirs]
 
 - name: Create fusebox SSH directory
   ansible.builtin.file:
@@ -161,6 +175,7 @@
     owner: fusebox
     group: fusebox
     mode: "0700"
+  tags: [fusebox_dirs]
 
 # Removed 2026-12-08: "Copy host SSH keys for fusebox" copied ROOT's
 # ~/.ssh/id_ed25519 (remote_src) into the fusebox user's .ssh. fusebox never
@@ -176,9 +191,12 @@
 # These are also created by cluster-networks.service at boot, but
 # the fusebox role ensures they survive Fusebox restarts mid-uptime.
 
+# POSIX redirection: the task runs under /bin/sh (dash on Debian), where
+# `&>/dev/null` backgrounds the command and the check always fails, so every
+# run re-ran the create branch and reported CREATED.
 - name: Create VXLAN cluster bridges
   ansible.builtin.shell: |
-    if ! ip link show {{ item.key }} &>/dev/null; then
+    if ! ip link show {{ item.key }} >/dev/null 2>&1; then
       ip link add {{ item.key }} type bridge stp_state 0
       ip link set {{ item.key }} mtu {{ cluster_vxlan_mtu }}
       echo "CREATED"
