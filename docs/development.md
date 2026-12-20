@@ -45,6 +45,7 @@ See `config/runtime.exs` for all production env vars. Key ones:
 | POSTMARK_SERVER_TOKEN | Email through Postmark (optional) |
 | MAIL_PROVIDER | `brevo`, `postmark` or `none`; required only when both keys are set |
 | MAIL_FROM_ADDRESS / MAIL_FROM_NAME | From of every mail (Brevo: a verified sender) |
+| (none of the mail variables set) | Brevo with `smtp/BREVO_API_KEY` and `smtp/MAIL_FROM_ADDRESS` from the secret store, read for every mail |
 | GITHUB_WEBHOOK_SECRET | Webhook signature verification |
 | INTERNAL_API_TOKEN | Build Agent communication |
 | HOST_DAEMON_TOKEN | Host Daemon authentication |
