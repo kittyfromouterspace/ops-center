@@ -112,3 +112,11 @@ once written).
    `playbooks/site.yml --tags ssh_hardening` so `host_admins` reads the roster
    from OpsCenter. From here the reconciler and Fusebox EnvBuilder own the env
    file; do not re-run `sync-ops-center-env.yml`.
+
+If you must re-render it anyway (for example, to turn on mail before the
+reconciler manages that setting), always pass the running hash:
+`-e ops_center_artifact_hash=<sha of the running release>`. Without it the
+playbook writes the file without `ARTIFACT_HASH`/`CONFIG_HASH`, and the watchdog
+then has no control-plane VM to keep alive. The running VM only reads the new
+env on its next start: stop it with `fusebox-ctl stop` on one host at a time and
+let the watchdog start it again, then check `/health` before the other host.
