@@ -285,6 +285,76 @@ defmodule OpsCenter.Release.Bootstrap do
     end
   end
 
+  @doc """
+  Hand the host agents to the reconciler.
+
+  Options, both required:
+
+    * `servers:` the hosts that run the host agent
+    * `artifact_hash:` a ready fusebox release the install's own builder made
+
+  Unlike the builder, the host agent is never adopted from a hand-built release:
+  the reconciler deploys it to every listed host, so it must come out of the
+  pipeline. The hosts need the musl runtime libraries in /lib/x86_64-linux-musl
+  (the `fusebox` role with `fusebox_release_libc: musl` copies them), because the
+  builder links against musl. Check that the release starts on a host before
+  calling this (see the host-agent runbook).
+
+  Refuses a different version once one is set: later updates go through the
+  pipeline and a re-pin.
+  """
+  @spec adopt_host_agent(keyword()) :: {:ok, Project.t()} | {:error, term()}
+  def adopt_host_agent(opts) do
+    servers = Keyword.fetch!(opts, :servers)
+    hash = Keyword.fetch!(opts, :artifact_hash)
+
+    with :ok <- check(servers != [], "servers must name at least one host"),
+         :ok <- check(hash =~ ~r/\A[0-9a-f]{64}\z/, "artifact_hash must be a sha256"),
+         :ok <- find_servers(servers),
+         {:ok, %{system: true} = project} <- find_platform_project("fusebox"),
+         {:ok, artifact} <- ready_build(project, hash),
+         {:ok, intent} <- ProjectIntent.for_project(project.id, authorize?: false),
+         :ok <-
+           check(
+             intent.desired_version in [nil, hash],
+             "the host agent already has a version: update it through the pipeline"
+           ),
+         {:ok, project} <- Project.update(project, %{target_servers: servers}, authorize?: false),
+         {:ok, _intent} <-
+           update_intent(intent, %{
+             replica_servers: servers,
+             desired_version: hash,
+             desired_source_ref: artifact.source_ref,
+             source_ref: artifact.source_ref,
+             paused: false
+           }) do
+      report("project fusebox adopted on #{Enum.join(servers, ", ")} (#{String.slice(hash, 0, 12)})")
+
+      {:ok, project}
+    end
+  end
+
+  defp find_servers(names) do
+    Enum.reduce_while(names, :ok, fn name, :ok ->
+      case find_server(name) do
+        {:ok, _} -> {:cont, :ok}
+        error -> {:halt, error}
+      end
+    end)
+  end
+
+  defp ready_build(project, hash) do
+    case BuildArtifact
+         |> Ash.Query.filter(project_id == ^project.id and artifact_hash == ^hash and status == :ready)
+         |> Ash.read_one(authorize?: false) do
+      {:ok, nil} ->
+        {:error, "no ready fusebox build #{String.slice(hash, 0, 12)} from the pipeline"}
+
+      other ->
+        other
+    end
+  end
+
   defp check(true, _message), do: :ok
   defp check(false, message), do: {:error, message}
 
