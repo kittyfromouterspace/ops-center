@@ -20,10 +20,19 @@ defmodule OpsCenterWeb.ApprovalsLiveTest do
   setup do
     admin = Factory.create!(:admin)
 
+    # Restore, never delete: config/test.exs sets a default URL other
+    # modules rely on.
+    saved =
+      for key <- [:coding_agent_url, :coding_agent_token, :coding_agent_http_opts],
+          do: {key, Application.fetch_env(:ops_center, key)}
+
     on_exit(fn ->
-      Application.delete_env(:ops_center, :coding_agent_url)
-      Application.delete_env(:ops_center, :coding_agent_token)
-      Application.delete_env(:ops_center, :coding_agent_http_opts)
+      for {key, value} <- saved do
+        case value do
+          {:ok, v} -> Application.put_env(:ops_center, key, v)
+          :error -> Application.delete_env(:ops_center, key)
+        end
+      end
     end)
 
     %{admin: admin}
@@ -68,7 +77,10 @@ defmodule OpsCenterWeb.ApprovalsLiveTest do
   # process as {:svc, method, path, authorization, body}.
   defp service(opts) do
     test = self()
+    # Shared so the LiveView process sees the stub; back to private when the
+    # test ends, or later tests lose their own per-process stubs.
     Req.Test.set_req_test_to_shared()
+    on_exit(&Req.Test.set_req_test_to_private/0)
     Application.put_env(:ops_center, :coding_agent_url, "http://agents.test")
     Application.put_env(:ops_center, :coding_agent_token, "core-svc-token")
     Application.put_env(:ops_center, :coding_agent_http_opts, plug: {Req.Test, @svc})
@@ -201,9 +213,11 @@ defmodule OpsCenterWeb.ApprovalsLiveTest do
   end
 
   test "without a coding-agent service there are no add-on sections", %{conn: conn, admin: admin} do
+    Application.delete_env(:ops_center, :coding_agent_url)
     {:ok, view, _} = open(conn, admin)
     refute has_element?(view, "#gate-cards")
     refute has_element?(view, "#held-prs")
+    refute has_element?(view, "#addon-down")
   end
 
   test "gate cards are decided over core's credential, naming the human", %{
