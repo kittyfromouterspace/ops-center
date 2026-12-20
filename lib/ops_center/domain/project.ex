@@ -10,7 +10,9 @@ defmodule OpsCenter.Domain.Project do
   alias OpsCenter.Access.Checks.FleetOperator
   alias OpsCenter.ControlPlane.Changes.MaterializeCompositionAfterProject
   alias OpsCenter.ControlPlane.Changes.StampStackDefaults
+  alias OpsCenter.ControlPlane.Changes.SyncIntentAfterProject
   alias OpsCenter.Domain.Project.Validations.DatabaseRequiredForStack
+  alias OpsCenter.Domain.Project.Validations.ProtectSystemProject
   alias OpsCenter.Monitoring.ProjectMonitor
 
   @doc """
@@ -145,6 +147,9 @@ defmodule OpsCenter.Domain.Project do
 
     destroy :destroy do
       primary? true
+      require_atomic? false
+
+      validate ProtectSystemProject
 
       # B-023: stop the ProjectMonitor when the project is deleted
       after_action(fn _changeset, project ->
@@ -204,11 +209,21 @@ defmodule OpsCenter.Domain.Project do
       ]
 
       validate DatabaseRequiredForStack
+      validate ProtectSystemProject
 
-      change OpsCenter.ControlPlane.Changes.SyncIntentAfterProject
+      change SyncIntentAfterProject
       # B-2479: record the write (names only) on the insight timeline.
       change {OpsCenter.Insight.Changes.EmitChange, kind: :config}
       change MaterializeCompositionAfterProject
+    end
+
+    # B-5043: marks one of the platform's own projects and sets where it is
+    # built from. Only Release.Bootstrap.register_platform/1 calls it.
+    update :adopt_as_system do
+      require_atomic? false
+      accept [:repo, :branch]
+      change set_attribute(:system, true)
+      change SyncIntentAfterProject
     end
 
     read :by_slug do
@@ -238,6 +253,14 @@ defmodule OpsCenter.Domain.Project do
       # B-4846: :user sees every project only when USER_ROLE_SCOPE=fleet.
       authorize_if FleetOperator
       authorize_if relates_to_actor_via([:memberships, :user])
+    end
+
+    # B-5043: every applicable policy must pass, so this narrows the two
+    # read/update policies: system projects are for platform admins only,
+    # whatever membership or fleet scope a user has.
+    policy action_type([:read, :update]) do
+      authorize_if actor_attribute_equals(:platform_role, :admin)
+      authorize_if expr(system == false)
     end
 
     policy action_type([:create, :destroy]) do
@@ -291,6 +314,14 @@ defmodule OpsCenter.Domain.Project do
       default []
       public? true
       description "Additional domains routed to this project (primary domain is :domain)"
+    end
+
+    attribute :system, :boolean do
+      default false
+      allow_nil? false
+      public? true
+
+      description "One of the platform's own projects (OpsCenter, builder, host agent): visible to admins only, cannot be deleted."
     end
 
     # Mission group (product family) this mission belongs to — the slug of the

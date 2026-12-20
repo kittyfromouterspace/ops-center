@@ -362,9 +362,8 @@ defmodule OpsCenter.Release do
     "RELEASE_DISTRIBUTION" => "name"
   }
   # Host-daemon addresses come from the default server in OpsCenter.Topology.
-  defp build_agent_config do
-    server = OpsCenter.Topology.default_server()
-
+  @doc false
+  def build_agent_config(server \\ OpsCenter.Topology.default_server()) do
     Map.merge(@build_agent_config, %{
       "HOST_DAEMON_URL" => "http://#{OpsCenter.Topology.fc_bridge_ip(server)}:9090",
       "FUSEBOX_DEFAULT_NODE" => to_string(OpsCenter.Topology.fusebox_node(server))
@@ -381,6 +380,9 @@ defmodule OpsCenter.Release do
     # The zvol is created/sized by roles/zfs; see infrastructure/host_vars.
     sidecar_path: "/dev/zvol/rpool/build/cache"
   }
+
+  @doc false
+  def build_agent_resource_spec, do: @build_agent_resource_spec
 
   # ContainerBindings for build_agent's secrets, all via :bundle (sealed into the
   # VmBootToken, never on disk). Each tuple is `{env_var, secret_key}`; the

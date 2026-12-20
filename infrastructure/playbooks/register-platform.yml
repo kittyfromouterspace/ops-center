@@ -1,0 +1,83 @@
+---
+# Registers the fleet in a running OpsCenter (B-5043): every inventory host as a
+# server, and OpsCenter, the builder and the host agent as system projects.
+#
+# Run it after the first control-plane start, and again after adding a host. It
+# is idempotent and restarts nothing: new system projects are paused, existing
+# servers keep their status.
+#
+#   ansible-playbook -i <inventory> playbooks/register-platform.yml
+#
+# To also move already registered system projects to the repos and the release
+# in the inventory: -e register_platform_repoint=true
+
+- name: Register the fleet in OpsCenter
+  hosts: compute[0]
+  become: true
+  gather_facts: false
+  vars:
+    register_platform_repoint: false
+    register_platform_servers: >-
+      {{ (groups['compute'] | default([])) + (groups['build_hosts'] | default([]))
+         + (groups['db_voters'] | default([])) }}
+    # ASCII only, values come from the inventory and are checked below.
+    register_platform_code: |
+      alias OpsCenter.Release.Bootstrap
+      {% for host in register_platform_servers %}
+      {:ok, _} = Bootstrap.register_server("{{ host }}", ip_address: "{{ hostvars[host].ansible_host }}", host_type: :{{ 'vm' if host in (groups['db_voters'] | default([])) else 'server' }})
+      {% endfor %}
+      {:ok, _} = Bootstrap.register_platform(
+        version: "{{ ops_center_release_ref }}",
+        repoint: {{ register_platform_repoint | bool | lower }},
+        repos: %{
+          "ops_center" => "{{ ops_center_repo_url }}",
+          "build_agent" => "{{ ops_center_builder_repo_url }}",
+          "fusebox" => "{{ ops_center_host_repo_url }}"
+        }
+      )
+      IO.puts("REGISTERED")
+  tasks:
+    - name: Check the release and repo settings
+      ansible.builtin.assert:
+        that:
+          - ops_center_release_ref is match('^v[0-9]+\.[0-9]+\.[0-9]+$')
+          - ops_center_repo_url is match('^[A-Za-z0-9@:/._~-]+$')
+          - ops_center_builder_repo_url is match('^[A-Za-z0-9@:/._~-]+$')
+          - ops_center_host_repo_url is match('^[A-Za-z0-9@:/._~-]+$')
+        fail_msg: ops_center_release_ref must be a release tag such as v1.1.1, and the three repo URLs must be set.
+
+    - name: Check the host names and addresses
+      ansible.builtin.assert:
+        that:
+          - item is match('^[A-Za-z0-9._-]+$')
+          - hostvars[item].ansible_host is match('^[0-9A-Fa-f.:]+$')
+        fail_msg: "{{ item }}: ansible_host must be an IP address"
+        quiet: true
+      loop: "{{ register_platform_servers }}"
+
+    - name: Find the control-plane VM on this host
+      ansible.builtin.shell: |
+        set -o pipefail
+        fusebox-ctl list | awk '$1 ~ /^ops-center-[0-9a-f]+$/ && $2 == "running" {print $1; exit}'
+      args:
+        executable: /bin/bash
+      register: register_platform_vm
+      changed_when: false
+      failed_when: register_platform_vm.rc != 0 or not register_platform_vm.stdout
+
+    - name: Register the servers and the platform projects
+      ansible.builtin.command:
+        argv:
+          - fusebox-ctl
+          - ssh
+          - "{{ register_platform_vm.stdout }}"
+          - >-
+            set -a && . /etc/app.env && set +a
+            && /opt/app/bin/ops_center rpc "$(echo {{ register_platform_code | b64encode }} | base64 -d)" 2>&1
+      register: register_platform_result
+      changed_when: "' registered, paused' in register_platform_result.stdout"
+      failed_when: "'REGISTERED' not in register_platform_result.stdout"
+
+    - name: What was registered
+      ansible.builtin.debug:
+        msg: "{{ register_platform_result.stdout_lines | select('match', '^(server|project) ') | list }}"

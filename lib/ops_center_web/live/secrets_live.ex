@@ -32,9 +32,11 @@ defmodule OpsCenterWeb.SecretsLive do
         _ -> []
       end
 
-    project_slugs = projects |> Enum.map(& &1.slug) |> Enum.sort()
+    {platform, tenants} = Enum.split_with(projects, & &1.system)
+    platform_slugs = platform |> Enum.map(& &1.slug) |> Enum.sort()
+    project_slugs = tenants |> Enum.map(& &1.slug) |> Enum.sort()
 
-    first_project = List.first(project_slugs)
+    first_project = List.first(project_slugs ++ platform_slugs)
 
     bindings =
       if first_project,
@@ -56,6 +58,7 @@ defmodule OpsCenterWeb.SecretsLive do
        service_names: service_names,
        available_keys: [],
        project_slugs: project_slugs,
+       platform_slugs: platform_slugs,
        selected_project: first_project,
        bindings: bindings,
        # Secret form
@@ -505,6 +508,32 @@ defmodule OpsCenterWeb.SecretsLive do
           </button>
         </div>
       </div>
+
+      <div
+        :if={@platform_slugs != []}
+        id="platform-targets"
+        class="flex flex-wrap items-center gap-3 mb-4"
+      >
+        <span class="text-sm font-medium uppercase tracking-wider">Platform:</span>
+        <div class="flex gap-1 flex-wrap">
+          <button
+            :for={slug <- @platform_slugs}
+            class={[
+              "btn btn-sm tracking-wider",
+              (@selected_project == slug && "btn-primary") || "btn-ghost"
+            ]}
+            phx-click="select_project"
+            phx-value-slug={slug}
+          >
+            {slug}
+          </button>
+        </div>
+      </div>
+
+      <p :if={@selected_project in @platform_slugs} class="text-sm text-warning mb-4">
+        This is part of OpsCenter itself. A changed binding restarts it. While the project is
+        paused, bindings are saved but not applied.
+      </p>
 
       <div :if={@selected_project} class="flex justify-between items-center mb-4">
         <p class="text-sm text-base-content/60 tracking-wider">

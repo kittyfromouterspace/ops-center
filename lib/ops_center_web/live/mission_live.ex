@@ -536,8 +536,8 @@ defmodule OpsCenterWeb.MissionLive do
            |> load_mission_data_async()
            |> put_flash(:info, "RECONCILER RESUMED // Mission #{project.name}")}
 
-        {:error, _} ->
-          {:noreply, put_flash(socket, :error, "FAILED TO RESUME — NO INTENT REGISTERED")}
+        {:error, error} ->
+          {:noreply, put_flash(socket, :error, "FAILED TO RESUME // #{config_error_message(error)}")}
       end
     else
       {:noreply, put_flash(socket, :error, "INSUFFICIENT CLEARANCE // Deploy access required")}
@@ -3539,7 +3539,7 @@ defmodule OpsCenterWeb.MissionLive do
     />
 
     <%!-- Decommission --%>
-    <div :if={@can_manage} class="mt-8 pt-6 border-t border-base-content/10">
+    <div :if={@can_manage and not @project.system} class="mt-8 pt-6 border-t border-base-content/10">
       <div class="flex items-center justify-between">
         <div>
           <p class="text-sm font-bold tracking-wider text-error/80 uppercase">Danger Zone</p>

@@ -1,0 +1,194 @@
+---
+# Builds the first builder on the build host and lets OpsCenter start it (B-5043).
+#
+# Every install builds its own software from signed source. The builder normally
+# builds itself, so the first one has to come from somewhere else: this playbook
+# verifies the signed release tag, compiles it in a throwaway container, prepares
+# the builder's base image and hands both to OpsCenter. Run it once, after
+# register-platform.yml. It refuses to replace an existing builder, unless you
+# add -e builder_replace=true because it can no longer build its own successor.
+#
+#   ansible-playbook -i <inventory> playbooks/bootstrap-builder.yml \
+#     -e release_signers_file=/path/to/your/release-signers
+#
+# release_signers_file is YOUR copy of the trusted keys (docs/release-signing.md),
+# kept in your management repo. It is required: a key fetched from the repository
+# being verified would prove nothing.
+
+- name: Bootstrap the first builder
+  hosts: "{{ builder_host | default(groups['compute'][0]) }}"
+  become: true
+  gather_facts: false
+  vars:
+    # Must match the Alpine, OpenSSL and libc of the runtime-base image.
+    builder_toolchain_image: docker.io/hexpm/elixir:1.20.5-erlang-29.1.2-alpine-3.21.9
+    builder_base_size_mb: 8192
+    builder_work_dir: /var/lib/firecracker/builder-bootstrap
+    builder_out: "{{ builder_work_dir }}/out-{{ ops_center_release_ref }}"
+    builder_images: /var/lib/firecracker/images
+    builder_artifacts: /var/lib/firecracker/artifacts/build_agent
+    builder_cache_device: /dev/zvol/rpool/build/cache
+  tasks:
+    - name: Check the settings
+      ansible.builtin.assert:
+        that:
+          - release_signers_file is defined
+          - ops_center_release_ref is match('^v[0-9]+\.[0-9]+\.[0-9]+$')
+          - ops_center_builder_repo_url is match('^https://[A-Za-z0-9:/._~-]+$')
+        fail_msg: >-
+          Set release_signers_file to your copy of the trusted keys, ops_center_release_ref to a
+          signed release tag, and ops_center_builder_repo_url to an https URL.
+
+    - name: Create the work and artifact directories
+      ansible.builtin.file:
+        path: "{{ item.path }}"
+        state: directory
+        owner: "{{ item.owner }}"
+        group: "{{ item.owner }}"
+        mode: "0755"
+      loop:
+        - { path: "{{ builder_work_dir }}", owner: root }
+        - { path: "{{ builder_artifacts }}", owner: fusebox }
+      loop_control:
+        label: "{{ item.path }}"
+
+    - name: Copy the trusted release keys
+      ansible.builtin.copy:
+        src: "{{ release_signers_file }}"
+        dest: "{{ builder_work_dir }}/release-signers"
+        owner: root
+        group: root
+        mode: "0644"
+
+    - name: Copy the build script
+      ansible.builtin.copy:
+        dest: "{{ builder_work_dir }}/build.sh"
+        owner: root
+        group: root
+        mode: "0755"
+        content: |
+          #!/bin/sh
+          # Runs inside the toolchain container: build.sh <repo url> <tag>
+          set -eu
+          apk add --no-cache git openssh-keygen build-base bash curl >/dev/null
+          out="/work/out-$2"
+          rm -rf "$out" && mkdir -p "$out" /src
+          git clone -q --depth 1 --branch "$2" -- "$1" /src/build_agent
+          cd /src/build_agent
+          git -c gpg.ssh.allowedSignersFile=/work/release-signers verify-tag "$2"
+          # The signature covers the tag's own name: an older signed tag served
+          # under this name must not pass.
+          git cat-file tag "$2" | sed '/^$/q' | grep -qx "tag $2"
+          [ "$(git rev-parse HEAD)" = "$(git rev-parse "$2^{commit}")" ]
+          echo '#include <unistd.h>' > /usr/include/sys/unistd.h
+          export MIX_ENV=prod
+          mix local.hex --force >/dev/null && mix local.rebar --force >/dev/null
+          mix deps.get --only prod --check-locked
+          mix release --overwrite
+          tar czf "$out/build_agent.tar.gz" -C _build/prod/rel build_agent
+          cp packages "$out/packages"
+          git rev-parse HEAD > "$out/commit"
+
+    - name: Verify the signed tag and build the builder
+      ansible.builtin.command:
+        argv:
+          - podman
+          - run
+          - --rm
+          - --volume
+          - "{{ builder_work_dir }}:/work"
+          - "{{ builder_toolchain_image }}"
+          - sh
+          - /work/build.sh
+          - "{{ ops_center_builder_repo_url }}"
+          - "{{ ops_center_release_ref }}"
+        creates: "{{ builder_out }}/commit"
+
+    - name: Read the build result
+      ansible.builtin.shell: |
+        set -eu
+        sha256sum {{ builder_out }}/build_agent.tar.gz | cut -d' ' -f1
+        cat {{ builder_out }}/commit
+      register: builder_result
+      changed_when: false
+
+    - name: Store the release under its hash
+      ansible.builtin.copy:
+        src: "{{ builder_out }}/build_agent.tar.gz"
+        dest: "{{ builder_artifacts }}/{{ builder_result.stdout_lines[0] }}.tar.gz"
+        remote_src: true
+        owner: fusebox
+        group: fusebox
+        mode: "0644"
+
+    # Compilers, git and the sandbox tools. Erlang, Elixir and Node for the
+    # projects are installed by the builder itself, on the cache volume.
+    - name: Prepare the builder's base image
+      ansible.builtin.command:
+        argv:
+          - fusebox-ctl
+          - image-prebake
+          - "{{ builder_images }}/runtime-base.ext4"
+          - "{{ builder_images }}/build_agent-prebaked.ext4"
+          - --packages
+          - "{{ builder_out }}/packages"
+          - --size
+          - "{{ builder_base_size_mb }}"
+        creates: "{{ builder_images }}/build_agent-prebaked.ext4"
+
+    - name: Check that the cache volume exists
+      ansible.builtin.command: "test -b {{ builder_cache_device }}"
+      changed_when: false
+
+    - name: Look for a filesystem on the cache volume
+      ansible.builtin.command: "blkid -p -o value -s TYPE {{ builder_cache_device }}"
+      register: builder_cache_fs
+      changed_when: false
+      # 0 = a filesystem, 2 = nothing recognised on the device.
+      failed_when: builder_cache_fs.rc not in [0, 2]
+
+    - name: Format the cache volume if it is empty
+      ansible.builtin.command: "mkfs.ext4 -q -L build-cache {{ builder_cache_device }}"
+      when: builder_cache_fs.rc == 2 and not builder_cache_fs.stdout
+      changed_when: true
+
+    - name: Find a control-plane VM on this host
+      ansible.builtin.shell: |
+        set -o pipefail
+        fusebox-ctl list | awk '$1 ~ /^ops-center-[0-9a-f]+$/ && $2 == "running" {print $1; exit}'
+      args:
+        executable: /bin/bash
+      register: builder_control_plane
+      changed_when: false
+      failed_when: builder_control_plane.rc != 0 or not builder_control_plane.stdout
+
+    - name: Hand the builder to OpsCenter
+      vars:
+        builder_code: >-
+          {:ok, _} = OpsCenter.Release.Bootstrap.adopt_builder(server: "{{ inventory_hostname }}",
+          artifact_hash: "{{ builder_result.stdout_lines[0] }}",
+          source_ref: "{{ builder_result.stdout_lines[1] }}",
+          replace: {{ builder_replace | default(false) | bool | lower }}); IO.puts("ADOPTED")
+      ansible.builtin.command:
+        argv:
+          - fusebox-ctl
+          - ssh
+          - "{{ builder_control_plane.stdout }}"
+          - >-
+            set -a && . /etc/app.env && set +a
+            && /opt/app/bin/ops_center rpc "$(echo {{ builder_code | b64encode }} | base64 -d)" 2>&1
+      register: builder_adopted
+      changed_when: true
+      failed_when: "'ADOPTED' not in builder_adopted.stdout"
+
+    - name: Wait until the builder runs
+      ansible.builtin.shell: |
+        set -o pipefail
+        fusebox-ctl list | awk '$1 == "build-agent-{{ builder_result.stdout_lines[0][:12] }}" {print $2}'
+      args:
+        executable: /bin/bash
+      register: builder_vm
+      changed_when: false
+      until: builder_vm.stdout == 'running'
+      retries: 40
+      delay: 10
