@@ -111,7 +111,8 @@ once written).
    (`set -a; . /etc/app.env; set +a; /opt/app/bin/ops_center rpc ...`):
    `OpsCenter.Release.Bootstrap.create_admin("you@example.org")`
    prints a generated password once. Run it yourself; public sign-up is off.
-4. Set `ops_center_bootstrap: false` and re-run
+4. The builder: `playbooks/bootstrap-builder.yml`, see `build-agent.md`.
+5. Set `ops_center_bootstrap: false` and re-run
    `playbooks/site.yml --tags ssh_hardening` so `host_admins` reads the roster
    from OpsCenter. From here the reconciler and Fusebox EnvBuilder own the env
    file; do not re-run `sync-ops-center-env.yml`.

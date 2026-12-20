@@ -72,11 +72,10 @@
           - ssh
           - "{{ register_platform_vm.stdout }}"
           - >-
-            f=$(mktemp) && echo {{ register_platform_code | b64encode }} | base64 -d > $f
-            && set -a && . /etc/app.env && set +a
-            && /opt/app/bin/ops_center rpc "Code.eval_file(\"$f\")"; rc=$?; rm -f $f; exit $rc
+            set -a && . /etc/app.env && set +a
+            && /opt/app/bin/ops_center rpc "$(echo {{ register_platform_code | b64encode }} | base64 -d)" 2>&1
       register: register_platform_result
-      changed_when: "' registered' in register_platform_result.stdout"
+      changed_when: "' registered, paused' in register_platform_result.stdout"
       failed_when: "'REGISTERED' not in register_platform_result.stdout"
 
     - name: What was registered

@@ -14,9 +14,14 @@ defmodule OpsCenter.Release.Bootstrap do
   """
 
   alias OpsCenter.Accounts.User
+  alias OpsCenter.ControlPlane.NetworkPoolPlanner
+  alias OpsCenter.Domain.BuildArtifact
+  alias OpsCenter.Domain.ContainerBinding
   alias OpsCenter.Domain.Project
   alias OpsCenter.Domain.ProjectIntent
+  alias OpsCenter.Domain.Secret
   alias OpsCenter.Domain.Server
+  alias OpsCenter.Infrastructure.FirecrackerManager
   alias OpsCenter.Topology
 
   require Ash.Query
@@ -226,6 +231,154 @@ defmodule OpsCenter.Release.Bootstrap do
     project
     |> Ash.Changeset.for_update(:adopt_as_system, source, authorize?: false)
     |> Ash.update()
+  end
+
+  @doc """
+  Adopts the first builder: records a release that was built outside the normal
+  pipeline and lets the reconciler start it (B-5043).
+
+  `playbooks/bootstrap-builder.yml` calls this once the artifact and the
+  builder's base image are on the host. Options, all required:
+
+    * `server:` the host the builder runs on
+    * `artifact_hash:` sha256 of the release tarball in the artifact store
+    * `source_ref:` the commit it was built from
+
+  The only credential the builder needs is the host agent's cookie. OpsCenter
+  already has it, so it goes from this node into the secret store and is
+  delivered in the sealed boot bundle. Build API access is a grant that the
+  control plane issues itself.
+
+  Refuses to replace a builder that already has a version: from then on updates
+  go through the pipeline.
+  """
+  @spec adopt_builder(keyword()) :: {:ok, Project.t()} | {:error, term()}
+  def adopt_builder(opts) do
+    server = Keyword.fetch!(opts, :server)
+    hash = Keyword.fetch!(opts, :artifact_hash)
+    ref = Keyword.fetch!(opts, :source_ref)
+
+    with :ok <- check(hash =~ ~r/\A[0-9a-f]{64}\z/, "artifact_hash must be a sha256"),
+         :ok <- check(ref =~ ~r/\A[0-9a-f]{40}\z/, "source_ref must be a full commit id"),
+         {:ok, cookie} <- host_agent_cookie(),
+         {:ok, %{}} <- find_server(server),
+         {:ok, %{system: true} = project} <- find_platform_project("build_agent"),
+         {:ok, intent} <- ProjectIntent.for_project(project.id, authorize?: false),
+         :ok <- check(intent.desired_version in [nil, hash], "the builder already runs a version"),
+         :ok <-
+           Secret.set_secret("build_agent", "release_cookie", cookie, "Host agent cookie", authorize?: false),
+         :ok <- bind_builder_cookie(),
+         {:ok, project} <- configure_builder(project, server),
+         {:ok, _pools} <- NetworkPoolPlanner.reconcile_all(),
+         {:ok, intent} <-
+           update_intent(intent, %{desired_source_ref: ref, replica_servers: [server]}),
+         {:ok, _artifact} <- record_artifact(project, server, hash, ref),
+         {:ok, _intent} <-
+           update_intent(intent, %{desired_version: hash, source_ref: ref, paused: false}) do
+      report("project build_agent adopted on #{server} (#{String.slice(hash, 0, 12)})")
+      {:ok, project}
+    end
+  end
+
+  defp check(true, _message), do: :ok
+  defp check(false, message), do: {:error, message}
+
+  defp host_agent_cookie do
+    case :ops_center
+         |> Application.get_env(FirecrackerManager, [])
+         |> Keyword.get(:fusebox_cookie) do
+      cookie when is_binary(cookie) and cookie != "" -> {:ok, cookie}
+      _ -> {:error, "this node has no FUSEBOX_COOKIE"}
+    end
+  end
+
+  defp find_server(name) do
+    case Server |> Ash.Query.filter(name == ^name) |> Ash.read_one(authorize?: false) do
+      {:ok, nil} -> {:error, "server #{name} is not registered"}
+      other -> other
+    end
+  end
+
+  defp find_platform_project(slug) do
+    case Project
+         |> Ash.Query.filter(slug == ^slug and system == true)
+         |> Ash.read_one(authorize?: false) do
+      {:ok, nil} -> {:error, "run register_platform first: no system project #{slug}"}
+      other -> other
+    end
+  end
+
+  defp bind_builder_cookie do
+    case ContainerBinding
+         |> Ash.Query.filter(project_slug == "build_agent" and env_var_name == "RELEASE_COOKIE")
+         |> Ash.read_one(authorize?: false) do
+      {:ok, nil} ->
+        with {:ok, _} <-
+               ContainerBinding.create_binding(
+                 %{
+                   project_slug: "build_agent",
+                   env_var_name: "RELEASE_COOKIE",
+                   secret_service: "build_agent",
+                   secret_key: "release_cookie",
+                   via: :bundle,
+                   description: "Lets the builder reach the host agent"
+                 },
+                 authorize?: false
+               ),
+             do: :ok
+
+      {:ok, _} ->
+        :ok
+
+      {:error, _} = error ->
+        error
+    end
+  end
+
+  defp configure_builder(project, server) do
+    config =
+      project.config
+      |> Kernel.||(%{})
+      |> Map.merge(OpsCenter.Release.build_agent_config(server))
+      |> Map.put("BUILD_WORKER", "enabled")
+
+    attrs =
+      Map.merge(OpsCenter.Release.build_agent_resource_spec(), %{
+        config: config,
+        target_servers: [server]
+      })
+
+    Project.update(project, attrs, authorize?: false)
+  end
+
+  defp record_artifact(project, server, hash, ref) do
+    case BuildArtifact
+         |> Ash.Query.filter(project_id == ^project.id and artifact_hash == ^hash)
+         |> Ash.read_one(authorize?: false) do
+      {:ok, nil} ->
+        BuildArtifact
+        |> Ash.Changeset.for_create(
+          :create,
+          %{
+            project_id: project.id,
+            artifact_hash: hash,
+            artifact_kind: :tarball,
+            source_ref: ref,
+            source_branch: project.branch,
+            present_on_servers: [server],
+            status: :ready
+          },
+          authorize?: false
+        )
+        |> Ash.create()
+
+      other ->
+        other
+    end
+  end
+
+  defp update_intent(intent, attrs) do
+    intent |> Ash.Changeset.for_update(:update, attrs, authorize?: false) |> Ash.update()
   end
 
   defp find_user(email) do

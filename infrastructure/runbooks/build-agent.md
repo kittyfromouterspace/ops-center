@@ -10,39 +10,29 @@ This runbook is the *only* documented place where build_agent recovery procedure
 
 ## Bootstrap (cold-start)
 
-Run this when there is no `BuildArtifact` row for build_agent in OpsCenter — i.e. the very first provisioning, or after catastrophic loss of all build_agent state (e.g. the 2026-05-19 network migration that left the persistent rootfs orphaned).
+Run this once per install, when no builder has ever run (the `build_agent`
+project has no version). Later updates go through the normal pipeline.
 
-In steady state this procedure is never needed. If you find yourself running it more than once per cluster lifetime, that's a manifest §5.1 #21 regression — file an incident.
+Before you start:
 
-### Prerequisites
-
-- A musl Alpine build environment (a developer Alpine VM, a CI runner, or `docker run -it alpine:latest`).
-- Network access to server1 (SSH on port 22 as root).
-- OpsCenter `INTERNAL_API_TOKEN` (in vault / on the host at `/etc/firecracker/ops_center.env`).
-- `your-org/build_agent` checked out at the commit you want to bootstrap.
-
-### Procedure
-
-From the developer machine, with the OpsCenter repo checked out:
+- OpsCenter runs and `playbooks/register-platform.yml` has been run.
+- `ops_center_release_ref` in the inventory is a signed release tag.
+- Your management repo holds your own copy of `release-signers`
+  (see `docs/release-signing.md`).
 
 ```bash
-mix opscenter.build_agent.bootstrap <git_sha> \
-    --target server1 \
-    --token "$INTERNAL_API_TOKEN"
+ansible-playbook -i <inventory> playbooks/bootstrap-builder.yml \
+  -e release_signers_file=/path/to/release-signers
 ```
 
-This will:
+On the build host, the playbook verifies the tag and compiles the builder in a
+throwaway container, prepares its base image, formats the cache volume if it is
+empty, and calls `OpsCenter.Release.Bootstrap.adopt_builder/1`. The reconciler
+then starts the VM. An unsigned tag, or one signed with another key, stops the
+run before anything is compiled.
 
-1. Cross-compile a musl release for build_agent at the given git_sha.
-2. Inject the release into the prebaked `build_agent-prebaked.ext4` base image, producing `<artifact_hash>.ext4` locally.
-3. SCP the resulting `.ext4` to `/var/lib/firecracker/images/<artifact_hash>.ext4` on the target server.
-4. POST `/api/internal/artifacts` to register the hash with `status: :ready` and `present_on_servers: [target]`.
-5. POST `/api/internal/build-queue/.../done` (a synthetic queue row marking the bootstrap as complete, so the standard flow continues).
-6. Poll `/drift` until build_agent shows `:converged` on the target server.
-
-Steps 4 and 5 are idempotent; the task is safe to re-run if any step fails.
-
-Expected wall-clock: ~10 min (8 of which is Erlang/Elixir compilation; faster if the dev machine has a cached toolchain).
+The first build of a project also installs its Erlang, Elixir and Node on the
+cache volume, which takes several minutes.
 
 ## Cache management
 
