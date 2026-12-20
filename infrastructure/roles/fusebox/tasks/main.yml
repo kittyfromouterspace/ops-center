@@ -1,4 +1,8 @@
 ---
+- name: Check the host-agent source is the pinned release
+  ansible.builtin.import_tasks: source_check.yml
+  tags: [sudoers, provision, fusebox_priv, fusebox_source]
+
 # ── Fusebox system user ─────────────────────────────────────────────
 # Fusebox runs as a dedicated non-root user. Privileged operations
 # (systemd-run, mount, ip tuntap) go through sudoers whitelist.

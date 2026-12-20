@@ -1,0 +1,33 @@
+---
+# The role copies root-run files (fusebox-priv, fusebox-ctl) from
+# fusebox_source_dir on the controller. With fusebox_source_ref set, only a
+# clean checkout at exactly that release may be the source: a stale or edited
+# working tree would otherwise silently replace what the deployed host agent
+# expects. With fusebox_source_allowed_signers set, the ref must also be a tag
+# signed by one of those keys.
+- name: Check the host-agent source checkout is the pinned release
+  ansible.builtin.shell: |
+    set -eu
+    dir={{ fusebox_source_dir | quote }}
+    ref={{ fusebox_source_ref | quote }}
+    want=$(git -C "$dir" rev-parse --verify --quiet "$ref^{commit}") \
+      || { echo "$ref not found in $dir (fetch tags, or create a release worktree)"; exit 1; }
+    head=$(git -C "$dir" rev-parse HEAD)
+    [ "$head" = "$want" ] \
+      || { echo "$dir is at $head, not $ref ($want). Use: git -C <repo> worktree add <dir> $ref"; exit 1; }
+    [ -z "$(git -C "$dir" status --porcelain --untracked-files=no)" ] \
+      || { echo "$dir has local changes"; exit 1; }
+    {% if fusebox_source_allowed_signers | length > 0 %}
+    git -C "$dir" -c gpg.ssh.allowedSignersFile={{ fusebox_source_allowed_signers | quote }} \
+      verify-tag "$ref" >/dev/null 2>&1 \
+      || { echo "$ref is not a tag signed by a key in {{ fusebox_source_allowed_signers }}"; exit 1; }
+    {% endif %}
+    echo "$dir is $ref ($want)"
+  args:
+    executable: /bin/bash
+  delegate_to: localhost
+  become: false
+  run_once: true
+  changed_when: false
+  check_mode: false
+  when: fusebox_source_ref | length > 0
