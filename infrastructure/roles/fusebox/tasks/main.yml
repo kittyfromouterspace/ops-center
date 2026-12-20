@@ -191,9 +191,12 @@
 # These are also created by cluster-networks.service at boot, but
 # the fusebox role ensures they survive Fusebox restarts mid-uptime.
 
+# POSIX redirection: the task runs under /bin/sh (dash on Debian), where
+# `&>/dev/null` backgrounds the command and the check always fails, so every
+# run re-ran the create branch and reported CREATED.
 - name: Create VXLAN cluster bridges
   ansible.builtin.shell: |
-    if ! ip link show {{ item.key }} &>/dev/null; then
+    if ! ip link show {{ item.key }} >/dev/null 2>&1; then
       ip link add {{ item.key }} type bridge stp_state 0
       ip link set {{ item.key }} mtu {{ cluster_vxlan_mtu }}
       echo "CREATED"
