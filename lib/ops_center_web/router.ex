@@ -218,6 +218,8 @@ defmodule OpsCenterWeb.Router do
       ],
       layout: {OpsCenterWeb.Layouts, :app} do
       live "/dispatch-audit", DispatchAuditLive
+      # B-5057: core's approvals screen (proposals + Agents add-on cards).
+      live "/approvals", ApprovalsLive
       # B-3042: reboot wave monitoring (read-only).
       live "/reboot-waves", RebootWavesLive
     end

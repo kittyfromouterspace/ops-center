@@ -113,8 +113,16 @@ defmodule OpsCenterWeb.LiveUserAuth do
 
     sidebar_project_statuses = Map.new(project_summaries, &{&1.project.id, &1.pill})
 
+    # B-5057: the Approvals entry's badge (admins only; proposals only, the
+    # add-on's cards would cost an HTTP call on every page).
+    approvals_count =
+      if user && user.platform_role == :admin,
+        do: OpsCenter.Approvals.pending_count(user),
+        else: 0
+
     socket
     |> Phoenix.Component.assign(:sidebar_projects, sidebar_projects)
     |> Phoenix.Component.assign(:sidebar_project_statuses, sidebar_project_statuses)
+    |> Phoenix.Component.assign(:sidebar_approvals_count, approvals_count)
   end
 end

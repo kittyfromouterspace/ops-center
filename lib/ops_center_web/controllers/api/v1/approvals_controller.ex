@@ -65,7 +65,12 @@ defmodule OpsCenterWeb.Api.V1.ApprovalsController do
       decision = params["decision"]
 
       if decision in ["approved", "denied"] do
-        case Client.resolve_gate(id, decision, authorization(conn)) do
+        case Client.resolve_gate(
+               id,
+               decision,
+               authorization(conn),
+               to_string(conn.assigns.current_user.email)
+             ) do
           :ok ->
             json(conn, %{
               "approval_id" => id,
