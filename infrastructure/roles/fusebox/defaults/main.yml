@@ -8,6 +8,20 @@ fusebox_http_port: 9090
 # glibc: release built natively on the host OS (bootstrap). musl: built in the
 # Alpine build VM; the role then copies the musl runtime libraries.
 fusebox_release_libc: glibc
+# musl runtime (fusebox_release_libc: musl): SONAMEs taken from the builder's
+# base image, the host directory musl's loader searches, a staging dir on the
+# image's host and a controller-side fetch dir.
+fusebox_musl_runtime_libs:
+  - libstdc++.so.6
+  - libgcc_s.so.1
+  - libncursesw.so.6
+  - libcrypto.so.3
+  - libssl.so.3
+  - libz.so.1
+  - libzstd.so.1
+fusebox_musl_lib_dir: /usr/lib/x86_64-linux-musl
+fusebox_musl_staging_dir: /var/lib/fusebox-musl-runtime
+fusebox_musl_fetch_dir: "{{ lookup('env', 'TMPDIR') | default('/tmp', true) }}/fusebox-musl-runtime"
 fusebox_dist_port_min: 9200
 fusebox_dist_port_max: 9210
 fusebox_max_vms: 50

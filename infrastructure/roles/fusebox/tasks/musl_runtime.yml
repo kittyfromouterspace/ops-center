@@ -1,0 +1,110 @@
+---
+# musl runtime libraries for a musl-linked host agent (B-5065).
+#
+# The install's builder is Alpine, so the host agent it builds links against
+# musl. Debian/Ubuntu's `musl` package ships only libc.so; the BEAM JIT and the
+# NIFs also need libstdc++, libgcc_s, ncursesw, OpenSSL, zlib and zstd built
+# against musl. They are taken from the builder's own base image, the userland
+# every build links against, and copied by checksum: when the builder image
+# changes, the next run of this role updates every host. Files in the directory
+# that neither the musl package nor this list owns are removed, so the directory
+# is exactly what the code says.
+
+- name: Resolve the builder image that supplies the musl runtime
+  ansible.builtin.set_fact:
+    fusebox_musl_source_host: >-
+      {{ fusebox_musl_source_host
+         | default((groups.get('build_hosts', []) + groups.get('compute', [])) | first) }}
+    fusebox_musl_source_image: >-
+      {{ fusebox_musl_source_image
+         | default('/var/lib/firecracker/images/build_agent-prebaked.ext4') }}
+
+- name: Extract the musl runtime libraries from the builder image
+  ansible.builtin.shell: |
+    set -eu
+    out={{ fusebox_musl_staging_dir }}
+    install -d -o root -g root -m 0755 "$out"
+    m=$(mktemp -d)
+    trap 'umount "$m" 2>/dev/null; rmdir "$m"' EXIT
+    mount -o ro,loop,noload {{ fusebox_musl_source_image | quote }} "$m"
+    for lib in {{ fusebox_musl_runtime_libs | join(' ') }}; do
+      src="$m/usr/lib/$lib"
+      [ -e "$src" ] || { echo "missing $lib in the builder image" >&2; exit 1; }
+      if ! cmp -s "$src" "$out/$lib"; then
+        install -o root -g root -m 0644 "$(readlink -f "$src")" "$out/$lib"
+        echo "CHANGED $lib"
+      fi
+    done
+  args:
+    executable: /bin/bash
+  delegate_to: "{{ fusebox_musl_source_host }}"
+  run_once: true
+  register: fusebox_musl_extract
+  changed_when: "'CHANGED' in fusebox_musl_extract.stdout"
+
+- name: Fetch the musl runtime libraries to the controller
+  ansible.builtin.fetch:
+    src: "{{ fusebox_musl_staging_dir }}/{{ item }}"
+    dest: "{{ fusebox_musl_fetch_dir }}/{{ item }}"
+    flat: true
+  loop: "{{ fusebox_musl_runtime_libs }}"
+  delegate_to: "{{ fusebox_musl_source_host }}"
+  run_once: true
+
+- name: Install the musl runtime libraries
+  ansible.builtin.copy:
+    src: "{{ fusebox_musl_fetch_dir }}/{{ item }}"
+    dest: "{{ fusebox_musl_lib_dir }}/{{ item }}"
+    owner: root
+    group: root
+    mode: "0644"
+    follow: false
+  loop: "{{ fusebox_musl_runtime_libs }}"
+
+- name: List the files the musl package owns
+  ansible.builtin.command: dpkg-query -L musl
+  register: fusebox_musl_pkg_files
+  changed_when: false
+  check_mode: false
+
+- name: Find files in the musl library directory
+  ansible.builtin.find:
+    paths: "{{ fusebox_musl_lib_dir }}"
+    file_type: any
+  register: fusebox_musl_present
+
+- name: Remove musl library files no code owns
+  ansible.builtin.file:
+    path: "{{ item.path }}"
+    state: absent
+  loop: "{{ fusebox_musl_present.files }}"
+  loop_control:
+    label: "{{ item.path | basename }}"
+  when:
+    - (item.path | basename) not in fusebox_musl_runtime_libs
+    - item.path not in fusebox_musl_pkg_files.stdout_lines
+
+# Verify: the musl loader resolves the installed host agent. beam.smp must link
+# cleanly; NIFs may leave enif_* unresolved (the BEAM provides them when it
+# loads them) but must find every library they need.
+- name: Verify the musl loader resolves the installed host agent
+  ansible.builtin.shell: |
+    set -u
+    shopt -s nullglob
+    ld=/lib/ld-musl-x86_64.so.1
+    bad=0
+    beams=({{ fusebox_install_dir }}/erts-*/bin/beam.smp)
+    [ -n "${beams[*]:-}" ] || { echo "no installed release, nothing to check"; exit 0; }
+    for beam in "${beams[@]}"; do
+      # The ELF interpreter path is in the binary: no binutils needed.
+      grep -qa '/lib/ld-musl-x86_64.so.1' "$beam" || { echo "glibc release at $beam, nothing to check"; continue; }
+      if "$ld" --list "$beam" 2>&1 | grep -E 'Error|not found'; then bad=1; fi
+    done
+    while IFS= read -r so; do
+      if "$ld" --list "$so" 2>&1 | grep -E 'Error loading shared library'; then bad=1; fi
+    done < <(find {{ fusebox_install_dir }}/lib -name '*.so' -type f)
+    exit $bad
+  args:
+    executable: /bin/bash
+  changed_when: false
+  check_mode: false

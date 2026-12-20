@@ -30,7 +30,9 @@
   gather_facts: false
   vars_files:
     - "{{ ops_vars_dir | default(inventory_dir ~ '/group_vars') }}/all.yml"
-    - ../roles/fusebox/defaults/main.yml
+  # The role's defaults are NOT listed here: as play vars_files they outranked
+  # the inventory, so e.g. `fusebox_release_libc: musl` in group_vars was
+  # silently replaced by the default. `roles:` loads them at default precedence.
   pre_tasks:
     - name: Load secrets
       ansible.builtin.include_vars:
