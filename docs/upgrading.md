@@ -34,6 +34,13 @@ No database migrations. The Elixir libraries stay at v1.1.0.
   on your hosts, rotate the WireGuard keys.
 - Outgoing mail can read its key and sender from the secret store.
 
+## Unreleased
+
+- `OpsCenter.Release.Bootstrap.adopt_host_agent/1` hands the host agents to the
+  reconciler at a release the install's builder made. Read
+  `infrastructure/runbooks/host-agent-adoption.md` first: the hosts need the
+  musl runtime libraries.
+
 ## v1.1.5
 
 - Builder: two more sandbox fixes. Git dependencies are fetched from the

@@ -227,4 +227,77 @@ defmodule OpsCenter.Release.RegisterPlatformTest do
       assert intent(builder).paused
     end
   end
+
+  describe "adopt_host_agent/1" do
+    @agent_hash String.duplicate("d", 64)
+    @agent_ref String.duplicate("e", 40)
+
+    defp adopt_agent(opts \\ []) do
+      opts = Keyword.merge([servers: ["server1", "server2"], artifact_hash: @agent_hash], opts)
+      {result, _io} = with_io(fn -> Bootstrap.adopt_host_agent(opts) end)
+      result
+    end
+
+    defp built_agent(project, hash, status \\ :ready) do
+      BuildArtifact
+      |> Ash.Changeset.for_create(
+        :create,
+        %{
+          project_id: project.id,
+          artifact_hash: hash,
+          artifact_kind: :tarball,
+          source_ref: @agent_ref,
+          source_branch: project.branch,
+          present_on_servers: ["server1"],
+          status: status
+        },
+        authorize?: false
+      )
+      |> Ash.create!()
+    end
+
+    setup do
+      register_server("server1")
+      register_server("server2")
+      {:ok, [_, _, host_agent]} = register()
+      %{host_agent: host_agent}
+    end
+
+    test "hands the host agents to the reconciler at a release the pipeline built", %{
+      host_agent: host_agent
+    } do
+      built_agent(host_agent, @agent_hash)
+
+      assert {:ok, project} = adopt_agent()
+      assert project.target_servers == ["server1", "server2"]
+
+      assert %{
+               paused: false,
+               desired_version: @agent_hash,
+               desired_source_ref: @agent_ref,
+               source_ref: @agent_ref,
+               replica_servers: ["server1", "server2"]
+             } = intent(host_agent)
+
+      # Safe to repeat; a different version goes through the pipeline instead.
+      assert {:ok, _} = adopt_agent()
+      assert {:error, _} = adopt_agent(artifact_hash: String.duplicate("f", 64))
+      assert intent(host_agent).desired_version == @agent_hash
+    end
+
+    test "stays paused without a ready pipeline build or a known server", %{
+      host_agent: host_agent
+    } do
+      assert {:error, "no ready fusebox build " <> _} = adopt_agent()
+
+      built_agent(host_agent, @agent_hash, :building)
+      assert {:error, "no ready fusebox build " <> _} = adopt_agent()
+
+      assert {:error, "server server9 is not registered"} =
+               adopt_agent(servers: ["server1", "server9"])
+
+      assert {:error, _} = adopt_agent(servers: [])
+      assert intent(host_agent).paused
+    end
+  end
 end
