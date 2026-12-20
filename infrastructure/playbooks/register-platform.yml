@@ -58,7 +58,7 @@
     - name: Find the control-plane VM on this host
       ansible.builtin.shell: |
         set -o pipefail
-        fusebox-ctl list | awk '$1 ~ /^ops-center-[0-9a-f]+$/ && $2 == "running" {print $1; exit}'
+        fusebox-ctl list | awk '$1 ~ /^ops-center-[0-9a-f]+$/ && $2 == "running" && !found {print $1; found = 1}'
       args:
         executable: /bin/bash
       register: register_platform_vm
