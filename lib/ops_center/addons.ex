@@ -92,6 +92,10 @@ defmodule OpsCenter.Addons do
     # No database (boot, a process outside the sandbox): the environment
     # entry still works.
     _ -> []
+  catch
+    # A connection whose holder is gone exits rather than raising (seen in
+    # the gate: DBConnection.Holder.checkout "no process").
+    :exit, _ -> []
   end
 
   defp from_row(%Addon{} = a) do
