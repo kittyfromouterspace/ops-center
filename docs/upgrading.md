@@ -62,9 +62,12 @@ No database migrations. The Elixir libraries stay at v1.1.0.
   - New log-analysis rule `nxdomain_spike` (DNS failures concentrated on one
     host) with runbook `nxdomain-spike.md`; `unbound.service` is declared as
     a managed host service, so a stopped resolver alerts.
-  - Order: run the role (`site.yml --tags unbound`), then roll out the host
-    agent. A host agent on an older role finds no control socket and only
-    logs it.
+  - The fusebox role writes two new keys into the helper config
+    (`/etc/fusebox-priv.json`): `dns_subnets` (every Firecracker host's
+    `fc_bridge_subnet`) and `unbound_control_socket`.
+  - Order: run `site.yml --tags unbound` and the fusebox role, then roll out
+    the host agent. Until then the host agent finds no control socket and
+    does nothing.
 
 ## v1.1.18
 

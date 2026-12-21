@@ -82,6 +82,14 @@ fusebox_priv_zfs_prefixes: []
 fusebox_priv_zfs_extra_prefixes: []
 # Refuse VM starts whose VMM would run as root (set once VMs run non-root).
 fusebox_priv_vm_require_nonroot: false
+# B-5119: the only addresses `dns-add` may point <project>.internal names at:
+# every Firecracker host's bridge subnet (the names cover VMs on all hosts).
+fusebox_priv_dns_subnets: >-
+  {{ groups['firecracker_hosts'] | default([])
+     | map('extract', hostvars, 'fc_bridge_subnet')
+     | select('defined') | list | unique }}
+# The unbound role's control socket.
+fusebox_priv_unbound_control_socket: "{{ unbound_control_socket | default('/run/unbound.ctl') }}"
 
 # Host outbound-connection check (host agent docs/security.md). 'log' first;
 # build the allowlist from what it reports, then switch to 'alert'.

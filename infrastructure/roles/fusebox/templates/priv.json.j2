@@ -8,5 +8,7 @@
                        else []))
                   + fusebox_priv_zfs_extra_prefixes,
   "firecracker_bin": fusebox_priv_firecracker_bin,
-  "vm_require_nonroot": fusebox_priv_vm_require_nonroot | bool
+  "vm_require_nonroot": fusebox_priv_vm_require_nonroot | bool,
+  "dns_subnets": fusebox_priv_dns_subnets,
+  "unbound_control_socket": fusebox_priv_unbound_control_socket
 } | to_nice_json }}
