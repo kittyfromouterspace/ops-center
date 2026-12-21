@@ -83,7 +83,7 @@ defmodule OpsCenter.Infrastructure.MySQLReplicationIntegrationTest do
       MyXQL.start_link(hostname: "127.0.0.1", port: port, username: "root", password: @root_pw)
 
     try do
-      {:ok, %{rows: rows}} = MyXQL.query(conn, statement)
+      {:ok, %{rows: rows}} = MyXQL.query(conn, statement, [], query_type: :text)
       rows
     after
       GenServer.stop(conn)
@@ -106,11 +106,29 @@ defmodule OpsCenter.Infrastructure.MySQLReplicationIntegrationTest do
 
     assert :ok == MariaDBAdmin.ensure_replication_user("p", "repl", "ReplPw123456")
 
-    # A fresh primary needs no seed: auto-position streams its whole history.
+    # Data written before the replica exists (e.g. an imported database):
+    # while the primary keeps its whole binlog history, auto-position streams
+    # it, so seeding copies nothing.
+    _ = sql(pport, "CREATE DATABASE early")
+    _ = sql(pport, "CREATE TABLE early.t (id INT PRIMARY KEY) COLLATE utf8mb4_0900_ai_ci")
+    _ = sql(pport, "INSERT INTO early.t VALUES (7)")
+
     assert {:ok, pos} = MariaDBAdmin.seed_replica("r", "p")
     assert {:ok, nil} = MariaDBAdmin.replication_status("r")
 
     assert :ok == MariaDBAdmin.configure_replica("r", "p", "repl", "ReplPw123456", pos)
+
+    assert :ok ==
+             wait_until(
+               fn ->
+                 try do
+                   if sql(rport, "SELECT id FROM early.t") == [[7]], do: :ok, else: :no
+                 rescue
+                   _ -> :no
+                 end
+               end,
+               30
+             )
 
     assert {:ok, %{io_running: "Yes", sql_running: "Yes", using_gtid: "Yes"}} =
              MariaDBAdmin.replication_status("r")
@@ -144,8 +162,20 @@ defmodule OpsCenter.Infrastructure.MySQLReplicationIntegrationTest do
     assert {:ok, gtid} = MariaDBAdmin.current_gtid_pos("p")
     assert is_binary(gtid) and gtid != ""
 
-    # Seeding a primary that already holds data is refused (not supported yet).
-    assert {:error, :mysql_seed_requires_empty_primary} = MariaDBAdmin.seed_replica("p", "r")
+    # A replica that already configured replication is refused.
+    assert {:error, :replica_already_configured} = MariaDBAdmin.seed_replica("r", "p")
+
+    # A target with transactions of its own would carry errant GTIDs: refused.
+    # (Here: seeding p from r, p has its own history.)
+    assert {:error, :mysql_replica_not_empty} = MariaDBAdmin.seed_replica("p", "r")
+
+    # Once the primary has purged binlogs, auto-position cannot rebuild a new
+    # replica from history: refused (a dump-based seed is the follow-up).
+    _ = sql(pport, "FLUSH BINARY LOGS")
+    _ = sql(pport, "PURGE BINARY LOGS BEFORE NOW() + INTERVAL 1 SECOND")
+
+    assert {:error, :mysql_seed_requires_full_binlog_history} =
+             MariaDBAdmin.seed_replica("p", "p")
 
     assert :ok == MariaDBAdmin.promote_replica("r")
     assert {:ok, nil} = MariaDBAdmin.replication_status("r")
