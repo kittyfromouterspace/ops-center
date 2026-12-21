@@ -34,14 +34,14 @@ No database migrations. The Elixir libraries stay at v1.1.0.
   on your hosts, rotate the WireGuard keys.
 - Outgoing mail can read its key and sender from the secret store.
 
-## Unreleased
+## v1.1.10
 
 - Migration `b4874_release_channel`: two new tables (`release_channels`,
   `release_candidates`) and nullable columns (`build_queue.verify_tag`,
   `build_artifacts.release_tag`, `release_tag_signer`). Additive.
 - Release channel (B-4874): the installation can follow signed release tags by
   itself. Off by default. See `infrastructure/runbooks/release-channel.md`.
-  It needs a builder from this release or later: an older builder ignores
+  It needs a builder from v1.1.10 or later: an older builder ignores
   `verify_tag`, and the channel refuses its builds as unverified.
 
 ## v1.1.9
