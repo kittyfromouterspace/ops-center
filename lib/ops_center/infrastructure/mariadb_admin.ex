@@ -273,7 +273,11 @@ defmodule OpsCenter.Infrastructure.MariaDBAdmin do
                "SOURCE_USER='#{repl_user}', SOURCE_PASSWORD='#{repl_password}', " <>
                "SOURCE_AUTO_POSITION=1, GET_SOURCE_PUBLIC_KEY=1"
            ),
-         :ok <- run(rcfg, "START REPLICA") do
+         :ok <- run(rcfg, "START REPLICA"),
+         # A replica never takes direct writes (errant GTIDs). roles/mariadb
+         # persists the same on replica hosts; set here too so a replica is
+         # protected from the moment it replicates. Survives restarts.
+         :ok <- run(rcfg, "SET PERSIST super_read_only = ON") do
       await_replication_running(replica)
     end
   end
@@ -309,7 +313,15 @@ defmodule OpsCenter.Infrastructure.MariaDBAdmin do
   def promote_replica(server) do
     with {:ok, cfg} <- host_config(server) do
       if mysql?(cfg) do
-        with :ok <- run(cfg, "STOP REPLICA"), do: run(cfg, "RESET REPLICA ALL")
+        # Read-only is persisted (mysqld-auto.cnf) so it survives restarts;
+        # lift it the same way, or the promoted primary turns read-only on
+        # its next restart. super_read_only first: read_only=OFF alone is
+        # refused while it is on.
+        with :ok <- run(cfg, "STOP REPLICA"),
+             :ok <- run(cfg, "RESET REPLICA ALL"),
+             :ok <- run(cfg, "SET PERSIST super_read_only = OFF") do
+          run(cfg, "SET PERSIST read_only = OFF")
+        end
       else
         with :ok <- run(cfg, "STOP SLAVE"), do: run(cfg, "RESET SLAVE ALL")
       end
@@ -414,6 +426,10 @@ defmodule OpsCenter.Infrastructure.MariaDBAdmin do
     end)
   end
 
+  # sobelow_skip ["CI.System"]
+  #
+  # `dump_bin` is resolved by require_tool/1 from a fixed default or an
+  # operator option, never from request input; arguments go as a list.
   defp run_dump(pcfg, dump_bin) do
     args =
       [
@@ -433,6 +449,10 @@ defmodule OpsCenter.Infrastructure.MariaDBAdmin do
     error -> {:error, {:dump_failed, Exception.message(error)}}
   end
 
+  # sobelow_skip ["CI.System", "Traversal.FileModule"]
+  #
+  # `client_bin` as above; the temp path is built from System.tmp_dir!/0 and
+  # a unique integer, never from input.
   defp load_dump(rcfg, client_bin, dump_sql) do
     # System.cmd/3 has no stdin input option: stage the dump in a temp
     # file and let the client SOURCE it (same headless session that

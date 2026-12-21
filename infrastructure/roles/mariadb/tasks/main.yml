@@ -106,3 +106,39 @@
     mode: "0644"
   notify: Reassemble and reload haproxy
   tags: [mariadb-haproxy]
+
+# B-5086: MySQL replicas refuse direct writes (each would be an errant GTID
+# that breaks the next failover). Not a server flag: the image's first-boot
+# init runs the server with the same flags, and super_read_only breaks it.
+# Persisted (mysqld-auto.cnf in the data dir), so it survives restarts.
+# Talk TCP to the bridge address: the entrypoint's temporary init server
+# listens on the socket only, so this never races first-boot setup.
+# After a failover, name the new primary in the inventory before the next
+# run (MariaDBAdmin.promote_replica lifts read-only persistently).
+- name: Apply a pending mariadb restart first
+  ansible.builtin.meta: flush_handlers
+
+- name: Wait for the MySQL replica to answer over TCP
+  ansible.builtin.command: >-
+    podman exec {{ mariadb_container_name }} sh -c
+    'MYSQL_PWD="$MYSQL_ROOT_PASSWORD" exec mysql -uroot --protocol=TCP
+    -h {{ fc_bridge_ip }} -P {{ mariadb_container_port }} -N -e "SELECT @@super_read_only"'
+  register: mariadb_super_read_only
+  until: mariadb_super_read_only.rc == 0
+  retries: 30
+  delay: 2
+  changed_when: false
+  when:
+    - mariadb_engine == 'mysql'
+    - mariadb_role == 'replica'
+
+- name: Keep MySQL replicas read-only
+  ansible.builtin.command: >-
+    podman exec {{ mariadb_container_name }} sh -c
+    'MYSQL_PWD="$MYSQL_ROOT_PASSWORD" exec mysql -uroot --protocol=TCP
+    -h {{ fc_bridge_ip }} -P {{ mariadb_container_port }} -e "SET PERSIST super_read_only = ON"'
+  changed_when: true
+  when:
+    - mariadb_engine == 'mysql'
+    - mariadb_role == 'replica'
+    - mariadb_super_read_only.stdout | default('') | trim != '1'

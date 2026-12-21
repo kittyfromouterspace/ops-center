@@ -42,7 +42,7 @@ defmodule OpsCenter.Infrastructure.MySQLReplicationIntegrationTest do
   end
 
   # The role's MySQL flags (roles/mariadb, mariadb_engine: mysql).
-  defp start_mysql(name, port, server_id) do
+  defp start_mysql(name, port, server_id, extra \\ []) do
     {_, 0} =
       System.cmd(
         "podman",
@@ -68,7 +68,7 @@ defmodule OpsCenter.Infrastructure.MySQLReplicationIntegrationTest do
           "--log-bin=mysql-bin",
           "--host-cache-size=0",
           "--skip-name-resolve"
-        ],
+        ] ++ extra,
         stderr_to_stdout: true
       )
 
@@ -83,7 +83,7 @@ defmodule OpsCenter.Infrastructure.MySQLReplicationIntegrationTest do
       MyXQL.start_link(hostname: "127.0.0.1", port: port, username: "root", password: @root_pw)
 
     try do
-      {:ok, %{rows: rows}} = MyXQL.query(conn, statement, [], query_type: :text)
+      %{rows: rows} = MyXQL.query!(conn, statement, [], query_type: :text)
       rows
     after
       GenServer.stop(conn)
@@ -103,6 +103,10 @@ defmodule OpsCenter.Infrastructure.MySQLReplicationIntegrationTest do
 
     assert :ok == wait_until(fn -> MariaDBAdmin.ping("p") end)
     assert :ok == wait_until(fn -> MariaDBAdmin.ping("r") end)
+
+    # What roles/mariadb does on a MySQL replica once the server is up (a
+    # server flag would break the image's first-boot initialisation).
+    _ = sql(rport, "SET PERSIST super_read_only = ON")
 
     assert :ok == MariaDBAdmin.ensure_replication_user("p", "repl", "ReplPw123456")
 
@@ -177,7 +181,30 @@ defmodule OpsCenter.Infrastructure.MySQLReplicationIntegrationTest do
     assert {:error, :mysql_seed_requires_full_binlog_history} =
              MariaDBAdmin.seed_replica("p", "p")
 
+    # Read-only survives a restart (persisted in the data dir).
+    {_, 0} = System.cmd("podman", ["restart", rname], stderr_to_stdout: true)
+    assert :ok == wait_until(fn -> MariaDBAdmin.ping("r") end)
+    assert [[1]] == sql(rport, "SELECT @@super_read_only")
+
+    assert :ok ==
+             wait_until(
+               fn ->
+                 case MariaDBAdmin.replication_status("r") do
+                   {:ok, %{io_running: "Yes", sql_running: "Yes"}} -> :ok
+                   other -> other
+                 end
+               end,
+               30
+             )
+
+    # The read-only replica refuses a direct write, even from root.
+    assert_raise MyXQL.Error, ~r/super-read-only/, fn ->
+      sql(rport, "INSERT INTO appdb.t VALUES (3, 'direct')")
+    end
+
     assert :ok == MariaDBAdmin.promote_replica("r")
+    # Promotion lifts read-only for good (persisted, not only at runtime).
+    assert [[0, 0]] == sql(rport, "SELECT @@super_read_only, @@read_only")
     assert {:ok, nil} = MariaDBAdmin.replication_status("r")
     _ = sql(rport, "INSERT INTO appdb.t VALUES (2, 'after-promote')")
   end
