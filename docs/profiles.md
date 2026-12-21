@@ -57,6 +57,8 @@ ZFS-backed data dir, cgroup ceilings, HAProxy frontend on the
 fc-bridge gateway, peer routing over WireGuard.
 
 - **MariaDB**: primary on compute-1, async GTID replica on compute-2.
+  `mariadb_engine: mysql` runs MySQL 8.4 instead (B-5086), for apps coming
+  from MySQL 8, whose `utf8mb4_0900_*` collations MariaDB cannot read.
   Guests always dial local `:3306`; replica-host frontend routes to
   the primary. Failover = fence + promote + frontend follows.
 - **Redis**: single logical master (never active/active — queues),
