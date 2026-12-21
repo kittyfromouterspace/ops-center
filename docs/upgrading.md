@@ -44,7 +44,15 @@ No database migrations. The Elixir libraries stay at v1.1.0.
   It needs a builder from v1.1.10 or later: an older builder ignores
   `verify_tag`, and the channel refuses its builds as unverified.
 
-## Unreleased
+## v1.1.20
+
+- **Declare the fleet in `FLEET_SEED_JSON` (B-2):** set it on the `ops_center`
+  project's plaintext config, as described in `docs/infrastructure.md`,
+  "Declaring the fleet". Each deploy's migrate step merges each server's
+  `class` and `capabilities` into existing rows; it never creates rows.
+  Without it, hand-registered servers keep empty metadata, and
+  `cluster_status` reports no majority on a healthy cluster. An invalid value
+  is refused when saved, and fails the boot with the reason. No migration.
 
 - **`provision_project` no longer uses root SSH by default (B-1):**
   - New setting `DATABASE_PROVISIONING`, default `ansible`: the Postgres
@@ -63,6 +71,19 @@ No database migrations. The Elixir libraries stay at v1.1.0.
   admin key change a project's `cpu_units`, `memory_mb` and `disk_size_mb`
   (bounded; disk grow-only). Before, only the project settings form could.
   No migration, no config.
+
+- **Build agent (ops-center-builder):**
+  - **Deploy keys and ssh config are written 0600 from the first byte
+    (B-5127).** Before, they briefly had umask permissions.
+  - **A per-project GitHub token as a clone stopgap (B-4).**
+    `GITHUB_TOKEN_<SLUG>` (slug upper-cased, `-` → `_`) is a bundle binding
+    on **build_agent**, delivered like `DEPLOY_KEY_<SLUG>`. It lets the
+    project's own clone and fetch go over https while the deploy key can't be
+    added yet. The token goes in a header scoped to exactly that repo URL,
+    passed through git's environment: never on disk, never on a command line,
+    never to another repo. A deploy key wins when both exist. Use a
+    fine-grained, read-only, short-lived token, and remove the binding once
+    the deploy key is in.
 
 ## v1.1.19
 
