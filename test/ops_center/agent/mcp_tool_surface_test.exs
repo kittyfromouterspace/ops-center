@@ -55,6 +55,8 @@ defmodule OpsCenter.Agent.McpToolSurfaceTest do
     create_action_proposal: "list_action_proposals",
     # B-3042: a wave's every step and abort reason is on its status read.
     start_reboot_wave: "reboot_wave_status",
+    set_release_channel: "release_channel_status",
+    resume_release_channel: "release_channel_status",
     dispatch_approved_action: "list_action_proposals",
     approve_action_proposal: "list_action_proposals",
     reject_action_proposal: "list_action_proposals",

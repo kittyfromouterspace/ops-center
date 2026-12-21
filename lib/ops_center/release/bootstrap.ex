@@ -20,6 +20,7 @@ defmodule OpsCenter.Release.Bootstrap do
   alias OpsCenter.Domain.Project
   alias OpsCenter.Domain.ProjectIntent
   alias OpsCenter.Domain.ProjectIntent.Validations.ControlPlaneAdoption
+  alias OpsCenter.Domain.ReleaseChannel
   alias OpsCenter.Domain.ReplicaState
   alias OpsCenter.Domain.Secret
   alias OpsCenter.Domain.SecretShape
@@ -362,6 +363,36 @@ defmodule OpsCenter.Release.Bootstrap do
   # (OpsCenter.Topology derives them), or that only legacy code reads.
   @control_plane_dropped ~w(PEER_SERVER_IP FC_DEFAULT_HOST)
   @control_plane_dropped_prefixes ~w(FC_HOST_SERVER FUSEBOX_MGMT_IP_ FC_WG_IP_)
+
+  @doc """
+  Sets the keys this installation trusts for release tags (B-4874), from the
+  operator's own `release-signers` file. The install playbook calls it
+  (`register-platform.yml` with `release_signers_file`); the web UI cannot
+  change them. Prints principals and fingerprints only.
+  """
+  @spec set_release_signers(String.t()) :: {:ok, [String.t()]} | {:error, term()}
+  def set_release_signers(text) when is_binary(text) do
+    channel = ReleaseChannel.get()
+
+    with {:ok, signers} <- OpsCenter.ReleaseChannel.Signers.parse(text) do
+      listed = Enum.map_join(signers, ", ", &"#{&1.principal} #{&1.fingerprint}")
+      fingerprints = Enum.map(signers, & &1.fingerprint)
+
+      if String.trim(channel.allowed_signers || "") == String.trim(text) do
+        report("release signers unchanged: #{listed}")
+        {:ok, fingerprints}
+      else
+        case ReleaseChannel.set_signers(channel, %{allowed_signers: text}, authorize?: false) do
+          {:ok, _} ->
+            report("release signers set: #{listed}")
+            {:ok, fingerprints}
+
+          {:error, e} ->
+            {:error, Exception.message(e)}
+        end
+      end
+    end
+  end
 
   @doc """
   Prepares the control plane to be managed by the reconciler (B-5043).

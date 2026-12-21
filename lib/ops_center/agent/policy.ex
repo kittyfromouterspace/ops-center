@@ -42,6 +42,9 @@ defmodule OpsCenter.Agent.Policy do
     :plan_fleet_maintenance,
     # B-3042: the reboot wave's read side.
     :reboot_wave_status,
+    # B-4874: the release channel's read side (settings, signer fingerprints,
+    # recent releases and their events).
+    :release_channel_status,
     # B-1610: the rule → remediation-owner map. Read-only (pure over the
     # compiled rule registry).
     :remediation_coverage,
@@ -133,6 +136,11 @@ defmodule OpsCenter.Agent.Policy do
   # replace the retired start_vm/stop_vm/restart_vm (dead consul vms table).
   @operator_write_mcp_tools [
     :repin_project,
+    # B-4874: release channel settings and resume. Admin-gated by the
+    # ReleaseChannel policy. The signers are deliberately NOT a tool: they come
+    # from the operator's install playbook (Release.Bootstrap.set_release_signers).
+    :set_release_channel,
+    :resume_release_channel,
     # B-2829 (H9-P2) — mint a short-lived ops-agent host credential. A
     # deliberate, audited, admin-gated credential action (principal locked to
     # ops-agent, TTL <= 4h): never ambient, never read-only.
@@ -274,7 +282,11 @@ defmodule OpsCenter.Agent.Policy do
     # B-3046: a reboot wave's single human gate. Approvable (guarded) but NOT in
     # @executable_tools: nothing dispatches it. Its approval is what lets
     # OpsCenter.Agent.WaveReboot approve that wave's own reboot_host proposals.
-    :reboot_wave
+    :reboot_wave,
+    # B-4874: a platform release's single human gate. Approval-only, like
+    # reboot_wave: ReleaseChannel.Rollout walks the release once a PERSON
+    # approved it (a policy auto-approval never opens it).
+    :apply_release
   ]
 
   @forbidden_action_tools [
@@ -398,7 +410,7 @@ defmodule OpsCenter.Agent.Policy do
   # a reboot wave's single gate. Dispatching one is a no-op success that says
   # so, never an allow-list refusal (2026-11-24: the /approvals page approved
   # the first real wave's gate and then reported "dispatch was refused").
-  @approval_only_tools [:reboot_wave]
+  @approval_only_tools [:reboot_wave, :apply_release]
 
   @doc "Guarded tools whose approval is the whole action (nothing dispatches them)."
   def approval_only_tools, do: @approval_only_tools

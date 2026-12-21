@@ -2,6 +2,7 @@ defmodule OpsCenterWeb.Api.BuildQueueControllerTest do
   use OpsCenterWeb.ConnCase, async: false
 
   alias OpsCenter.Domain.BuildQueue
+  alias OpsCenter.Domain.ReleaseChannel
   alias OpsCenter.Factory
 
   @token "test-internal-token"
@@ -41,6 +42,62 @@ defmodule OpsCenterWeb.Api.BuildQueueControllerTest do
     conn
     |> put_req_header("authorization", "Bearer #{@token}")
     |> put_req_header("content-type", "application/json")
+  end
+
+  describe "B-4874: release builds" do
+    test "a row with verify_tag carries the tag and the channel's signers", %{
+      conn: conn,
+      project: project
+    } do
+      signers =
+        ~s(releases@example namespaces="git" ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIFYnyNXuN2yKMbjZU3bPtMvCR6rb3o8ByOoB/3DHp/Ka\n)
+
+      {:ok, _} =
+        ReleaseChannel.set_signers(ReleaseChannel.get(), %{allowed_signers: signers}, authorize?: false)
+
+      {:ok, _} =
+        BuildQueue
+        |> Ash.Changeset.for_create(
+          :enqueue,
+          %{
+            project_id: project.id,
+            source_ref: String.duplicate("a", 40),
+            source_branch: "v1.2.0",
+            verify_tag: "v1.2.0"
+          },
+          authorize?: false
+        )
+        |> Ash.create()
+
+      payload =
+        conn
+        |> authed()
+        |> post("/api/internal/build-queue/claim", %{worker_node: "build@host"})
+        |> json_response(200)
+
+      assert payload["verify_tag"] == "v1.2.0"
+      assert payload["allowed_signers"] == String.trim(signers)
+    end
+
+    test "an ordinary row has neither key", %{conn: conn, project: project} do
+      {:ok, _} =
+        BuildQueue
+        |> Ash.Changeset.for_create(
+          :enqueue,
+          %{project_id: project.id, source_ref: "deadbeef", source_branch: "main"},
+          authorize?: false
+        )
+        |> Ash.create()
+
+      payload =
+        conn
+        |> authed()
+        |> post("/api/internal/build-queue/claim", %{worker_node: "build@host"})
+        |> json_response(200)
+
+      refute Map.has_key?(payload, "verify_tag")
+      refute Map.has_key?(payload, "allowed_signers")
+    end
   end
 
   describe "POST /api/internal/build-queue/claim" do

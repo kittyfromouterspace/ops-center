@@ -231,6 +231,8 @@ config :ops_center, Oban,
        {"*/10 * * * *", OpsCenter.Maintenance.RebootCampaign},
        # B-3042: advance the active reboot wave (idle read when none is active).
        {"*/2 * * * *", OpsCenter.Maintenance.RebootWaveWorker},
+       # B-4874: signed platform releases (idle read while the channel is off).
+       {"1-59/2 * * * *", OpsCenter.ReleaseChannel.Worker},
        # B-1816: the restart_units rung, one unit per tick, offset from the
        # reboot campaign (off unless UNIT_RESTART_CAMPAIGN_MODE=propose).
        {"5-55/10 * * * *", OpsCenter.Maintenance.UnitRestartCampaign},

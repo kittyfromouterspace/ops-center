@@ -29,6 +29,23 @@ defmodule OpsCenterWeb.Api.ArtifactController do
   # fusebox hosts' report and keeps the host credential.
   plug OpsCenterWeb.Plugs.RequireBuildWorker when action in [:create, :update_status, :present_on]
 
+  defp maybe_record_release_tag(existing, %{release_tag: tag, release_tag_signer: signer})
+       when is_binary(tag) and is_binary(signer) do
+    existing
+    |> Ash.Changeset.for_update(:record_release_tag, %{
+      release_tag: tag,
+      release_tag_signer: signer
+    })
+    # authz: internal API, caller is the build worker (RequireBuildWorker)
+    |> Ash.update(authorize?: false)
+    |> case do
+      {:ok, updated} -> updated
+      _ -> existing
+    end
+  end
+
+  defp maybe_record_release_tag(existing, _attrs), do: existing
+
   def create(conn, params) do
     with {:ok, project_slug} <- fetch_string(params, "project_slug"),
          {:ok, artifact_hash} <- fetch_string(params, "artifact_hash"),
@@ -44,6 +61,9 @@ defmodule OpsCenterWeb.Api.ArtifactController do
         changed_paths: parse_changed_paths(params["changed_paths"]),
         # B-2021: same nil-vs-empty contract as changed_paths.
         tickets: parse_changed_paths(params["tickets"]),
+        # B-4874: set by the builder only for a verified signed tag.
+        release_tag: params["release_tag"],
+        release_tag_signer: params["release_tag_signer"],
         size_bytes: params["size_bytes"],
         present_on_servers: List.wrap(params["present_on_servers"] || []),
         status: parse_status(params["status"], :pending),
@@ -66,7 +86,10 @@ defmodule OpsCenterWeb.Api.ArtifactController do
         {:error, %Ash.Error.Invalid{errors: errors} = err} ->
           if duplicate_identity?(errors) do
             # Idempotency: artifact already exists. Return the existing row.
-            existing = fetch_existing(project.id, artifact_hash)
+            existing =
+              project.id
+              |> fetch_existing(artifact_hash)
+              |> maybe_record_release_tag(attrs)
 
             json(conn, %{
               status: "ok",

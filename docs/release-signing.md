@@ -18,6 +18,17 @@ Keep your own copy of `release-signers`, outside the checkout you verify, and
 compare the fingerprint when you first copy it. Someone who can change the
 repository could also change the file in it.
 
+## Following releases automatically
+
+An installation can watch for new signed tags and build them itself: see
+`infrastructure/runbooks/release-channel.md`. Nothing is shipped: the
+installation's own builder fetches the tag, checks it with `git verify-tag`
+against the installation's copy of `release-signers`, and builds it.
+
+A tag message line `Migrations: breaking` marks a release whose migrations an
+older release cannot run against. The channel then always asks for approval,
+even in `auto` mode.
+
 ## Sign a release
 
 Bump the version in `mix.exs` of ops-center-host and ops-center-builder

@@ -100,16 +100,34 @@ defmodule OpsCenter.Deploys.RollbackWatch do
     |> Ash.read(authorize?: false)
   end
 
+  defp channel_rolled_back(project, version) do
+    OpsCenter.ReleaseChannel.Rollout.rolled_back(project, version)
+  rescue
+    e -> Logger.warning("RollbackWatch: release channel not told: #{Exception.message(e)}")
+  end
+
+  # B-4874: an artifact built for a release that never rolled out (waiting for
+  # approval, notify mode, superseded) is not a rollback target.
   defp previous_artifact(project, latest) do
+    applied = applied_release_tags()
+
     ready =
       BuildArtifact
       |> Ash.Query.filter(project_id == ^project.id and status == :ready)
       |> Ash.Query.sort(build_finished_at: :desc)
-      |> Ash.Query.limit(3)
+      |> Ash.Query.limit(10)
       |> Ash.read!(authorize?: false)
       |> Enum.reject(&(&1.artifact_hash == latest.version))
+      |> Enum.reject(&(is_binary(&1.release_tag) and &1.release_tag not in applied))
 
     {:ok, ready}
+  end
+
+  defp applied_release_tags do
+    OpsCenter.Domain.ReleaseCandidate
+    |> Ash.Query.filter(state in [:done, :rolling_out, :rolled_back])
+    |> Ash.read!(authorize?: false)
+    |> Enum.map(& &1.version)
   end
 
   defp intent(project) do
@@ -153,6 +171,9 @@ defmodule OpsCenter.Deploys.RollbackWatch do
       )
 
       file_finding(project, latest, previous, regressions)
+
+      # B-4874: a regressed platform release pauses the release channel.
+      channel_rolled_back(project, latest.version)
 
       %{
         project: project.slug,

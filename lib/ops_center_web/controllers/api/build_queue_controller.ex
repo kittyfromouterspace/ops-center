@@ -133,45 +133,61 @@ defmodule OpsCenterWeb.Api.BuildQueueController do
     # authz: internal API, caller is the build worker (RequireBuildWorker)
     {:ok, project} = Ash.get(Project, claimed.project_id, authorize?: false)
 
-    %{
-      build_queue_id: claimed.id,
-      project_slug: project.slug,
-      project_id: project.id,
-      source_ref: claimed.source_ref,
-      source_branch: claimed.source_branch || project.branch || "main",
-      repo: project.repo,
-      repo_url: OpsCenter.Helpers.normalize_repo_url(project.repo, project.slug),
-      target_servers: project.target_servers || [],
-      targets: build_targets(project),
-      release_name: project.release_name,
-      release_module: project.release_module,
-      release_cookie: project.release_cookie,
-      project_type: project.project_type,
-      port: project.port,
-      domain: project.domain,
-      domains: project.domains || [],
-      memory_mb: project.memory_mb,
-      disk_size_mb: project.disk_size_mb,
-      cpu_units: project.cpu_units,
-      health_path: project.health_path,
-      network_id: project.network_id,
-      vm_ip: project.vm_ip,
-      backend_release_name: project.backend_release_name,
-      workspace_image_variant: project.workspace_image_variant,
-      # Maps Project.deploy_strategy to the deploy_mode Fusebox.DeployOrchestrator
-      # dispatches on. :bare_metal is the host-service self-deploy path
-      # (fusebox itself); :hot_upgrade does in-place; everything else is the
-      # cold blue-green VM path. Without this the QueuePoller defaulted every
-      # build to :cold and a fusebox push tried to start a VM, never produced
-      # a tarball.
-      # B-4732: framework profile + operator config, so the builder picks
-      # the right pipeline (composer/npm/uv/static) without re-deriving
-      # anything from the repo contents.
-      stack: to_string(project.stack || :phoenix),
-      config: project.config || %{},
-      deploy_mode: deploy_mode_for(project)
-    }
+    # Maps Project.deploy_strategy to the deploy_mode Fusebox.DeployOrchestrator
+    # dispatches on. :bare_metal is the host-service self-deploy path
+    # (fusebox itself); :hot_upgrade does in-place; everything else is the
+    # cold blue-green VM path. Without this the QueuePoller defaulted every
+    # build to :cold and a fusebox push tried to start a VM, never produced
+    # a tarball.
+    # B-4732: framework profile + operator config, so the builder picks
+    # the right pipeline (composer/npm/uv/static) without re-deriving
+    # anything from the repo contents.
+    put_release_verification(
+      %{
+        build_queue_id: claimed.id,
+        project_slug: project.slug,
+        project_id: project.id,
+        source_ref: claimed.source_ref,
+        source_branch: claimed.source_branch || project.branch || "main",
+        repo: project.repo,
+        repo_url: OpsCenter.Helpers.normalize_repo_url(project.repo, project.slug),
+        target_servers: project.target_servers || [],
+        targets: build_targets(project),
+        release_name: project.release_name,
+        release_module: project.release_module,
+        release_cookie: project.release_cookie,
+        project_type: project.project_type,
+        port: project.port,
+        domain: project.domain,
+        domains: project.domains || [],
+        memory_mb: project.memory_mb,
+        disk_size_mb: project.disk_size_mb,
+        cpu_units: project.cpu_units,
+        health_path: project.health_path,
+        network_id: project.network_id,
+        vm_ip: project.vm_ip,
+        backend_release_name: project.backend_release_name,
+        workspace_image_variant: project.workspace_image_variant,
+        stack: to_string(project.stack || :phoenix),
+        config: project.config || %{},
+        deploy_mode: deploy_mode_for(project)
+      },
+      claimed
+    )
   end
+
+  # B-4874: a release build carries its tag and this installation's allowed
+  # signers; the builder refuses to build unless the tag verifies. A row
+  # without `verify_tag` gets neither key, so older builders see no change.
+  defp put_release_verification(payload, %{verify_tag: tag}) when is_binary(tag) and tag != "" do
+    channel = OpsCenter.Domain.ReleaseChannel.get()
+
+    payload
+    |> Map.put(:verify_tag, tag)
+    |> Map.put(:allowed_signers, channel.allowed_signers || "")
+  end
+
+  defp put_release_verification(payload, _claimed), do: payload
 
   # Hot upgrade is a BEAM-only mechanism (beam tarballs into a running
   # release); non-Elixir stacks always cold-swap (B-4732).
