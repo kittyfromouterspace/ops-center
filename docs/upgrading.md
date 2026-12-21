@@ -44,6 +44,13 @@ No database migrations. The Elixir libraries stay at v1.1.0.
   It needs a builder from v1.1.10 or later: an older builder ignores
   `verify_tag`, and the channel refuses its builds as unverified.
 
+## Unreleased
+
+- **Change VM resources over MCP (B-5130):** `set_project_resources` lets an
+  admin key change a project's `cpu_units`, `memory_mb` and `disk_size_mb`
+  (bounded; disk grow-only). Before, only the project settings form could.
+  No migration, no config.
+
 ## v1.1.19
 
 - **Guest resolver and internal names (B-5119):**

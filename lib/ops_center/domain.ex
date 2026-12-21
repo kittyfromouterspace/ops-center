@@ -192,6 +192,11 @@ defmodule OpsCenter.Domain do
       description:
         "Add a tenant project (admin): slug, name, repo (git URL), stack (phoenix|otp|laravel|php_plain|nextjs|flask|static), target_servers (registered names), optional branch (branch or tag, default main), port (default 4000), memory_mb, cpu_units, domain. Then provision_project inside a break-glass window, then build_project. Verify with get_project_by_slug."
 
+    # B-5130: change VM resources without the forbidden raw update_project.
+    tool :set_project_resources, FleetControl, :set_project_resources,
+      description:
+        "Change a project's VM resources (admin): project, and any of cpu_units (1..32), memory_mb (128..131072), disk_size_mb (512..262144, grow-only). The next VM start or swap uses them. Verify with get_project_by_slug."
+
     tool :provision_project, FleetControl, :provision_project,
       description:
         "Provision a project added with add_project (admin): database role + database, PgBouncer, cluster network, encrypted app secrets and bindings. Refused unless a break-glass window is open (PROVISIONING_BREAK_GLASS_UNTIL). Optional pg_extensions from an allowlist: vector, pg_trgm, citext, pgcrypto, hstore, uuid-ossp. Args: project, pg_extensions. Verify with get_project_by_slug (provisioned, vm_ip, network_id)."
