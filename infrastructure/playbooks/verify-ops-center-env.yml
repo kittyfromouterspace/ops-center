@@ -55,6 +55,14 @@
       ansible.builtin.include_vars:
         file: "{{ ops_vars_dir | default(inventory_dir ~ '/group_vars') }}/compute.yml"
   tasks:
+    - name: Refuse once the reconciler manages the control plane
+      ansible.builtin.assert:
+        that: not (ops_center_reconciler_managed | default(false) | bool)
+        fail_msg: >-
+          The reconciler writes /etc/firecracker/ops_center.env on this install
+          (ops_center_reconciler_managed); the bootstrap template no longer
+          describes it. Check drift in OpsCenter instead.
+
     - name: Vault variables
       ansible.builtin.set_fact:
         vault_var_names: >-

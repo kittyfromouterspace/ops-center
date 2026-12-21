@@ -55,3 +55,21 @@ Fusebox → Pause). Then on the host:
 mv /opt/fusebox /opt/fusebox-failed && mv /opt/fusebox-prev /opt/fusebox
 systemctl restart fusebox
 ```
+
+## If the agents refuse every new release
+
+Agents up to 1.1.8 smoke-test a staged release with their own environment, so
+any release with a different version number fails with
+`release_smoke_failed … releases/<running version>/env.sh: No such file`.
+They need one install outside the reconciler, from 1.1.9 on:
+
+1. Pause the fusebox project.
+2. Make sure the release is on every host: the reconciler's failed attempts
+   already put it in `/var/lib/firecracker/artifacts/fusebox/`, otherwise use
+   `Fusebox.ControlPlane.distribute_artifact("fusebox", hash, peer_node)`.
+3. One host at a time:
+   `playbooks/deploy-fusebox.yml -l <host> -e fusebox_artifact_hash=<sha256>`.
+   It verifies the hash, proves the release starts, keeps the running one as
+   `/opt/fusebox-prev` and restarts the agent.
+4. Re-pin the project to the same build and resume it; the reconciler then
+   finds both hosts converged.

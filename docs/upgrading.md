@@ -34,6 +34,42 @@ No database migrations. The Elixir libraries stay at v1.1.0.
   on your hosts, rotate the WireGuard keys.
 - Outgoing mail can read its key and sender from the secret store.
 
+## v1.1.9
+
+- Host agent: the smoke test before a self-update no longer inherits the
+  running release's environment. Up to 1.1.8 an agent refused every release
+  with a different version number (`release_smoke_failed`, "releases/1.1.6/
+  env.sh: No such file"). Agents that have the bug can't install the fix
+  themselves: pause the fusebox project and install 1.1.9 on each host with
+  the reworked `playbooks/deploy-fusebox.yml`, which installs a pipeline build
+  by hash (see "If the agents refuse every new release" in
+  `infrastructure/runbooks/host-agent-adoption.md`). Then re-pin and resume.
+- `deploy-fusebox.yml` no longer takes `/tmp/fusebox-release.tar.gz` and no
+  longer rewrites `/etc/fusebox/env` (the role owns it).
+
+## v1.1.8
+
+- No code change. v1.1.7 of the host agent and the builder was tagged without
+  a version bump and reports itself as 1.1.6. Pin v1.1.8 instead of v1.1.7.
+
+## v1.1.7
+
+- Control-plane adoption: `Bootstrap.prepare_control_plane/1` moves the
+  settings of an Ansible-started control plane into OpsCenter (secrets into the
+  secret store, read on the server; domain, overlay network, hosts and cookie
+  into the project row), and `Bootstrap.adopt_control_plane/1` hands it to the
+  reconciler. The first takeover must be a version change. Read
+  `infrastructure/runbooks/control-plane-adoption.md` first, and upgrade the
+  host agents to 1.1.7 before adopting.
+- Host agent: a start keeps the env file it replaces, and stopping a
+  rolled-back version restores it while the previous VM still runs. Before,
+  the file kept naming the failed version (the control-plane watchdog booted
+  it after a reboot, and the heartbeat reported the old VM with the new
+  config hash).
+- Also in this release: the fusebox role checks the source of the
+  root-run files it copies against the release pin (`fusebox_source_ref`), and
+  has a `fusebox_dirs` tag for the directory layout alone.
+
 ## v1.1.6
 
 - Host agent adoption: `OpsCenter.Release.Bootstrap.adopt_host_agent/1` hands

@@ -20,7 +20,10 @@ repository could also change the file in it.
 
 ## Sign a release
 
-Run the quality gate on the commit, then:
+Bump the version in `mix.exs` of ops-center-host and ops-center-builder
+(`@version`) and merge that first: their releases report this version, and the
+host-agent status compares it with the pinned tag. ops-center derives its
+version from the commit date. Run the quality gate on the commit, then:
 
 ```sh
 git -c gpg.format=ssh -c user.signingkey=~/.ssh/ops-center-release \
