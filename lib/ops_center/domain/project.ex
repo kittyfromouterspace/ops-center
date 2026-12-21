@@ -12,6 +12,7 @@ defmodule OpsCenter.Domain.Project do
   alias OpsCenter.ControlPlane.Changes.StampStackDefaults
   alias OpsCenter.ControlPlane.Changes.SyncIntentAfterProject
   alias OpsCenter.Domain.Project.Validations.DatabaseRequiredForStack
+  alias OpsCenter.Domain.Project.Validations.FleetSeedDeclaration
   alias OpsCenter.Domain.Project.Validations.ProtectSystemProject
   alias OpsCenter.Monitoring.ProjectMonitor
 
@@ -210,6 +211,8 @@ defmodule OpsCenter.Domain.Project do
 
       validate DatabaseRequiredForStack
       validate ProtectSystemProject
+      # B-2: an invalid FLEET_SEED_JSON would fail the next boot.
+      validate FleetSeedDeclaration
 
       change SyncIntentAfterProject
       # B-2479: record the write (names only) on the insight timeline.
