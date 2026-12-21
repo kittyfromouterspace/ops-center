@@ -19,7 +19,10 @@ defmodule OpsCenter.Release.Bootstrap do
   alias OpsCenter.Domain.ContainerBinding
   alias OpsCenter.Domain.Project
   alias OpsCenter.Domain.ProjectIntent
+  alias OpsCenter.Domain.ProjectIntent.Validations.ControlPlaneAdoption
+  alias OpsCenter.Domain.ReplicaState
   alias OpsCenter.Domain.Secret
+  alias OpsCenter.Domain.SecretShape
   alias OpsCenter.Domain.Server
   alias OpsCenter.Infrastructure.FirecrackerManager
   alias OpsCenter.Topology
@@ -334,6 +337,281 @@ defmodule OpsCenter.Release.Bootstrap do
     end
   end
 
+  # Secrets a control plane started by Ansible holds in its env file, and where
+  # they live in the secret store (the names other installs already use).
+  @control_plane_secrets [
+    {"SECRET_KEY_BASE", "ops_center", "secret_key_base"},
+    {"TOKEN_SIGNING_SECRET", "ops_center", "token_signing_secret"},
+    {"OAUTH2_SIGNING_SECRET", "ops_center", "oauth2_signing_secret"},
+    {"CLOAK_KEYS", "ops_center", "cloak_keys"},
+    {"DB_PASSWORD", "ops_center", "db_password"},
+    {"GITHUB_WEBHOOK_SECRET", "ops_center", "github_webhook_secret"},
+    {"GITHUB_CLIENT_ID", "ops_center", "github_client_id"},
+    {"GITHUB_CLIENT_SECRET", "ops_center", "github_client_secret"},
+    {"HOST_DAEMON_TOKEN", "ops_center", "host_daemon_token"},
+    {"UPGRADE_AUTH_TOKEN", "system", "upgrade_auth_token"},
+    {"POSTMARK_SERVER_TOKEN", "postmark", "server_token"},
+    {"DISCORD_WEBHOOK_URL", "discord", "DISCORD_WEBHOOK_OPS"}
+  ]
+
+  # Plain settings carried over as project config.
+  @control_plane_config ~w(FLEET_SERVERS FC_HOST_SSH_KEY FC_HOST_SSH_USER FC_SSH_KEY
+                           INFRASTRUCTURE_PATH OPS_CENTER_PUBLIC_URL)
+
+  # Not carried over: per-host pins that only repeat the address plan
+  # (OpsCenter.Topology derives them), or that only legacy code reads.
+  @control_plane_dropped ~w(PEER_SERVER_IP FC_DEFAULT_HOST)
+  @control_plane_dropped_prefixes ~w(FC_HOST_SERVER FUSEBOX_MGMT_IP_ FC_WG_IP_)
+
+  @doc """
+  Prepares the control plane to be managed by the reconciler (B-5043).
+
+  Run on a control-plane node that was started from the Ansible-written env.
+  It moves what that env holds into OpsCenter, so `EnvBuilder` can generate
+  the same settings:
+
+    * secrets go into the secret store and are bound to the project (env
+      file delivery). Values come from this node's env and never leave it;
+      a stored secret with a different value is never overwritten.
+    * the public host name, the cluster overlay (`network_id`), the hosts
+      and the release cookie go into the project row
+    * plain settings (FLEET_SERVERS, SSH key paths) go into project config
+
+  Options: `servers:` (required), `network_id:` (default 1), `env:` (default
+  this node's environment; for tests).
+
+  Returns a report of names only: what was bound and set, what was dropped
+  and what `EnvBuilder` still cannot render (`missing`, must be empty before
+  `adopt_control_plane/1`). Restarts nothing: the project stays paused.
+  """
+  @spec prepare_control_plane(keyword()) :: {:ok, map()} | {:error, term()}
+  def prepare_control_plane(opts) do
+    servers = Keyword.fetch!(opts, :servers)
+    env = Keyword.get_lazy(opts, :env, &System.get_env/0)
+    network_id = Keyword.get(opts, :network_id, 1)
+
+    with :ok <- check(servers != [], "servers must name at least one host"),
+         :ok <- find_servers(servers),
+         {:ok, %{system: true} = project} <- find_platform_project("ops_center"),
+         {:ok, intent} <- ProjectIntent.for_project(project.id, authorize?: false),
+         :ok <- check(intent.paused, "the control plane is already managed by the reconciler"),
+         secrets = control_plane_secrets(env),
+         :ok <- each_ok(secrets, &store_control_plane_secret/1),
+         :ok <- each_ok(secrets, &bind_control_plane_secret/1),
+         {:ok, config} <- control_plane_config(project, env),
+         {:ok, project} <-
+           Project.update(
+             project,
+             %{
+               domain: present(env, "PHX_HOST") || project.domain,
+               network_id: network_id,
+               target_servers: servers,
+               release_cookie: present(env, "RELEASE_COOKIE") || project.release_cookie,
+               config: config
+             },
+             authorize?: false
+           ),
+         {:ok, _pools} <- NetworkPoolPlanner.reconcile_all() do
+      report = %{
+        bound: Enum.map(secrets, fn {env_key, _, _, _} -> env_key end),
+        config: Enum.filter(@control_plane_config, &present(env, &1)),
+        dropped: dropped_control_plane_keys(env),
+        missing: ControlPlaneAdoption.missing(project, servers)
+      }
+
+      report("ops_center prepared: bound #{Enum.join(report.bound, ", ")}")
+
+      report("  config: #{Enum.join(report.config, ", ")}; dropped: #{Enum.join(report.dropped, ", ")}")
+
+      report("  still missing: #{if report.missing == [], do: "nothing", else: Enum.join(report.missing, ", ")}")
+
+      {:ok, report}
+    end
+  end
+
+  @doc """
+  Hands the control plane to the reconciler (B-5043).
+
+  Options, both required: `servers:` and `artifact_hash:`, a ready ops_center
+  build that is NOT the version running now.
+
+  The first takeover must be a version change. With the running version the
+  reconciler would rewrite the env inside the running VMs (apply_config) with
+  cluster addresses they do not hold; with a new version it starts fresh VMs
+  next to the old ones, one host at a time, and only reaps the old VM once the
+  new one is healthy and in HAProxy.
+
+  Refuses until `prepare_control_plane/1` left nothing missing and every host
+  has reported its running control plane.
+  """
+  @spec adopt_control_plane(keyword()) :: {:ok, Project.t()} | {:error, term()}
+  def adopt_control_plane(opts) do
+    servers = Keyword.fetch!(opts, :servers)
+    hash = Keyword.fetch!(opts, :artifact_hash)
+
+    with :ok <- check(servers != [], "servers must name at least one host"),
+         :ok <- check(hash =~ ~r/\A[0-9a-f]{64}\z/, "artifact_hash must be a sha256"),
+         :ok <- find_servers(servers),
+         {:ok, %{system: true} = project} <- find_platform_project("ops_center"),
+         {:ok, intent} <- ProjectIntent.for_project(project.id, authorize?: false) do
+      if not intent.paused and intent.desired_version == hash do
+        {:ok, project}
+      else
+        hand_over_control_plane(project, intent, servers, hash)
+      end
+    end
+  end
+
+  defp hand_over_control_plane(project, intent, servers, hash) do
+    with [] <- ControlPlaneAdoption.missing(project, servers),
+         :ok <- each_ok(servers, &control_plane_running(project, &1, hash)),
+         {:ok, artifact} <- ready_build(project, hash),
+         {:ok, _intent} <-
+           update_intent(intent, %{
+             replica_servers: servers,
+             desired_version: hash,
+             desired_source_ref: artifact.source_ref,
+             source_ref: artifact.source_ref,
+             paused: false
+           }) do
+      report("project ops_center adopted on #{Enum.join(servers, ", ")} (#{String.slice(hash, 0, 12)})")
+
+      {:ok, project}
+    else
+      [_ | _] = missing ->
+        {:error, "bind #{Enum.join(missing, ", ")} first (prepare_control_plane/1)"}
+
+      error ->
+        error
+    end
+  end
+
+  defp control_plane_running(project, server_name, hash) do
+    with {:ok, server} <- find_server(server_name) do
+      case ReplicaState
+           |> Ash.Query.filter(project_id == ^project.id and server_id == ^server.id)
+           |> Ash.read(authorize?: false) do
+        {:ok, [_ | _] = rows} ->
+          if Enum.any?(rows, &(&1.observed_version == hash)),
+            do:
+              {:error,
+               "#{server_name} already runs #{String.slice(hash, 0, 12)}: the first takeover must be a version change"},
+            else: :ok
+
+        _ ->
+          {:error, "no running control plane reported on #{server_name}"}
+      end
+    end
+  end
+
+  defp control_plane_secrets(env) do
+    @control_plane_secrets
+    |> Enum.map(fn {env_key, service, key} ->
+      {env_key, service, key, control_plane_value(env, env_key)}
+    end)
+    |> Enum.reject(fn {_, _, _, value} -> is_nil(value) end)
+  end
+
+  # DATABASE_URL is rendered from DB_PASSWORD; the password is the URL's userinfo.
+  defp control_plane_value(env, "DB_PASSWORD") do
+    present(env, "DB_PASSWORD") ||
+      with url when is_binary(url) <- present(env, "DATABASE_URL"),
+           %URI{userinfo: userinfo} when is_binary(userinfo) <- URI.parse(url),
+           [_user, password] <- String.split(userinfo, ":", parts: 2) do
+        URI.decode(password)
+      else
+        _ -> nil
+      end
+  end
+
+  defp control_plane_value(env, env_key), do: present(env, env_key)
+
+  defp store_control_plane_secret({env_key, service, key, value}) do
+    case Secret.get_by_service_and_key(service, key, authorize?: false, not_found_error?: false) do
+      {:ok, %{encrypted_value: enc}} when is_binary(enc) ->
+        case OpsCenter.Vault.decrypt(enc) do
+          {:ok, ^value} ->
+            :ok
+
+          _ ->
+            {:error, "#{service}/#{key} (for #{env_key}) already holds a different value; not overwritten"}
+        end
+
+      _ ->
+        Secret.set_secret(service, key, value, "#{env_key} of the control plane", authorize?: false)
+    end
+  end
+
+  defp bind_control_plane_secret({env_key, service, key, _value}) do
+    case ContainerBinding
+         |> Ash.Query.filter(project_slug == "ops_center" and env_var_name == ^env_key)
+         |> Ash.read_one(authorize?: false) do
+      {:ok, nil} ->
+        with {:ok, _} <-
+               ContainerBinding.create_binding(
+                 %{
+                   project_slug: "ops_center",
+                   env_var_name: env_key,
+                   secret_service: service,
+                   secret_key: key,
+                   via: :env_file,
+                   description: "Imported from the Ansible-written control-plane env"
+                 },
+                 authorize?: false
+               ),
+             do: :ok
+
+      {:ok, %{secret_service: ^service, secret_key: ^key}} ->
+        :ok
+
+      {:ok, %{secret_service: other_service, secret_key: other_key}} ->
+        {:error, "#{env_key} is already bound to #{other_service}/#{other_key}; not changed"}
+
+      {:error, _} = error ->
+        error
+    end
+  end
+
+  defp control_plane_config(project, env) do
+    Enum.reduce_while(@control_plane_config, {:ok, project.config || %{}}, fn key, {:ok, config} ->
+      case present(env, key) do
+        nil ->
+          {:cont, {:ok, config}}
+
+        value ->
+          if SecretShape.secret_shaped(key, value),
+            do: {:halt, {:error, "#{key} looks like a secret; not stored as plain config"}},
+            else: {:cont, {:ok, Map.put(config, key, value)}}
+      end
+    end)
+  end
+
+  defp dropped_control_plane_keys(env) do
+    env
+    |> Map.keys()
+    |> Enum.filter(fn key ->
+      key in @control_plane_dropped or
+        Enum.any?(@control_plane_dropped_prefixes, &String.starts_with?(key, &1))
+    end)
+    |> Enum.sort()
+  end
+
+  defp present(env, key) do
+    case Map.get(env, key) do
+      value when is_binary(value) and value != "" -> value
+      _ -> nil
+    end
+  end
+
+  defp each_ok(items, fun) do
+    Enum.reduce_while(items, :ok, fn item, :ok ->
+      case fun.(item) do
+        :ok -> {:cont, :ok}
+        error -> {:halt, error}
+      end
+    end)
+  end
+
   defp find_servers(names) do
     Enum.reduce_while(names, :ok, fn name, :ok ->
       case find_server(name) do
@@ -348,7 +626,7 @@ defmodule OpsCenter.Release.Bootstrap do
          |> Ash.Query.filter(project_id == ^project.id and artifact_hash == ^hash and status == :ready)
          |> Ash.read_one(authorize?: false) do
       {:ok, nil} ->
-        {:error, "no ready fusebox build #{String.slice(hash, 0, 12)} from the pipeline"}
+        {:error, "no ready #{project.slug} build #{String.slice(hash, 0, 12)} from the pipeline"}
 
       other ->
         other

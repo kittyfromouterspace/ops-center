@@ -46,7 +46,9 @@ defmodule OpsCenter.Domain.ProjectIntent.Validations.ControlPlaneAdoption do
     end
   end
 
-  defp missing(project, servers) do
+  @doc "The boot settings `EnvBuilder` cannot render yet for any of `servers` (names only)."
+  @spec missing(map(), [String.t()]) :: [String.t()]
+  def missing(project, servers) do
     servers
     |> Enum.flat_map(fn server ->
       env = EnvBuilder.build_map(project, server)

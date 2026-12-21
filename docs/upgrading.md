@@ -34,6 +34,24 @@ No database migrations. The Elixir libraries stay at v1.1.0.
   on your hosts, rotate the WireGuard keys.
 - Outgoing mail can read its key and sender from the secret store.
 
+## v1.1.7
+
+- Control-plane adoption: `Bootstrap.prepare_control_plane/1` moves the
+  settings of an Ansible-started control plane into OpsCenter (secrets into the
+  secret store, read on the server; domain, overlay network, hosts and cookie
+  into the project row), and `Bootstrap.adopt_control_plane/1` hands it to the
+  reconciler. The first takeover must be a version change. Read
+  `infrastructure/runbooks/control-plane-adoption.md` first, and upgrade the
+  host agents to 1.1.7 before adopting.
+- Host agent: a start keeps the env file it replaces, and stopping a
+  rolled-back version restores it while the previous VM still runs. Before,
+  the file kept naming the failed version (the control-plane watchdog booted
+  it after a reboot, and the heartbeat reported the old VM with the new
+  config hash).
+- Also in this release: the fusebox role checks the source of the
+  root-run files it copies against the release pin (`fusebox_source_ref`), and
+  has a `fusebox_dirs` tag for the directory layout alone.
+
 ## v1.1.6
 
 - Host agent adoption: `OpsCenter.Release.Bootstrap.adopt_host_agent/1` hands
