@@ -152,4 +152,25 @@ defmodule OpsCenter.Startup.OauthClientsTest do
     Application.put_env(:ops_center, :start_oauth_clients, false)
     assert OpsCenter.Application.oauth_clients_child() == []
   end
+
+  test "skip_consent follows the config: set when true, cleared when absent (B-5092)" do
+    entry = %{client_name: "agents", redirect_uris: ["https://ops.example.org/agents/cb"]}
+
+    with_clients([Map.put(entry, :skip_consent, true)], fn -> OauthClients.reconcile() end)
+    assert find("agents").skip_consent == true
+
+    with_clients([entry], fn -> OauthClients.reconcile() end)
+    assert find("agents").skip_consent == false
+
+    with_clients([Map.put(entry, :skip_consent, "yes")], fn -> OauthClients.reconcile() end)
+    assert find("agents").skip_consent == false
+  end
+
+  test "a new client without the key does not skip consent (B-5092)" do
+    with_clients([%{client_name: "plain", redirect_uris: ["https://x.example/cb"]}], fn ->
+      OauthClients.reconcile()
+    end)
+
+    assert find("plain").skip_consent == false
+  end
 end

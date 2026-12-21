@@ -21,7 +21,8 @@ defmodule OpsCenter.Accounts.OauthClient do
         :grant_types,
         :response_types,
         :token_endpoint_auth_method,
-        :scope
+        :scope,
+        :skip_consent
       ]
     end
 
@@ -50,6 +51,13 @@ defmodule OpsCenter.Accounts.OauthClient do
     # URIs in place.
     update :update_redirects do
       accept [:redirect_uris]
+    end
+
+    # B-5092: static registration only (config or the mix task) marks a
+    # first-party client whose consent screen is skipped. CIMD clients
+    # never get it.
+    update :set_skip_consent do
+      accept [:skip_consent]
     end
   end
 
@@ -85,6 +93,15 @@ defmodule OpsCenter.Accounts.OauthClient do
     end
 
     attribute :scope, :string do
+      public? true
+    end
+
+    # B-5092: a first-party client (an add-on mounted under ops center's own
+    # origin) for which OpsCenterWeb.Plugs.FirstPartyConsent records the
+    # consent instead of showing the screen. Set by static registration only.
+    attribute :skip_consent, :boolean do
+      allow_nil? false
+      default false
       public? true
     end
 

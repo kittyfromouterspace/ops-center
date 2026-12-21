@@ -31,6 +31,12 @@ defmodule OpsCenterWeb.Router do
     plug OpsCenterWeb.Plugs.RequireTotpVerified
   end
 
+  # B-5092: a first-party client (static registration with skip_consent)
+  # gets its consent recorded before the library's consent step.
+  pipeline :first_party_consent do
+    plug OpsCenterWeb.Plugs.FirstPartyConsent, oauth2_server: OpsCenter.Oauth2Server
+  end
+
   pipeline :api do
     plug :accepts, ["json"]
     # B-3023: the three token resolvers + the active-account gate live in
@@ -236,7 +242,7 @@ defmodule OpsCenterWeb.Router do
   # browser pipeline (session + CSRF), client-facing protocol endpoints on
   # the rate-limited JSON pipeline (no CSRF, no session).
   scope "/" do
-    pipe_through :browser
+    pipe_through [:browser, :first_party_consent]
     oauth2_server_consent_routes(oauth2_server: OpsCenter.Oauth2Server)
   end
 
