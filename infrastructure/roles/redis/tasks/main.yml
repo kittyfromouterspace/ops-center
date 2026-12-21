@@ -9,13 +9,16 @@
   ansible.builtin.meta: end_host
   when: not (redis_enabled | bool)
 
+# B-5085: owned by the image's redis user (999). The container's entrypoint
+# chowns /data only at start, and ACL SAVE needs to write a temp file here:
+# resetting it to root broke every ACL SAVE after a role re-run.
 - name: Create redis data directory
   ansible.builtin.file:
     path: "{{ redis_data_dir }}"
     state: directory
-    owner: root
-    group: root
-    mode: "0755"
+    owner: "999"
+    group: "{{ redis_container_gid }}"
+    mode: "0750"
 
 - name: Set primary fc-bridge IP fact
   ansible.builtin.set_fact:
