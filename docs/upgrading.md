@@ -57,6 +57,25 @@ No database migrations. The Elixir libraries stay at v1.1.0.
     `vault_ops_center_release_api_token` and make sure `ops_center_url` is set. Then drop the pin, or
     rename it to `ops_center_release_pin` and keep it only for a first install.
     Until then nothing changes: without a key, the role uses the pin as before.
+- **Logs readable on every install (B-5113):** ops center reads logs only
+  through the store's authenticated listener (`:9429`) with
+  `VICTORIALOGS_SELECT_PASSWORD`, and nothing gave it that password. Without
+  it every log read failed with "select disabled".
+  - The `victorialogs` role now hands the vault's
+    `vault_victorialogs_select_password` to ops center
+    (`POST /api/internal/victorialogs/select-password`, shared internal
+    token). ops center checks it against the store, stores it encrypted as
+    `ops_center/victorialogs_select_password` and binds it.
+  - **Existing installs:** after upgrading, run
+    `ansible-playbook playbooks/site.yml -t victorialogs`. If the password was
+    missing or different, the control plane restarts once, one node at a time.
+  - The play needs `ops_center_url` and `vault_internal_api_token`, which the
+    `host_admins` role already uses.
+  - `ops-center.env.j2` writes the password and points `VICTORIALOGS_URL` at
+    the bridge address, for a control plane started by Ansible before
+    adoption. `prepare_control_plane/1` imports it.
+  - Log tools now say `LOGS UNREADABLE` with the cause instead of blaming the
+    query. New alert `LogsUnreadable` (runbook `logs-unreadable.md`).
 
 ## v1.1.16
 

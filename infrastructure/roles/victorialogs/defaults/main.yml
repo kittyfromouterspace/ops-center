@@ -40,3 +40,12 @@ victorialogs_fwd_queue_maxfilesize: "128m"
 # Optional: forward logs to a remote VictoriaLogs instance (e.g., for centralization)
 # Set to the WireGuard IP of the central VictoriaLogs server (e.g., "10.80.1.1")
 victorialogs_remote_host: ""
+
+# B-5113: after the store is configured, hand its select password to ops
+# center (POST /api/internal/victorialogs/select-password with the shared
+# internal token). ops center checks it against the store, stores it encrypted
+# and binds VICTORIALOGS_SELECT_PASSWORD; a new value restarts the control
+# plane once. Skipped while bootstrapping (ops_center_bootstrap), when there is
+# no ops center to ask yet.
+victorialogs_deliver_select_password: true
+victorialogs_select_password_api_url: "{{ (ops_center_url | default('https://ops-center.example.com')) ~ '/api/internal/victorialogs/select-password' }}"

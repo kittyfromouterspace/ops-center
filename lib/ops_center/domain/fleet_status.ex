@@ -524,7 +524,36 @@ defmodule OpsCenter.Domain.FleetStatus do
 
   defp rejected_note([]), do: ""
 
-  defp rejected_note([{_, {:http, status, body}} | _] = rejected) do
+  # B-5113: refused for want of the select password, not for the query. The
+  # insert-only frontend (:9428) answers select with 400 "select.disable"; the
+  # store (:9429) answers a wrong password with 401.
+  defp rejected_note([{_, {:http, status, body}} | _] = rejected)
+       when status == 401 or (status == 400 and is_binary(body) and body != "") do
+    if status == 401 or String.contains?(body, "select.disable") do
+      select_auth_note(rejected, status)
+    else
+      query_rejected_note(rejected, status, body)
+    end
+  end
+
+  defp rejected_note([{_, {:http, status, body}} | _] = rejected), do: query_rejected_note(rejected, status, body)
+
+  defp select_auth_note(rejected, status) do
+    sources = source_names(rejected)
+
+    cause =
+      if status == 401,
+        do: "the log store rejected ops center's VICTORIALOGS_SELECT_PASSWORD (wrong or rotated)",
+        else:
+          "ops center has no VICTORIALOGS_SELECT_PASSWORD, so it asked the insert-only listener (:9428), which refuses reads"
+
+    "\n\n⚠ LOGS UNREADABLE on #{length(sources)} source(s): " <>
+      Enum.join(sources, ", ") <>
+      ". The query is fine: #{cause}. Fix: run the `victorialogs` Ansible role, which hands the " <>
+      "vault's select password to ops center (B-5113); the control plane restarts once to load it."
+  end
+
+  defp query_rejected_note(rejected, status, body) do
     sources = source_names(rejected)
 
     reason =

@@ -162,6 +162,7 @@ defmodule OpsCenter.Monitoring.Category do
     haproxy_rogue_instance: :platform,
     artifact_gc_stalled: :platform,
     victoria_logs_down: :platform,
+    logs_unreadable: :platform,
     log_shipping_silent: :platform,
     app_probe_stale: :platform,
     cloudflare_ranges_refresh: :platform,
