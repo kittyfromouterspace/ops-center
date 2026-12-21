@@ -77,7 +77,9 @@ defmodule OpsCenter.ControlPlane.EnvBuilderProfileTest do
 
       assert env["PORT"] == "8080"
       assert env["APP_URL"] == "https://app.example.org"
-      assert env["LOG_CHANNEL"] == "syslog"
+      # The runtime (ops-center/runtime >= 1.1.1) defines this channel: UDP
+      # syslog to SYSLOG_HOST. Laravel's own `syslog` is local; the guest has none.
+      assert env["LOG_CHANNEL"] == "opscenter"
       assert env["DB_CONNECTION"] == "mysql"
       assert env["DB_HOST"] == "172.20.4.1"
       assert env["DB_PORT"] == "3306"

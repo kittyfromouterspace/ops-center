@@ -28,7 +28,8 @@ vars are stack-agnostic and always present):
 - **phoenix/otp**: `PHX_SERVER`, `PHX_HOST`, `PORT`, `SERVER_NAME`,
   `SYSLOG_HOST`, `VICTORIALOGS_URL` + BEAM cluster (`RELEASE_NODE`,
   `CLUSTER_NODES`, cookie…).
-- **laravel**: `APP_ENV=production`, `APP_URL`, `LOG_CHANNEL=syslog`,
+- **laravel**: `APP_ENV=production`, `APP_URL`, `LOG_CHANNEL=opscenter`
+  (the channel comes from the PHP runtime; UDP syslog to `SYSLOG_HOST`),
   `PORT`, `SERVER_NAME`, `SYSLOG_HOST`, `VICTORIALOGS_URL`. DB as
   discrete `DB_CONNECTION=mysql`, `DB_HOST` (fc-gateway MariaDB
   frontend), `DB_PORT=3306`, `DB_DATABASE`, `DB_USERNAME`, `DB_PASSWORD`
@@ -86,12 +87,15 @@ same integration as the Elixir one.
   daemon; fusebox's generic restart script supervises via that
   pidfile: appear-within-60s + stable-pid checks)
 - `bin/<slug> stop` — graceful stop (TERM, bounded)
-- `bin/prestart` (optional) — prepare runtime state that depends on
-  the per-server env (Laravel `config:cache` et al.); failure aborts
-  the start loudly
+- `bin/prestart` (optional, executable) — prepare runtime state that
+  depends on the per-server env (Laravel `route:cache`, `view:cache`;
+  not `config:cache`, which writes every secret to disk); the host runs
+  `/opt/app/bin/prestart` itself, and a failure aborts the start loudly
 - `bin/migrate` — idempotent, advisory-locked, non-zero exit on real
   failure (`artisan migrate --force`, `prisma migrate deploy`,
-  `flask db upgrade`, DDL bundle for php_plain)
+  `flask db upgrade`, DDL bundle for php_plain). The host runs
+  `sh /opt/app/bin/migrate` on the first VM of a version; for non-BEAM
+  stacks a non-zero exit stops the start
 - `GET /health` on the project port (or heartbeat health strategy for
   portless workers)
 - Background processes (queue workers, schedulers) are started by
@@ -107,11 +111,25 @@ assembly verifies the layout per stack (laravel: front controller +
 artisan; nextjs: `server.js`; flask: configured entry/`wsgi.py`/`app.py`;
 static: `index.html`; custom: operator contract, unchecked) and the
 actuator passes `stack`/`flask_entry` through `apply_version`.
-- Framework integration libs (`opscenter-runtime` Elixir today;
-  `ops-center/runtime` PHP and `opscenter-runtime` Python in progress)
-  provide sealed-secret bootstrap, heartbeat (`migrations_pending`,
-  `drain_safe`), health and metrics — or the guest runner sidecar
-  provides the same for FPM/ephemeral models.
+- Framework integration libs provide sealed-secret bootstrap, heartbeat
+  (`migrations_pending`, `drain_safe`), health, metrics and log shipping:
+  Elixir `ops_center_runtime`, Python `opscenter-runtime`, and PHP
+  `ops-center/runtime`. The PHP package is not on Packagist; install it from
+  its split repository (https: the builder fetches over https only):
+
+  ```json
+  "repositories": [
+      { "type": "vcs", "url": "https://github.com/kittyfromouterspace/opscenter-runtime-php" }
+  ],
+  "require": { "ops-center/runtime": "^1.1.2" }
+  ```
+
+  Laravel: `\OpsCenter\Runtime\Bootstrap::run();` as the first line of
+  `bootstrap/app.php`; the auto-discovered provider adds `/health`, the
+  `opscenter` log channel and `opscenter:heartbeat` / `opscenter:metrics`.
+  The reference shim (`shim-examples/laravel.sh`) starts everything under
+  `vendor/bin/opscenter-runtime-exec`, so bundle secrets are fetched once
+  and reach fpm and the workers.
 
 ### Role and capability env
 

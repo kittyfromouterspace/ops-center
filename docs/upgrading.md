@@ -46,6 +46,41 @@ No database migrations. The Elixir libraries stay at v1.1.0.
 
 ## Unreleased
 
+- **Laravel apps (first tenant onboarding):**
+  - **Logs reach VictoriaLogs.** The laravel profile now sets
+    `LOG_CHANNEL=opscenter` (was `syslog`, Laravel's *local* syslog, which
+    the guest does not run, so every line was lost). The channel comes from
+    the PHP runtime `ops-center/runtime` >= 1.1.1: UDP syslog to
+    `SYSLOG_HOST`. **Action:** a Laravel app needs that runtime (or its own
+    `opscenter` channel); without it Laravel falls back to
+    `storage/logs/laravel.log` inside the VM.
+  - **The PHP runtime is installable**, from its own repository
+    `kittyfromouterspace/opscenter-runtime-php` (Composer `vcs` repository,
+    signed tags; see `profiles.md`). `composer require` from Packagist never
+    worked.
+  - **Guest PHP extensions match the build** (ops-center-builder): the
+    guest gets the extensions `composer.lock` asks for (package and root
+    requirements) and the ones Laravel itself needs (ctype, tokenizer,
+    session, dom, fileinfo, pdo, pcntl, posix, …). Before, an app could
+    build and then fail to boot.
+  - **A failed `bin/migrate` stops the start** (ops-center-host, non-BEAM
+    stacks), like a failed `bin/prestart`; the log tail is in the swap
+    error. Before, the new release started against an unmigrated schema.
+    Phoenix/OTP projects are unchanged.
+  - **Reference shim rewritten**
+    (`infrastructure/firecracker_image/files/shim-examples/laravel*.sh`):
+    separate `bin/prestart` and `bin/migrate` files (the host calls those,
+    never `bin/<app> prestart|migrate`), processes started under
+    `opscenter-runtime-exec` so bundle secrets reach fpm and workers, fpm
+    with the project's `php-fpm.conf` (`clear_env = no`), heartbeat and
+    metrics processes, and no `config:cache` (it wrote every secret to
+    disk and missed bundle secrets).
+- **Dry runs (`--check`) of the `victorialogs` role** no longer fail: on a
+  host without rsyslog yet, and on every host because the version check was
+  skipped and the role then "downloaded" a tarball.
+- **`release_ref` in dry runs:** the lookup runs in `--check` too (it used
+  to see "no answer" and stop), and every run now prints which release it
+  uses ("Platform release for this run: …").
 - **Multi-line secrets (B-5116):** the secret value field in Settings →
   Secrets is now a masked multi-line field, so a pasted SSH deploy key or TLS
   key keeps its line breaks. Before, they were stripped and builds failed to
