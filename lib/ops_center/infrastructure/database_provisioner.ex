@@ -105,7 +105,7 @@ defmodule OpsCenter.Infrastructure.DatabaseProvisioner do
 
   defp provision_mariadb(project, mariadb) do
     if EnvBuilder.db_engine_of(project) == :mariadb do
-      with {:ok, server} <- home_server(project, mariadb.host_names()),
+      with {:ok, server} <- sql_home(project, mariadb),
            {:ok, password} <- db_password(project) do
         ro_password = generate_password()
 
@@ -131,7 +131,7 @@ defmodule OpsCenter.Infrastructure.DatabaseProvisioner do
 
   defp deprovision_mariadb(project, mariadb) do
     if EnvBuilder.db_engine_of(project) == :mariadb and is_binary(project.database_name) do
-      case home_server(project, mariadb.host_names()) do
+      case sql_home(project, mariadb) do
         # --- Redis ------------------------------------------------------------------
         {:ok, server} -> mariadb.drop_database(server, project.database_name, project.slug)
         {:error, _} = error -> error
@@ -245,6 +245,16 @@ defmodule OpsCenter.Infrastructure.DatabaseProvisioner do
     case env_file["DB_PASSWORD"] || bundle["DB_PASSWORD"] do
       password when is_binary(password) and password != "" -> {:ok, password}
       _ -> {:error, :missing_db_password_binding}
+    end
+  end
+
+  # SQL DDL goes only to a host that takes writes: never to a replica
+  # (a database there is missing on the primary and an errant GTID on top).
+  # Among several writable hosts the usual home rule decides, as before.
+  defp sql_home(project, mariadb) do
+    case mariadb.writable_hosts() do
+      [] -> {:error, :no_writable_sql_host}
+      hosts -> home_server(project, hosts)
     end
   end
 
