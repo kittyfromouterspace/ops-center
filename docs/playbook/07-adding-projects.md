@@ -537,23 +537,35 @@ An admin API key does this without a shell on the control plane:
 1. `add_project`: slug, name, repo (git URL), stack, target_servers.
    Optional: branch or tag (default `main`), port (default 4000), memory_mb,
    cpu_units, domain (default `<slug>.internal`).
-2. Open a break-glass window: `PROVISIONING_BREAK_GLASS_UNTIL` in the control
-   plane's env. Then run `provision_project`, with `pg_extensions` if the
-   app's migrations need one: `vector`, `pg_trgm`, `citext`, `pgcrypto`,
-   `hstore` or `uuid-ossp`. It creates:
-   - the database role and the database;
-   - the PgBouncer entry and the cluster network;
-   - the encrypted app secrets (`DB_PASSWORD`, `SECRET_KEY_BASE`,
-     `TOKEN_SIGNING_SECRET`, `CLOAK_KEY`, `RELEASE_COOKIE`) with their
-     bindings.
+2. Create the Postgres database through Ansible (B-1; the default,
+   `DATABASE_PROVISIONING=ansible`). In `group_vars/postgres.yml` add the
+   database (owner `<slug>`), the user `<slug>` with
+   `password: "{{ vault_postgres_<slug>_password }}"` and any extensions; put
+   the password into the vault; run `playbooks/create-databases.yml` (it also
+   adds the database to PgBouncer). Then set the secret `<slug>/db_password`
+   to the same password in the ops-center UI. ops center never generates this
+   password in this mode, because it could not match the vault.
+3. Open a break-glass window: `PROVISIONING_BREAK_GLASS_UNTIL` in the control
+   plane's env. Then run `provision_project`. It checks that the role, the
+   database owned by it and the `db_password` secret exist. If anything is
+   missing it refuses with the exact steps above, before generating anything.
+   Otherwise it creates the other app secrets (`SECRET_KEY_BASE`,
+   `TOKEN_SIGNING_SECRET`, `CLOAK_KEY`, `RELEASE_COOKIE`) and the bindings,
+   allocates the network and VM address, and marks the project provisioned.
+   A refusal or failure is kept in `provisioning_error`
+   (`get_project_by_slug`). A re-run keeps the existing secrets. Outside the
+   window the tool is refused and logged.
 
-   A re-run keeps the existing secrets. Outside the window the tool is
-   refused and logged.
-3. Without a GitHub connection, add the deploy key yourself (phase 4, manual
+   With `DATABASE_PROVISIONING=ssh` (legacy single host only) the tool
+   creates the role, database, extensions and PgBouncer entry itself over
+   root SSH, with `pg_extensions` from `vector`, `pg_trgm`, `citext`,
+   `pgcrypto`, `hstore` or `uuid-ossp`. The playbooks' SSH hardening
+   blocks that path.
+4. Without a GitHub connection, add the deploy key yourself (phase 4, manual
    fallback). Then queue the first build with `build_project`: project, full
    40-hex sha, and the branch or tag it belongs to. With GitHub connected, the
    webhook does this on push.
-4. If the VM needs more than the defaults (disk 512 MB, 1 vCPU), raise them
+5. If the VM needs more than the defaults (disk 512 MB, 1 vCPU), raise them
    with `set_project_resources` (B-5130): project and any of `cpu_units`,
    `memory_mb`, `disk_size_mb`. The disk only grows; fusebox never shrinks an
    image. A stack with many runtime packages (compilers, a database client,

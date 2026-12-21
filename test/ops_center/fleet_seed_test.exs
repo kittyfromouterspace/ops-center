@@ -25,8 +25,18 @@ defmodule OpsCenter.FleetSeedTest do
       "backup_hosts" => ["voter-1"],
       "zfs_replicate_hosts" => ["compute-2"],
       "servers" => [
-        server("compute-1", "server", "compute", ~w(firecracker fusebox haproxy_serve meili_serve postgres)),
-        server("compute-2", "server", "compute", ~w(firecracker fusebox haproxy_serve meili_serve postgres)),
+        server(
+          "compute-1",
+          "server",
+          "compute",
+          ~w(firecracker fusebox haproxy_serve meili_serve postgres)
+        ),
+        server(
+          "compute-2",
+          "server",
+          "compute",
+          ~w(firecracker fusebox haproxy_serve meili_serve postgres)
+        ),
         server("build-1", "server", "build_hosts", ~w(firecracker fusebox runner)),
         server("build-2", "server", "build_hosts", ~w(firecracker fusebox meili_build runner)),
         server("voter-1", "vm", "db_voters", ~w(postgres_voter tarsnap_backup))

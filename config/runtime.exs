@@ -928,6 +928,14 @@ if config_env() == :prod do
          :database_notifications_url,
          System.get_env("DATABASE_DIRECT_URL") || database_url
 
+  # B-1: how provision_project gets a project's Postgres database. "ansible"
+  # (default): the inventory declares it (postgres.yml + create-databases.yml);
+  # provisioning checks that it exists and otherwise refuses with instructions.
+  # "ssh": the legacy root-SSH provisioner, for a single host that allows it.
+  config :ops_center,
+         :database_provisioning,
+         if(System.get_env("DATABASE_PROVISIONING") == "ssh", do: :ssh, else: :ansible)
+
   # Default Discord webhook URL for system-wide notifications
   config :ops_center,
          :discord_webhook_url,

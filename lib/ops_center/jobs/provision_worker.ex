@@ -11,6 +11,7 @@ defmodule OpsCenter.Jobs.ProvisionWorker do
   alias OpsCenter.Domain.ContainerBinding
   alias OpsCenter.Domain.Project
   alias OpsCenter.Domain.Secret
+  alias OpsCenter.Infrastructure.AnsibleDatabases
   alias OpsCenter.Infrastructure.DatabaseProvisioner
   alias OpsCenter.Infrastructure.GitHubProvisioner
   alias OpsCenter.Infrastructure.ProvisioningGate
@@ -30,7 +31,9 @@ defmodule OpsCenter.Jobs.ProvisionWorker do
 
       case Ash.get(Project, project_id, authorize?: false) do
         {:ok, project} ->
-          provision_project(project, Map.get(args, "pg_extensions", []))
+          project
+          |> provision_project(Map.get(args, "pg_extensions", []))
+          |> record_outcome(project)
 
         {:error, _} ->
           {:error, "Project #{project_id} not found"}
@@ -45,7 +48,113 @@ defmodule OpsCenter.Jobs.ProvisionWorker do
     end
   end
 
+  # B-1: keep the failure reason on the project; the step log is only
+  # broadcast, so otherwise nothing could explain a failure afterwards.
+  # Success paths clear it in their own update.
+  defp record_outcome({:error, reason} = error, project) do
+    message = if is_binary(reason), do: reason, else: inspect(reason)
+
+    case Ash.update(project, %{provisioning_error: message}, action: :update, authorize?: false) do
+      {:ok, _} ->
+        :ok
+
+      {:error, e} ->
+        Logger.warning("ProvisionWorker: could not record the failure for #{project.slug}: #{inspect(e)}")
+    end
+
+    error
+  end
+
+  defp record_outcome(result, _project), do: result
+
   defp provision_project(project, pg_extensions) do
+    case AnsibleDatabases.mode() do
+      :ansible -> provision_ansible(project, pg_extensions)
+      :ssh -> provision_ssh(project, pg_extensions)
+    end
+  end
+
+  # B-1: the installation declares its databases in Ansible. Check that the
+  # database is there (repeated here because the UI queues this job without
+  # FleetControl's pre-check), create the app secrets except the database
+  # password, and run no host step.
+  defp provision_ansible(project, pg_extensions) do
+    Broadcaster.broadcast(:provisioning, project.id, %{event: :started, project_id: project.id})
+
+    with :ok <- ansible_check(project, pg_extensions),
+         {:ok, secrets} <-
+           ensure_project_secrets(project.slug,
+             generate_db_password: not AnsibleDatabases.postgres?(project)
+           ),
+         {:ok, vm_ip} <- existing_or_new_vm_ip(project) do
+      provision_databases(project)
+
+      case Ash.update(
+             project,
+             %{
+               provisioned: true,
+               provisioned_at: DateTime.utc_now(),
+               vm_ip: vm_ip,
+               network_id: project.network_id || allocate_network_id(),
+               release_cookie: secrets.release_cookie,
+               provisioning_error: nil
+             },
+             action: :update,
+             authorize?: false
+           ) do
+        {:ok, _} ->
+          provision_github(project)
+
+          Broadcaster.broadcast(:provisioning, project.id, %{
+            event: :completed,
+            project_id: project.id
+          })
+
+          Logger.info("ProvisionWorker completed for #{project.slug} (Ansible-declared database, VM IP #{vm_ip})")
+
+          :ok
+
+        {:error, e} ->
+          fail(project, "Provisioning error: #{inspect(e)}")
+      end
+    else
+      {:error, reason} when is_binary(reason) -> fail(project, reason)
+      {:error, reason} -> fail(project, "Provisioning error: #{inspect(reason)}")
+    end
+  end
+
+  @doc false
+  # Shared with FleetControl's pre-check: `:ok`, or the instructions.
+  def ansible_check(project, pg_extensions) do
+    if AnsibleDatabases.postgres?(project) do
+      case AnsibleDatabases.check(project) do
+        :ok ->
+          :ok
+
+        {:error, missing} ->
+          {:error, AnsibleDatabases.instructions(project, missing, pg_extensions)}
+      end
+    else
+      :ok
+    end
+  end
+
+  defp existing_or_new_vm_ip(%{vm_ip: ip}) when is_binary(ip) and ip != "", do: {:ok, ip}
+  defp existing_or_new_vm_ip(_project), do: SshProvisioner.allocate_vm_ip()
+
+  defp fail(project, error_msg) do
+    Logger.error("ProvisionWorker failed for #{project.slug}: #{error_msg}")
+
+    Broadcaster.broadcast(:provisioning, project.id, %{
+      event: :failed,
+      project_id: project.id,
+      error: error_msg
+    })
+
+    {:error, error_msg}
+  end
+
+  defp provision_ssh(project, pg_extensions) do
     # B-5108 (repairs B-1448 SEC-09): secrets are encrypted, a re-run reuses
     # them, and a failed write stops here, before anything touches a host.
     case ensure_project_secrets(project.slug) do
@@ -96,7 +205,8 @@ defmodule OpsCenter.Jobs.ProvisionWorker do
             provisioned_at: DateTime.utc_now(),
             vm_ip: vm_ip,
             network_id: network_id,
-            release_cookie: release_cookie
+            release_cookie: release_cookie,
+            provisioning_error: nil
           },
           action: :update,
           authorize?: false
@@ -167,10 +277,17 @@ defmodule OpsCenter.Jobs.ProvisionWorker do
   rotate them. Returns the plaintext values for provisioning, or the first
   error.
   """
-  @spec ensure_project_secrets(String.t()) :: {:ok, map()} | {:error, term()}
-  def ensure_project_secrets(project_slug) do
+  @spec ensure_project_secrets(String.t(), keyword()) :: {:ok, map()} | {:error, term()}
+  def ensure_project_secrets(project_slug, opts \\ []) do
+    # B-1: with an Ansible-declared database the password is the vault's,
+    # set by a person; generating one here could never match it.
+    generate_db_password? = Keyword.get(opts, :generate_db_password, true)
+
     Enum.reduce_while(@secret_defs, {:ok, %{}}, fn {name, env_var, description, generator}, {:ok, acc} ->
       key = Atom.to_string(name)
+
+      generator =
+        if name == :db_password and not generate_db_password?, do: :must_exist, else: generator
 
       with {:ok, value} <- ensure_secret(project_slug, key, description, generator),
            :ok <- ensure_binding(project_slug, env_var, key, description) do
@@ -186,6 +303,9 @@ defmodule OpsCenter.Jobs.ProvisionWorker do
            authorize?: false,
            not_found_error?: false
          ) do
+      {:ok, nil} when generator == :must_exist ->
+        {:error, "the secret #{project_slug}/#{key} is not set: set it in the ops-center UI first"}
+
       {:ok, nil} ->
         value = apply_generator(generator)
 
