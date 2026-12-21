@@ -44,7 +44,7 @@ No database migrations. The Elixir libraries stay at v1.1.0.
   It needs a builder from v1.1.10 or later: an older builder ignores
   `verify_tag`, and the channel refuses its builds as unverified.
 
-## Unreleased
+## v1.1.19
 
 - **Guest resolver and internal names (B-5119):**
   - New Ansible role `unbound`, applied by `site.yml` to `firecracker_hosts`
