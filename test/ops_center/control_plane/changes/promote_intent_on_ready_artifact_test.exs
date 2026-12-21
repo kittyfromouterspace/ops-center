@@ -50,6 +50,16 @@ defmodule OpsCenter.ControlPlane.Changes.PromoteIntentOnReadyArtifactTest do
     )
   end
 
+  # B-4874: platform projects (system: true) move only by repin or the
+  # release channel's approved rollout.
+  defp mark_system!(project) do
+    Repo.query!("UPDATE projects SET system = true WHERE id = $1", [
+      Ecto.UUID.dump!(project.id)
+    ])
+
+    project
+  end
+
   defp reload_intent(project_id) do
     require Ash.Query
 
@@ -175,6 +185,24 @@ defmodule OpsCenter.ControlPlane.Changes.PromoteIntentOnReadyArtifactTest do
       raw_update_status(project.id, hash, :ready)
 
       assert reload_intent(project.id).desired_version == hash
+    end
+
+    test "B-4874: a pinned drain_when_idle SYSTEM project is not auto-promoted" do
+      project =
+        :project
+        |> Factory.create!(%{
+          slug: "trig-sys-#{System.unique_integer([:positive])}",
+          rollout_strategy: :drain_when_idle
+        })
+        |> mark_system!()
+
+      hash = String.duplicate("3", 64)
+      project |> create_intent("sha-sys") |> pin_intent()
+
+      raw_insert_artifact(project.id, hash, "sha-sys", :building)
+      raw_update_status(project.id, hash, :ready)
+
+      assert is_nil(reload_intent(project.id).desired_version)
     end
   end
 
@@ -308,6 +336,31 @@ defmodule OpsCenter.ControlPlane.Changes.PromoteIntentOnReadyArtifactTest do
       |> Ash.update!()
 
       assert reload_intent(project.id).desired_version == hash
+    end
+
+    test "B-4874: a pinned drain_when_idle SYSTEM project is not auto-promoted (Ash path)" do
+      project =
+        :project
+        |> Factory.create!(%{
+          slug: "ash-sys-#{System.unique_integer([:positive])}",
+          rollout_strategy: :drain_when_idle
+        })
+        |> mark_system!()
+
+      hash = String.duplicate("4", 64)
+      project |> create_intent("sha-sys") |> pin_intent()
+
+      BuildArtifact
+      |> Ash.Changeset.for_create(
+        :create,
+        %{project_id: project.id, artifact_hash: hash, source_ref: "sha-sys", status: :building},
+        authorize?: false
+      )
+      |> Ash.create!()
+      |> Ash.Changeset.for_update(:mark_status, %{new_status: :ready}, authorize?: false)
+      |> Ash.update!()
+
+      assert is_nil(reload_intent(project.id).desired_version)
     end
 
     test "B-192: operator can still advance a pinned intent's desired_version directly" do
