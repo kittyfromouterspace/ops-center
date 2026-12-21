@@ -84,6 +84,26 @@ defmodule OpsCenter.Jobs.DatabaseMonitorEnginesTest do
     assert rows(:mariadb) == []
   end
 
+  # MyXQL returns SUM(...)/1024/1024 as a Decimal with a fraction (50.515625
+  # for a 50 MB database); an empty database gives a zero with a scale. Both
+  # crashed the sweep before, so the Databases screen never showed MySQL.
+  test "SQL: sizes come back as fractional Decimals and are rounded" do
+    Application.put_env(
+      :ops_center,
+      :fake_sql,
+      sql_fleet([
+        %{"name" => "space", "size_mb" => Decimal.new("50.515625"), "connection_count" => 2},
+        %{"name" => "empty", "size_mb" => Decimal.new("0.00000000"), "connection_count" => 0}
+      ])
+    )
+
+    assert :ok = DatabaseMonitor.sweep_sql(FakeSQL)
+
+    by_name = Map.new(rows(:mysql), &{&1.name, &1})
+    assert by_name["space"].size_mb == 51
+    assert by_name["empty"].size_mb == 0
+  end
+
   test "SQL: a broken replica shows as such, with no lag" do
     fleet =
       put_in(
