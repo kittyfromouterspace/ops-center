@@ -48,6 +48,7 @@ defmodule OpsCenter.Domain.FleetControl do
   alias OpsCenter.Domain.SecretShape
   alias OpsCenter.Domain.Server
   alias OpsCenter.Domain.SwapAttempt
+  alias OpsCenter.Infrastructure.AnsibleDatabases
   alias OpsCenter.Infrastructure.FirecrackerManager
   alias OpsCenter.Infrastructure.ProvisioningGate
   alias OpsCenter.Infrastructure.SshProvisioner
@@ -1198,18 +1199,8 @@ defmodule OpsCenter.Domain.FleetControl do
     with {:ok, project} <- fetch_project(args.project),
          :ok <- SshProvisioner.check_extensions(extensions) do
       if ProvisioningGate.active?() do
-        %{"project_id" => project.id, "pg_extensions" => extensions}
-        |> ProvisionWorker.new()
-        |> Oban.insert()
-        |> case do
-          {:ok, job} ->
-            Logger.info("FleetControl: provisioning #{project.slug} (job #{job.id}) by #{actor && actor.email}")
-
-            {:ok,
-             "provisioning #{project.slug} (job #{job.id}); watch deployment_status. GitHub is skipped when it is not connected"}
-
-          {:error, reason} ->
-            {:error, "could not enqueue provisioning for #{project.slug}: #{inspect(reason)}"}
+        with :ok <- provision_precheck(project, extensions) do
+          enqueue_provisioning(project, extensions, actor)
         end
       else
         ProvisioningGate.refuse!("mcp_provision_project",
@@ -1221,6 +1212,40 @@ defmodule OpsCenter.Domain.FleetControl do
         {:error,
          "provisioning is closed: open a break-glass window (PROVISIONING_BREAK_GLASS_UNTIL) on the control plane first"}
       end
+    end
+  end
+
+  # B-1: on an installation that declares its databases in Ansible, refuse
+  # before anything is generated or queued, and keep the reason on the
+  # project so it can be read later.
+  defp provision_precheck(project, extensions) do
+    with :ansible <- AnsibleDatabases.mode(),
+         {:error, instructions} <- ProvisionWorker.ansible_check(project, extensions) do
+      _ =
+        Ash.update(project, %{provisioning_error: instructions},
+          action: :update,
+          authorize?: false
+        )
+
+      {:error, instructions}
+    else
+      _ -> :ok
+    end
+  end
+
+  defp enqueue_provisioning(project, extensions, actor) do
+    %{"project_id" => project.id, "pg_extensions" => extensions}
+    |> ProvisionWorker.new()
+    |> Oban.insert()
+    |> case do
+      {:ok, job} ->
+        Logger.info("FleetControl: provisioning #{project.slug} (job #{job.id}) by #{actor && actor.email}")
+
+        {:ok,
+         "provisioning #{project.slug} (job #{job.id}); watch deployment_status. GitHub is skipped when it is not connected"}
+
+      {:error, reason} ->
+        {:error, "could not enqueue provisioning for #{project.slug}: #{inspect(reason)}"}
     end
   end
 

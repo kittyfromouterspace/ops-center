@@ -38,7 +38,7 @@ defmodule OpsCenter.Domain.Project do
 
   @operator_only_fields ~w(slug database_name database_id target_servers artifact_source_slug
                            network_id release_cookie config composition mission_group
-                           agent_query_enabled provisioned provisioned_at vm_ip release_module
+                           agent_query_enabled provisioned provisioned_at provisioning_error vm_ip release_module
                            release_name backend_release_name project_type port playbook stack)a
 
   # B-4846: `sensitive?` only affects inspect; these hide the values from
@@ -193,6 +193,7 @@ defmodule OpsCenter.Domain.Project do
         :port,
         :provisioned,
         :provisioned_at,
+        :provisioning_error,
         :vm_ip,
         :release_module,
         :release_name,
@@ -575,6 +576,13 @@ defmodule OpsCenter.Domain.Project do
     end
 
     attribute :provisioned_at, :utc_datetime do
+      public? true
+    end
+
+    # B-1: why the last provisioning attempt failed or was refused (nil after
+    # a success). The step log is only broadcast, so without this a failure
+    # cannot be explained afterwards. Never holds a secret value.
+    attribute :provisioning_error, :string do
       public? true
     end
 

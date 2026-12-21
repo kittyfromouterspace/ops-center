@@ -46,6 +46,19 @@ No database migrations. The Elixir libraries stay at v1.1.0.
 
 ## Unreleased
 
+- **`provision_project` no longer uses root SSH by default (B-1):**
+  - New setting `DATABASE_PROVISIONING`, default `ansible`: the Postgres
+    database is declared in `postgres.yml` and created by
+    `create-databases.yml`. `provision_project` checks that the role, the
+    database and the `db_password` secret exist, and otherwise refuses with
+    the steps, before generating anything. It no longer generates
+    `DB_PASSWORD` in this mode.
+  - Projects on stacks without Postgres no longer stop at the SSH step.
+  - The reason for a refused or failed provisioning is kept in the new
+    `provisioning_error` field (`get_project_by_slug`). One migration adds it.
+  - Set `DATABASE_PROVISIONING=ssh` only on a legacy single host that allows
+    root SSH from the control plane.
+
 - **Change VM resources over MCP (B-5130):** `set_project_resources` lets an
   admin key change a project's `cpu_units`, `memory_mb` and `disk_size_mb`
   (bounded; disk grow-only). Before, only the project settings form could.

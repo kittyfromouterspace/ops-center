@@ -78,6 +78,8 @@ defmodule OpsCenter.Domain do
     :rollout_strategy,
     :port,
     :provisioned,
+    # B-1: why provisioning failed or was refused; no secret value. Not secret.
+    :provisioning_error,
     :provisioned_at,
     :vm_ip,
     :release_module,

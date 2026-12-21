@@ -131,7 +131,15 @@ defmodule OpsCenter.Domain.FleetControlProjectsTest do
       refute_enqueued(worker: ProvisionWorker)
     end
 
-    test "enqueues the worker inside the window", %{admin: admin, project: project} do
+    test "enqueues the worker inside the window (legacy ssh mode)", %{
+      admin: admin,
+      project: project
+    } do
+      # B-1: the default `ansible` mode checks the database first
+      # (provision_ansible_mode_test.exs); this covers the ssh path's enqueue.
+      previous = Application.get_env(:ops_center, :database_provisioning)
+      on_exit(fn -> Application.put_env(:ops_center, :database_provisioning, previous) end)
+      Application.put_env(:ops_center, :database_provisioning, :ssh)
       open_window()
 
       assert {:ok, _} =
