@@ -44,7 +44,7 @@ No database migrations. The Elixir libraries stay at v1.1.0.
   It needs a builder from v1.1.10 or later: an older builder ignores
   `verify_tag`, and the channel refuses its builds as unverified.
 
-## Unreleased
+## v1.1.17
 
 - **Ansible takes the platform release from the installation:**
   - New `GET /api/v1/release` (fleet operators): the release the channel last finished rolling out.
@@ -76,6 +76,10 @@ No database migrations. The Elixir libraries stay at v1.1.0.
     adoption. `prepare_control_plane/1` imports it.
   - Log tools now say `LOGS UNREADABLE` with the cause instead of blaming the
     query. New alert `LogsUnreadable` (runbook `logs-unreadable.md`).
+- **MySQL and MariaDB databases appear on Databases and /drift (#46):** the
+  database monitor crashed on MySQL's fractional sizes (`Decimal.to_integer`)
+  and was discarded every minute once a MySQL database held data. Sizes are
+  now rounded.
 - **Pending updates are shown (B-5112):** a project with an update on its
   way reads `UPDATING` instead of green, with the reason. Reasons:
   - an open release: awaiting approval, waiting for an earlier platform step,
