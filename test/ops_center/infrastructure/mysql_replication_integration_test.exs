@@ -181,6 +181,12 @@ defmodule OpsCenter.Infrastructure.MySQLReplicationIntegrationTest do
     assert {:error, :mysql_seed_requires_full_binlog_history} =
              MariaDBAdmin.seed_replica("p", "p")
 
+    # Only the primary takes writes; the replica reports its lag.
+    assert ["p"] == MariaDBAdmin.writable_hosts()
+    assert :mysql == MariaDBAdmin.engine("r")
+    assert {:ok, %{seconds_behind: lag}} = MariaDBAdmin.replication_status("r")
+    assert is_integer(lag) and lag >= 0
+
     # Read-only survives a restart (persisted in the data dir).
     {_, 0} = System.cmd("podman", ["restart", rname], stderr_to_stdout: true)
     assert :ok == wait_until(fn -> MariaDBAdmin.ping("r") end)
@@ -205,6 +211,7 @@ defmodule OpsCenter.Infrastructure.MySQLReplicationIntegrationTest do
     assert :ok == MariaDBAdmin.promote_replica("r")
     # Promotion lifts read-only for good (persisted, not only at runtime).
     assert [[0, 0]] == sql(rport, "SELECT @@super_read_only, @@read_only")
+    assert ["p", "r"] == MariaDBAdmin.writable_hosts()
     assert {:ok, nil} = MariaDBAdmin.replication_status("r")
     _ = sql(rport, "INSERT INTO appdb.t VALUES (2, 'after-promote')")
   end

@@ -19,6 +19,7 @@ defmodule OpsCenter.Jobs.DatabaseMonitor do
   alias OpsCenter.Infrastructure.MariaDBAdmin
   alias OpsCenter.Infrastructure.Patroni
   alias OpsCenter.Infrastructure.PostgresMonitor
+  alias OpsCenter.Infrastructure.RedisAdmin
   alias OpsCenter.PubSub.Broadcaster
   alias OpsCenter.Topology
 
@@ -48,9 +49,10 @@ defmodule OpsCenter.Jobs.DatabaseMonitor do
         # each one's primary is the confirmed leader.
         record_primary(safe_cluster())
 
-        # B-4732: MariaDB sweep (separate engine, separate hosts — no-ops
-        # entirely when no MariaDB hosts are configured).
-        mariadb_sweep()
+        # B-4732: SQL host-service (MySQL/MariaDB) and Redis sweeps, each with
+        # its own hosts and rows; no-ops when none are configured.
+        sweep_sql()
+        sweep_redis()
 
         Broadcaster.broadcast(:metrics, %{
           event: :database_stats_updated,
@@ -80,9 +82,9 @@ defmodule OpsCenter.Jobs.DatabaseMonitor do
          %{} = server <- leader_server(cluster, servers),
          {:ok, rows} <- Ash.read(Database, authorize?: false) do
       rows
-      # B-4732: MariaDB rows keep their own primary story (SQL host
-      # service), never the Patroni leader's.
-      |> Enum.reject(&(&1.engine == :mariadb))
+      # Only PostgreSQL rows live on the Patroni cluster; host-service rows
+      # (MySQL, MariaDB, Redis) keep their own story.
+      |> Enum.reject(&(&1.engine != :postgresql))
       |> Enum.reject(&(&1.primary_server_id == server.id))
       |> Enum.count(
         &match?(
@@ -129,9 +131,9 @@ defmodule OpsCenter.Jobs.DatabaseMonitor do
     case Ash.read(Database, authorize?: false) do
       {:ok, records} ->
         records
-        # B-4732: the PG catalog scan must never prune MariaDB rows —
-        # they are swept/pruned by mariadb_sweep/0 against their own hosts.
-        |> Enum.reject(&(&1.engine == :mariadb))
+        # The PG catalog scan prunes PostgreSQL rows only; host-service rows
+        # are swept/pruned by sweep_sql/1 and sweep_redis/1.
+        |> Enum.reject(&(&1.engine != :postgresql))
         |> Enum.reject(&MapSet.member?(live_names, &1.name))
         |> Enum.map(fn rec ->
           case Ash.destroy(rec, authorize?: false) do
@@ -210,42 +212,73 @@ defmodule OpsCenter.Jobs.DatabaseMonitor do
     end
   end
 
-  # --- MariaDB sweep (B-4732) ---------------------------------------------
-  # Mirrors the PG sweep against each configured MariaDB host. No hosts
-  # configured → complete no-op (default installs stay PostgreSQL-only).
+  @sql_engines [:mariadb, :mysql]
 
-  defp mariadb_sweep do
-    hosts = MariaDBAdmin.host_names()
+  @doc "Sweep the SQL host service into `Database` rows. Public for tests."
+  def sweep_sql(admin \\ MariaDBAdmin) do
+    hosts = admin.host_names()
 
     if hosts != [] do
-      {live_names, any_ok} =
-        Enum.reduce(hosts, {MapSet.new(), false}, fn server, {names, any_ok} ->
-          case MariaDBAdmin.list_databases(server) do
+      writable = admin.writable_hosts()
+      replication = replication_summary(admin, hosts -- writable)
+
+      {live, any_ok} =
+        Enum.reduce(writable, {MapSet.new(), false}, fn server, {live, any_ok} ->
+          engine = admin.engine(server)
+
+          case admin.list_databases(server) do
             {:ok, databases} ->
-              Enum.each(databases, &persist_mariadb_database/1)
-              {MapSet.union(names, MapSet.new(databases, & &1["name"])), true}
+              Enum.each(databases, &persist_sql_database(&1, server, engine, replication))
+              {MapSet.union(live, MapSet.new(databases, &{engine, &1["name"]})), true}
 
             {:error, reason} ->
-              Logger.warning("DatabaseMonitor: MariaDB sweep #{server} failed: #{inspect(reason)}")
-
-              {names, any_ok}
+              Logger.warning("DatabaseMonitor: SQL sweep #{server} failed: #{inspect(reason)}")
+              {live, any_ok}
           end
         end)
 
-      # Only prune when at least one host answered — a full outage must
-      # not read as "every database vanished" (same guard as the PG sweep).
-      if any_ok, do: prune_mariadb_vanished(live_names)
+      # A full outage must not read as "every database vanished".
+      if any_ok, do: prune_engine_rows(@sql_engines, live)
     end
 
     :ok
   end
 
-  defp persist_mariadb_database(db) do
+  # --- SQL host-service sweep (MySQL / MariaDB) -----------------------------
+  # Sizes and connections come from writable hosts only: replicas hold the
+  # same databases through replication. Each row carries its host's engine;
+  # replication lag and health come from the replicas.
+
+  defp replication_summary(_admin, []), do: %{state: "none", lag: nil, replicas: []}
+
+  defp replication_summary(admin, replicas) do
+    statuses = Enum.map(replicas, &admin.replication_status/1)
+
+    healthy? =
+      Enum.all?(statuses, &match?({:ok, %{io_running: "Yes", sql_running: "Yes"}}, &1))
+
+    lags = for {:ok, %{seconds_behind: n}} when is_integer(n) <- statuses, do: n
+
+    %{
+      state: if(healthy?, do: "ok", else: "broken"),
+      lag: if(healthy? and lags != [], do: Enum.max(lags)),
+      replicas: replicas
+    }
+  end
+
+  defp persist_sql_database(db, server, engine, replication) do
     attrs = %{
       name: db["name"],
+      engine: engine,
       owner: nil,
       size_mb: parse_int(db["size_mb"]),
       connection_count: parse_int(db["connection_count"]),
+      replication_lag_seconds: replication.lag,
+      metadata: %{
+        "host" => server,
+        "replicas" => replication.replicas,
+        "replication" => replication.state
+      },
       status: :online
     }
 
@@ -254,28 +287,102 @@ defmodule OpsCenter.Jobs.DatabaseMonitor do
         :ok
 
       {:error, error} ->
-        Logger.warning("Failed to upsert MariaDB database #{db["name"]}: #{inspect(error)}")
+        Logger.warning("Failed to upsert #{engine} database #{db["name"]}: #{inspect(error)}")
     end
   end
 
-  defp prune_mariadb_vanished(live_names) do
+  @redis_system_users ~w(default opscenter-admin opscenter-repl)
+
+  @doc "Sweep the Redis host service into `Database` rows. Public for tests."
+  def sweep_redis(admin \\ RedisAdmin) do
+    hosts = admin.host_names()
+
+    master =
+      Enum.find(hosts, fn host ->
+        match?({:ok, %{"role" => "master"}}, admin.info(host, "replication"))
+      end)
+
+    with master when is_binary(master) <- master,
+         {:ok, users} <- admin.acl_users(master) do
+      users = users -- @redis_system_users
+      counts = redis_client_counts(admin, master)
+
+      memory =
+        case admin.info(master, "memory") do
+          {:ok, %{"used_memory_human" => m}} -> String.trim(m)
+          _ -> nil
+        end
+
+      Enum.each(users, fn user ->
+        attrs = %{
+          name: user,
+          connection_count: Map.get(counts, user, 0),
+          status: :online,
+          metadata: %{"host" => master, "instance" => "shared", "instance_used_memory" => memory}
+        }
+
+        # --- Redis sweep -------------------------------------------------------------
+        # One row per project ACL user on the master. The instance is shared and keys
+        # are not prefixed per user, so a row has connections but no size.
+
+        case Database.upsert_from_redis(attrs, authorize?: false) do
+          {:ok, _} ->
+            :ok
+
+          {:error, error} ->
+            Logger.warning("Failed to upsert Redis user #{user}: #{inspect(error)}")
+        end
+      end)
+
+      prune_engine_rows([:redis], MapSet.new(users, &{:redis, &1}))
+    else
+      nil ->
+        :ok
+
+      {:error, reason} ->
+        Logger.warning("DatabaseMonitor: Redis sweep failed: #{inspect(reason)}")
+    end
+
+    :ok
+  end
+
+  defp redis_client_counts(admin, master) do
+    case admin.command(master, ["CLIENT", "LIST"]) do
+      {:ok, list} when is_binary(list) ->
+        list
+        |> String.split("\n", trim: true)
+        |> Enum.flat_map(fn line ->
+          case Regex.run(~r/(?:^| )user=(\S+)/, line) do
+            [_, user] -> [user]
+            _ -> []
+          end
+        end)
+        |> Enum.frequencies()
+
+      _ ->
+        %{}
+    end
+  end
+
+  # Destroy rows of `engines` whose {engine, name} is not in `live`.
+  defp prune_engine_rows(engines, live) do
     case Ash.read(Database, authorize?: false) do
       {:ok, records} ->
         records
-        |> Enum.filter(&(&1.engine == :mariadb))
-        |> Enum.reject(&MapSet.member?(live_names, &1.name))
+        |> Enum.filter(&(&1.engine in engines))
+        |> Enum.reject(&MapSet.member?(live, {&1.engine, &1.name}))
         |> Enum.each(fn rec ->
           case Ash.destroy(rec, authorize?: false) do
             :ok ->
-              Logger.info("DatabaseMonitor: pruned vanished MariaDB database #{inspect(rec.name)}")
+              Logger.info("DatabaseMonitor: pruned vanished #{rec.engine} datastore #{inspect(rec.name)}")
 
             {:error, error} ->
-              Logger.warning("DatabaseMonitor: failed to prune MariaDB #{inspect(rec.name)}: #{inspect(error)}")
+              Logger.warning("DatabaseMonitor: failed to prune #{inspect(rec.name)}: #{inspect(error)}")
           end
         end)
 
       {:error, error} ->
-        Logger.warning("DatabaseMonitor: MariaDB prune read failed: #{inspect(error)}")
+        Logger.warning("DatabaseMonitor: prune read failed: #{inspect(error)}")
     end
   end
 

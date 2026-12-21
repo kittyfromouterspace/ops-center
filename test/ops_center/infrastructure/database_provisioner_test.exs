@@ -18,6 +18,10 @@ defmodule OpsCenter.Infrastructure.DatabaseProvisionerTest do
     @moduledoc false
     def host_names, do: ["compute1", "compute2"]
 
+    # Hosts that take writes (not replicating, read_only off); a test may
+    # narrow it with :fake_writable_hosts.
+    def writable_hosts, do: Application.get_env(:ops_center, :fake_writable_hosts, host_names())
+
     def create_database(server, db, user, password, ro_password) do
       send(test_pid(), {:fake_mariadb_create, server, db, user, password, ro_password})
       :ok
@@ -65,7 +69,12 @@ defmodule OpsCenter.Infrastructure.DatabaseProvisionerTest do
 
   setup do
     Application.put_env(:ops_center, :fake_admin_pid, self())
-    on_exit(fn -> Application.delete_env(:ops_center, :fake_admin_pid) end)
+
+    on_exit(fn ->
+      Application.delete_env(:ops_center, :fake_admin_pid)
+      Application.delete_env(:ops_center, :fake_writable_hosts)
+    end)
+
     :ok
   end
 
@@ -204,5 +213,56 @@ defmodule OpsCenter.Infrastructure.DatabaseProvisionerTest do
     project = %Project{target_servers: ["nope"]}
     assert {:ok, "compute1"} = DatabaseProvisioner.home_server(project, ["compute1", "compute2"])
     assert {:error, :no_data_host_configured} = DatabaseProvisioner.home_server(project, [])
+  end
+
+  describe "SQL writes go to a writable host only" do
+    defp sql_project do
+      project =
+        Factory.create!(:project, %{
+          slug: "prov-w-#{System.unique_integer([:positive])}",
+          stack: :laravel,
+          database_name: "appdb",
+          config: %{"db_engine" => "mysql"},
+          target_servers: ["compute2"]
+        })
+
+      bind_db_password!(project.slug)
+      project
+    end
+
+    test "a project placed on the replica host gets its database on the primary" do
+      Application.put_env(:ops_center, :fake_writable_hosts, ["compute1"])
+      project = sql_project()
+
+      assert {:ok, %{mariadb: %{server: "compute1"}}} =
+               DatabaseProvisioner.provision(project, fakes())
+
+      assert_received {:fake_mariadb_create, "compute1", "appdb", _, _, _}
+      refute_received {:fake_mariadb_create, "compute2", _, _, _, _}
+    end
+
+    test "no writable host: an error, and no write anywhere" do
+      Application.put_env(:ops_center, :fake_writable_hosts, [])
+      project = sql_project()
+
+      assert {:error, :no_writable_sql_host} = DatabaseProvisioner.provision(project, fakes())
+      refute_received {:fake_mariadb_create, _, _, _, _, _}
+    end
+
+    test "deprovision drops on the writable host too" do
+      Application.put_env(:ops_center, :fake_writable_hosts, ["compute1"])
+      project = sql_project()
+
+      assert :ok =
+               project
+               |> DatabaseProvisioner.deprovision(fakes())
+               |> then(fn
+                 {:ok, _} -> :ok
+                 other -> other
+               end)
+
+      assert_received {:fake_mariadb_drop, "compute1", "appdb", _}
+      refute_received {:fake_mariadb_drop, "compute2", _, _}
+    end
   end
 end

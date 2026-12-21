@@ -33,6 +33,33 @@ defmodule OpsCenter.Infrastructure.MariaDBAdmin do
   # (MySQL 8.4). Database/user SQL is shared; replication SQL differs.
   defp mysql?(cfg), do: cfg["engine"] == "mysql"
 
+  @doc """
+  Configured hosts that take writes: they answer, replicate from nobody and
+  have `read_only` off. Database DDL goes only here; replicas hold the same
+  databases through replication. Sorted; unreachable hosts are left out.
+  """
+  @spec writable_hosts() :: [String.t()]
+  def writable_hosts do
+    Enum.filter(host_names(), fn server ->
+      with {:ok, nil} <- replication_status(server),
+           {:ok, cfg} <- host_config(server),
+           {:ok, [%{"ro" => ro} | _]} <- query(cfg, "SELECT @@GLOBAL.read_only AS ro") do
+        to_string(ro) == "0"
+      else
+        _ -> false
+      end
+    end)
+  end
+
+  @doc "The engine a configured host runs: `:mysql` when its config says so, else `:mariadb`."
+  @spec engine(String.t()) :: :mysql | :mariadb
+  def engine(server) do
+    case host_config(server) do
+      {:ok, cfg} -> if mysql?(cfg), do: :mysql, else: :mariadb
+      _ -> :mariadb
+    end
+  end
+
   @spec ping(String.t()) :: :ok | {:error, term()}
   def ping(server) do
     with {:ok, cfg} <- host_config(server),
@@ -220,8 +247,20 @@ defmodule OpsCenter.Infrastructure.MariaDBAdmin do
       using_gtid: if(to_string(row["Auto_Position"]) == "1", do: "Yes", else: "No"),
       gtid_io_pos: row["Retrieved_Gtid_Set"],
       last_io_error: row["Last_IO_Error"],
-      last_sql_error: row["Last_SQL_Error"]
+      last_sql_error: row["Last_SQL_Error"],
+      seconds_behind: lag(row["Seconds_Behind_Source"])
     }
+  end
+
+  # NULL while the SQL thread is stopped: unknown, not zero.
+  defp lag(nil), do: nil
+  defp lag(n) when is_integer(n), do: n
+
+  defp lag(n) do
+    case n |> to_string() |> Integer.parse() do
+      {i, _} -> i
+      :error -> nil
+    end
   end
 
   defp mariadb_status(row) do
@@ -232,7 +271,8 @@ defmodule OpsCenter.Infrastructure.MariaDBAdmin do
        using_gtid: row["Using_Gtid"],
        gtid_io_pos: row["Gtid_IO_Pos"],
        last_io_error: row["Last_IO_Error"],
-       last_sql_error: row["Last_SQL_Error"]
+       last_sql_error: row["Last_SQL_Error"],
+       seconds_behind: lag(row["Seconds_Behind_Master"])
      }}
   end
 

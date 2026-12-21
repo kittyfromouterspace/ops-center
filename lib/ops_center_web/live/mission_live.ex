@@ -1391,7 +1391,7 @@ defmodule OpsCenterWeb.MissionLive do
 
   defp load_database(database_name) when is_binary(database_name) do
     Database
-    |> Ash.Query.filter(name == ^database_name)
+    |> Ash.Query.filter(name == ^database_name and engine != :redis)
     |> Ash.Query.limit(1)
     # authz: project access checked in mount (require_project_access); data is this project only
     |> SafeRead.read(authorize?: false)

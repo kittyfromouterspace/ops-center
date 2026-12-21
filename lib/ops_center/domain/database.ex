@@ -21,6 +21,7 @@ defmodule OpsCenter.Domain.Database do
     define :update
     define :upsert_from_pg
     define :upsert_from_mariadb
+    define :upsert_from_redis
     define :set_primary
     define :record_backup
   end
@@ -71,14 +72,18 @@ defmodule OpsCenter.Domain.Database do
       ]
     end
 
-    # B-4732: MariaDB counterpart of upsert_from_pg (same identity, engine
-    # forced). Split actions keep each monitor from writing the other's rows.
+    # B-4732: SQL host-service counterpart of upsert_from_pg. Split actions
+    # keep each monitor from writing the other's rows. The engine is the
+    # host's (:mariadb or :mysql), part of the identity.
     create :upsert_from_mariadb do
       accept [
         :name,
+        :engine,
         :owner,
         :size_mb,
         :connection_count,
+        :replication_lag_seconds,
+        :metadata,
         :status
       ]
 
@@ -89,10 +94,25 @@ defmodule OpsCenter.Domain.Database do
         :owner,
         :size_mb,
         :connection_count,
+        :replication_lag_seconds,
+        :metadata,
         :status
       ]
 
-      change set_attribute(:engine, :mariadb)
+      validate attribute_in(:engine, [:mariadb, :mysql])
+    end
+
+    # One row per project ACL user on the Redis host service. The instance
+    # is shared and keys are not prefixed per user, so there is no size;
+    # metadata names the instance.
+    create :upsert_from_redis do
+      accept [:name, :connection_count, :metadata, :status]
+
+      upsert? true
+      upsert_identity :unique_name
+      upsert_fields [:connection_count, :metadata, :status]
+
+      change set_attribute(:engine, :redis)
     end
 
     # B-2612: the ONLY writer of `primary_server_id`. Narrow on purpose:
@@ -239,7 +259,7 @@ defmodule OpsCenter.Domain.Database do
     # remains the Elixir/Python default; MariaDB (host-managed quadlet behind
     # HAProxy :3306) serves the PHP/Node fleets. Routing/monitoring split on this.
     attribute :engine, :atom do
-      constraints one_of: [:postgresql, :mariadb]
+      constraints one_of: [:postgresql, :mariadb, :mysql, :redis]
       default :postgresql
       allow_nil? false
       public? true
@@ -270,6 +290,7 @@ defmodule OpsCenter.Domain.Database do
   end
 
   identities do
-    identity :unique_name, [:name]
+    # A MySQL database and a Redis user may share a project's name.
+    identity :unique_name, [:engine, :name]
   end
 end
