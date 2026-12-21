@@ -9,7 +9,16 @@ EnvironmentFile=/etc/mariadb.env
 Network=host
 Volume={{ mariadb_data_dir }}:/var/lib/mysql:Z
 Volume={{ mariadb_backup_dir }}:/backup:Z
-Exec=--port={{ mariadb_container_port }} --bind-address={{ fc_bridge_ip }} --server-id={{ mariadb_server_id }} --gtid-strict-mode=on --log-bin=mysql-bin --binlog-format=ROW --log-error=/var/lib/mysql/error.log
+{% if mariadb_engine == 'mysql' %}
+{# MySQL 8.4: X Protocol off (it listens on every interface by default);
+   host cache off, so HAProxy's bare TCP checks can never get the host
+   blocked (max_connect_errors). #}
+Exec=--port={{ mariadb_container_port }} --bind-address={{ fc_bridge_ip }} --mysqlx=OFF --server-id={{ mariadb_server_id }} --gtid-mode=ON --enforce-gtid-consistency=ON --log-bin=mysql-bin --host-cache-size=0 --skip-name-resolve --log-error=/var/lib/mysql/error.log{% if mariadb_innodb_buffer_pool_size %} --innodb-buffer-pool-size={{ mariadb_innodb_buffer_pool_size }}{% endif %}
+
+{% else %}
+Exec=--port={{ mariadb_container_port }} --bind-address={{ fc_bridge_ip }} --server-id={{ mariadb_server_id }} --gtid-strict-mode=on --log-bin=mysql-bin --binlog-format=ROW --log-error=/var/lib/mysql/error.log{% if mariadb_innodb_buffer_pool_size %} --innodb-buffer-pool-size={{ mariadb_innodb_buffer_pool_size }}{% endif %}
+
+{% endif %}
 
 [Service]
 Restart=always

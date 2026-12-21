@@ -44,8 +44,8 @@ Traversal.FileModule: Directory Traversal in `File.write!`,lib/ops_center/planni
 Traversal.FileModule: Directory Traversal in `File.write`,lib/ops_center/dns_bootstrap.ex:229,7CE9F8A
 Traversal.FileModule: Directory Traversal in `File.write`,lib/ops_center/jobs/host_package_scan.ex:552,1ACE47C
 XSS.Raw: XSS,lib/ops_center_web/live/security_live.ex:445,44F5775
-CI.System: Command Injection via `System` function,lib/ops_center/infrastructure/mariadb_admin.ex:316,3948677
-CI.System: Command Injection via `System` function,lib/ops_center/infrastructure/mariadb_admin.ex:345,42B6906
-Traversal.FileModule: Directory Traversal in `File.rm`,lib/ops_center/infrastructure/mariadb_admin.ex:352,722CB0C
-Traversal.FileModule: Directory Traversal in `File.write!`,lib/ops_center/infrastructure/mariadb_admin.ex:335,5C4EC2C
+CI.System: Command Injection via `System` function,lib/ops_center/infrastructure/mariadb_admin.ex:428,1322D0
+CI.System: Command Injection via `System` function,lib/ops_center/infrastructure/mariadb_admin.ex:457,620013F
+Traversal.FileModule: Directory Traversal in `File.rm`,lib/ops_center/infrastructure/mariadb_admin.ex:464,678962F
+Traversal.FileModule: Directory Traversal in `File.write!`,lib/ops_center/infrastructure/mariadb_admin.ex:447,111819B
 DOS.StringToAtom: Unsafe `String.to_atom`,lib/ops_center/infrastructure/firecracker_manager.ex:483,15498FE

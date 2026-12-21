@@ -44,7 +44,7 @@ end
 
 # Static OAuth 2.1 clients (B-1266, seeded at boot by
 # OpsCenter.Startup.OauthClients — see its moduledoc for why not mix).
-# JSON array of {client_name, redirect_uris[], scope?}; reloading this env
+# JSON array of {client_name, redirect_uris[], scope?, skip_consent?}; reloading this env
 # var and rebooting the node (re)applies registration. An invalid entry is
 # logged and skipped, never a boot failure.
 case System.get_env("OPSCENTER_OAUTH_STATIC_CLIENTS") do
@@ -59,7 +59,9 @@ case System.get_env("OPSCENTER_OAUTH_STATIC_CLIENTS") do
             %{
               client_name: entry["client_name"],
               redirect_uris: entry["redirect_uris"] || [],
-              scope: entry["scope"] || "api"
+              scope: entry["scope"] || "api",
+              # B-5092: true for an add-on mounted under ops center's origin.
+              skip_consent: entry["skip_consent"] == true
             }
           end
 

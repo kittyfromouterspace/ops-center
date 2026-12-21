@@ -9,7 +9,13 @@ frontend ft_mariadb
 
 backend be_mariadb
     mode tcp
+{% if mariadb_engine == 'mysql' %}
+    # MySQL: plain TCP check (the server runs with host-cache-size=0, so
+    # these never get the host blocked).
+    option tcp-check
+{% else %}
     option mysql-check
+{% endif %}
     default-server inter 5s fall 3 rise 2
 {% if mariadb_role == 'primary' %}
     server mariadb-local {{ fc_bridge_ip }}:{{ mariadb_container_port }} check

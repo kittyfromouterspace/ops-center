@@ -16,6 +16,10 @@ defmodule Mix.Tasks.OpsCenter.Oauth.RegisterClient do
   tool puts in its own config (for example via `OPSCENTER_OAUTH_CLIENT_ID`).
 
   Re-running for the same client name updates the redirect URIs in place.
+
+  `--skip-consent` marks a first-party client whose users are not shown the
+  consent screen: an add-on mounted under ops center's own origin, such as
+  Agents at `/agents` (B-5092). Re-running without it turns the skip off.
   """
 
   use Mix.Task
@@ -28,7 +32,7 @@ defmodule Mix.Tasks.OpsCenter.Oauth.RegisterClient do
   def run(argv) do
     {opts, args, _} =
       OptionParser.parse(argv,
-        strict: [redirect_uri: :keep, scope: :string],
+        strict: [redirect_uri: :keep, scope: :string, skip_consent: :boolean],
         aliases: [r: :redirect_uri]
       )
 
@@ -39,26 +43,28 @@ defmodule Mix.Tasks.OpsCenter.Oauth.RegisterClient do
 
     with [name] <- args,
          true <- redirect_uris != [] do
-      register(name, redirect_uris, scope)
+      register(name, redirect_uris, scope, Keyword.get(opts, :skip_consent, false))
     else
       _ ->
         Mix.shell().error("""
         usage: mix ops_center.oauth.register_client <name> \\
-               --redirect-uri <uri> [--redirect-uri <uri>...] [--scope "api"]
+               --redirect-uri <uri> [--redirect-uri <uri>...] [--scope "api"] \\
+               [--skip-consent]
         """)
 
         exit({:shutdown, 1})
     end
   end
 
-  defp register(name, redirect_uris, scope) do
+  defp register(name, redirect_uris, scope, skip_consent) do
     attrs = %{
       client_name: name,
       redirect_uris: redirect_uris,
       grant_types: ["authorization_code", "refresh_token"],
       response_types: ["code"],
       token_endpoint_auth_method: "none",
-      scope: scope
+      scope: scope,
+      skip_consent: skip_consent
     }
 
     client =
@@ -74,6 +80,8 @@ defmodule Mix.Tasks.OpsCenter.Oauth.RegisterClient do
           existing
           |> Ash.Changeset.for_update(:update_redirects, %{redirect_uris: redirect_uris})
           |> Ash.update!(authorize?: false)
+          |> Ash.Changeset.for_update(:set_skip_consent, %{skip_consent: skip_consent})
+          |> Ash.update!(authorize?: false)
       end
 
     Mix.shell().info("""
@@ -84,6 +92,7 @@ defmodule Mix.Tasks.OpsCenter.Oauth.RegisterClient do
       name:        #{client.client_name}
       redirects:   #{Enum.join(client.redirect_uris, ", ")}
       scope:       #{client.scope}
+      consent:     #{if client.skip_consent, do: "skipped (first-party)", else: "asked"}
       auth method: #{client.token_endpoint_auth_method} (public client, PKCE — no secret)
 
     Wire the client_id into the tool's config (non-secret). For example:

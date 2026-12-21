@@ -29,6 +29,10 @@ defmodule OpsCenter.Infrastructure.MariaDBAdmin do
   @spec host_names() :: [String.t()]
   def host_names, do: hosts() |> Map.keys() |> Enum.sort()
 
+  # B-5086: a host is MariaDB unless its config says `"engine" => "mysql"`
+  # (MySQL 8.4). Database/user SQL is shared; replication SQL differs.
+  defp mysql?(cfg), do: cfg["engine"] == "mysql"
+
   @spec ping(String.t()) :: :ok | {:error, term()}
   def ping(server) do
     with {:ok, cfg} <- host_config(server),
@@ -157,6 +161,8 @@ defmodule OpsCenter.Infrastructure.MariaDBAdmin do
   # RESET SLAVE ALL after fencing the old primary; rejoining the old
   # primary needs errant-GTID reconciliation (operator runbook step).
 
+  @system_schemas "'mysql', 'sys', 'information_schema', 'performance_schema'"
+
   @gtid_pos_regex ~r/^\d+-\d+-\d+$/
   @repl_host_regex ~r/^[A-Za-z0-9.\-]+$/
 
@@ -175,8 +181,15 @@ defmodule OpsCenter.Infrastructure.MariaDBAdmin do
   @doc "Current GTID position (`nil` before the first GTID transaction)."
   @spec current_gtid_pos(String.t()) :: {:ok, String.t() | nil} | {:error, term()}
   def current_gtid_pos(server) do
+    sql =
+      fn cfg ->
+        if mysql?(cfg),
+          do: "SELECT @@GLOBAL.gtid_executed AS pos",
+          else: "SELECT @@gtid_current_pos AS pos"
+      end
+
     with {:ok, cfg} <- host_config(server),
-         {:ok, rows} <- query(cfg, "SELECT @@gtid_current_pos AS pos") do
+         {:ok, rows} <- query(cfg, sql.(cfg)) do
       {:ok, rows |> List.first() |> get_pos("pos")}
     end
   end
@@ -188,23 +201,39 @@ defmodule OpsCenter.Infrastructure.MariaDBAdmin do
   @spec replication_status(String.t()) :: {:ok, map() | nil} | {:error, term()}
   def replication_status(server) do
     with {:ok, cfg} <- host_config(server),
-         {:ok, rows} <- query(cfg, "SHOW SLAVE STATUS") do
+         {:ok, rows} <-
+           query(cfg, if(mysql?(cfg), do: "SHOW REPLICA STATUS", else: "SHOW SLAVE STATUS")) do
       case rows do
         [] ->
           {:ok, nil}
 
         [row | _] ->
-          {:ok,
-           %{
-             io_running: row["Slave_IO_Running"],
-             sql_running: row["Slave_SQL_Running"],
-             using_gtid: row["Using_Gtid"],
-             gtid_io_pos: row["Gtid_IO_Pos"],
-             last_io_error: row["Last_IO_Error"],
-             last_sql_error: row["Last_SQL_Error"]
-           }}
+          if mysql?(cfg), do: {:ok, mysql_status(row)}, else: mariadb_status(row)
       end
     end
+  end
+
+  defp mysql_status(row) do
+    %{
+      io_running: row["Replica_IO_Running"],
+      sql_running: row["Replica_SQL_Running"],
+      using_gtid: if(to_string(row["Auto_Position"]) == "1", do: "Yes", else: "No"),
+      gtid_io_pos: row["Retrieved_Gtid_Set"],
+      last_io_error: row["Last_IO_Error"],
+      last_sql_error: row["Last_SQL_Error"]
+    }
+  end
+
+  defp mariadb_status(row) do
+    {:ok,
+     %{
+       io_running: row["Slave_IO_Running"],
+       sql_running: row["Slave_SQL_Running"],
+       using_gtid: row["Using_Gtid"],
+       gtid_io_pos: row["Gtid_IO_Pos"],
+       last_io_error: row["Last_IO_Error"],
+       last_sql_error: row["Last_SQL_Error"]
+     }}
   end
 
   @doc """
@@ -219,8 +248,38 @@ defmodule OpsCenter.Infrastructure.MariaDBAdmin do
   @spec configure_replica(String.t(), String.t(), String.t(), String.t(), String.t()) ::
           :ok | {:error, term()}
   def configure_replica(replica, primary, repl_user, repl_password, gtid_pos) do
-    with {:ok, rcfg} <- host_config(replica),
-         {:ok, pcfg} <- host_config(primary),
+    with {:ok, rcfg} <- host_config(replica) do
+      if mysql?(rcfg),
+        do: configure_mysql_replica(replica, rcfg, primary, repl_user, repl_password),
+        else: configure_mariadb_replica(replica, rcfg, primary, repl_user, repl_password, gtid_pos)
+    end
+  end
+
+  # MySQL 8.4: GTID auto-positioning; the replica asks the source for every
+  # transaction it lacks, so no position is passed (a seeded replica got
+  # gtid_purged from its dump). GET_SOURCE_PUBLIC_KEY lets the
+  # caching_sha2_password replication user log in without TLS.
+  defp configure_mysql_replica(replica, rcfg, primary, repl_user, repl_password) do
+    with {:ok, pcfg} <- host_config(primary),
+         :ok <- validate_identifier(repl_user),
+         :ok <- validate_password(repl_password),
+         :ok <- validate_repl_host(pcfg["host"]),
+         _ = run(rcfg, "STOP REPLICA"),
+         :ok <-
+           run(
+             rcfg,
+             "CHANGE REPLICATION SOURCE TO SOURCE_HOST='#{pcfg["host"]}', " <>
+               "SOURCE_PORT=#{pcfg["port"] || 3306}, " <>
+               "SOURCE_USER='#{repl_user}', SOURCE_PASSWORD='#{repl_password}', " <>
+               "SOURCE_AUTO_POSITION=1, GET_SOURCE_PUBLIC_KEY=1"
+           ),
+         :ok <- run(rcfg, "START REPLICA") do
+      await_replication_running(replica)
+    end
+  end
+
+  defp configure_mariadb_replica(replica, rcfg, primary, repl_user, repl_password, gtid_pos) do
+    with {:ok, pcfg} <- host_config(primary),
          :ok <- validate_identifier(repl_user),
          :ok <- validate_password(repl_password),
          :ok <- validate_gtid_pos(gtid_pos),
@@ -248,9 +307,12 @@ defmodule OpsCenter.Infrastructure.MariaDBAdmin do
   """
   @spec promote_replica(String.t()) :: :ok | {:error, term()}
   def promote_replica(server) do
-    with {:ok, cfg} <- host_config(server),
-         :ok <- run(cfg, "STOP SLAVE") do
-      run(cfg, "RESET SLAVE ALL")
+    with {:ok, cfg} <- host_config(server) do
+      if mysql?(cfg) do
+        with :ok <- run(cfg, "STOP REPLICA"), do: run(cfg, "RESET REPLICA ALL")
+      else
+        with :ok <- run(cfg, "STOP SLAVE"), do: run(cfg, "RESET SLAVE ALL")
+      end
     end
   end
 
@@ -272,6 +334,56 @@ defmodule OpsCenter.Infrastructure.MariaDBAdmin do
   @spec seed_replica(String.t(), String.t(), keyword()) ::
           {:ok, String.t()} | {:error, term()}
   def seed_replica(replica, primary, opts \\ []) do
+    with {:ok, pcfg} <- host_config(primary) do
+      if mysql?(pcfg),
+        do: seed_mysql_replica(replica, pcfg),
+        else: seed_mariadb_replica(replica, primary, opts)
+    end
+  end
+
+  # B-5086: MySQL replicas use GTID auto-positioning: the replica asks the
+  # primary for every transaction it lacks, so "seeding" copies nothing as
+  # long as (a) the primary still holds its whole binlog history (no GTIDs
+  # purged) and (b) the replica has no transactions of its own (which would
+  # be errant GTIDs after a failover). A freshly initialised server has a
+  # few (the image's entrypoint creates root@'%' with the binlog on): a
+  # replica without user databases is reset, one with user databases is
+  # refused. A dump-based seed (mysqldump --set-gtid-purged) is not built yet.
+  defp seed_mysql_replica(replica, pcfg) do
+    with {:ok, rcfg} <- host_config(replica),
+         {:ok, ""} <-
+           global_gtid_set(pcfg, "gtid_purged", :mysql_seed_requires_full_binlog_history),
+         {:ok, nil} <- replica |> replication_status() |> wrap_status(),
+         :ok <- reset_fresh_replica(rcfg) do
+      {:ok, nil}
+    end
+  end
+
+  defp reset_fresh_replica(rcfg) do
+    case query(
+           rcfg,
+           "SELECT COUNT(*) AS n FROM information_schema.SCHEMATA WHERE SCHEMA_NAME NOT IN (#{@system_schemas})"
+         ) do
+      {:ok, [%{"n" => 0} | _]} -> run(rcfg, "RESET BINARY LOGS AND GTIDS")
+      {:ok, _} -> {:error, :mysql_replica_not_empty}
+      {:error, _} = error -> error
+    end
+  end
+
+  defp global_gtid_set(cfg, var, refusal) when var in ["gtid_purged"] do
+    case query(cfg, "SELECT @@GLOBAL.#{var} AS s") do
+      {:ok, [%{"s" => set} | _]} ->
+        case String.trim(to_string(set)) do
+          "" -> {:ok, ""}
+          _ -> {:error, refusal}
+        end
+
+      {:error, _} = error ->
+        error
+    end
+  end
+
+  defp seed_mariadb_replica(replica, primary, opts) do
     dump_bin = Keyword.get(opts, :dump_bin) || find_tool(["mariadb-dump", "mysqldump"])
     client_bin = Keyword.get(opts, :client_bin) || find_tool(["mariadb", "mysql"])
 

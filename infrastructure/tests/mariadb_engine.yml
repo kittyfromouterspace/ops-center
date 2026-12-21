@@ -1,0 +1,106 @@
+---
+# B-5086: renders roles/mariadb's defaults and templates for a two-host
+# compute group, once per engine (mariadb, mysql), and checks the result.
+# Runs locally, contacts no host:
+#   ansible-playbook -i localhost, tests/mariadb_engine.yml
+# Run by test/infrastructure/mariadb_role_test.exs.
+
+- name: Fake a two-host compute group
+  hosts: localhost
+  connection: local
+  gather_facts: false
+  tasks:
+    - name: Add the compute hosts
+      ansible.builtin.add_host:
+        name: "{{ item.name }}"
+        groups: compute
+        ansible_connection: local
+        fc_bridge_ip: "{{ item.ip }}"
+      loop:
+        - {name: db1, ip: 172.20.1.1}
+        - {name: db2, ip: 172.20.2.1}
+
+    - name: Make the output directory
+      ansible.builtin.tempfile:
+        state: directory
+        suffix: mariadb-engine
+      register: out
+
+    - name: Share it
+      ansible.builtin.set_fact:
+        out_dir: "{{ out.path }}"
+
+- name: Render per host and engine
+  hosts: compute
+  connection: local
+  gather_facts: false
+  vars_files:
+    - ../roles/mariadb/defaults/main.yml
+  vars:
+    vault_mariadb_root_password: "TestRootPw123"
+    out_dir: "{{ hostvars['localhost'].out_dir }}"
+    mariadb_primary_fc_ip: "{{ hostvars[groups['compute'] | first].fc_bridge_ip }}"
+  tasks:
+    - name: Topology defaults
+      ansible.builtin.assert:
+        that:
+          - (mariadb_role == 'primary') == (inventory_hostname == 'db1')
+          - (mariadb_server_id | int) == (1 if inventory_hostname == 'db1' else 2)
+        fail_msg: "{{ inventory_hostname }}: role={{ mariadb_role }} server_id={{ mariadb_server_id }}"
+
+    - name: Render the templates
+      ansible.builtin.template:
+        src: "../roles/mariadb/templates/{{ item.1 }}"
+        dest: "{{ out_dir }}/{{ inventory_hostname }}-{{ item.0 }}-{{ item.1 }}"
+        mode: "0600"
+      vars:
+        mariadb_engine: "{{ item.0 }}"
+      loop: "{{ ['mariadb', 'mysql'] | product(['mariadb.container.j2', 'mariadb.env.j2', 'mariadb-haproxy.cfg.j2']) | list }}"
+
+    - name: Read them back
+      ansible.builtin.set_fact:
+        r: "{{ r | default({}) | combine({item.0 ~ '/' ~ item.1: lookup('file', out_dir ~ '/' ~ inventory_hostname ~ '-' ~ item.0 ~ '-' ~ item.1)}) }}"
+      loop: "{{ ['mariadb', 'mysql'] | product(['mariadb.container.j2', 'mariadb.env.j2', 'mariadb-haproxy.cfg.j2']) | list }}"
+
+    - name: MySQL 8.4 engine
+      ansible.builtin.assert:
+        that:
+          - "'Image=docker.io/library/mysql:8.4' in r['mysql/mariadb.container.j2']"
+          - "'--gtid-mode=ON' in r['mysql/mariadb.container.j2']"
+          - "'--enforce-gtid-consistency=ON' in r['mysql/mariadb.container.j2']"
+          - "'--mysqlx=OFF' in r['mysql/mariadb.container.j2']"
+          - "'--host-cache-size=0' in r['mysql/mariadb.container.j2']"
+          - "'--server-id=' ~ mariadb_server_id in r['mysql/mariadb.container.j2']"
+          - "'gtid-strict-mode' not in r['mysql/mariadb.container.j2']"
+          - "'MYSQL_ROOT_PASSWORD=' in r['mysql/mariadb.env.j2']"
+          - "'MYSQL_ROOT_HOST=%' in r['mysql/mariadb.env.j2']"
+          - "'MARIADB_' not in r['mysql/mariadb.env.j2']"
+          - "'option tcp-check' in r['mysql/mariadb-haproxy.cfg.j2']"
+          - "'mysql-check' not in r['mysql/mariadb-haproxy.cfg.j2']"
+
+    - name: MariaDB engine unchanged
+      ansible.builtin.assert:
+        that:
+          - "'Image=docker.io/library/mariadb:11' in r['mariadb/mariadb.container.j2']"
+          - "'--gtid-strict-mode=on' in r['mariadb/mariadb.container.j2']"
+          - "'MARIADB_ROOT_PASSWORD=' in r['mariadb/mariadb.env.j2']"
+          - "'option mysql-check' in r['mariadb/mariadb-haproxy.cfg.j2']"
+
+    - name: The replica's frontend routes to the primary
+      ansible.builtin.assert:
+        that:
+          - "('172.20.1.1:3307' in r['mysql/mariadb-haproxy.cfg.j2'])"
+
+- name: Clean up
+  hosts: localhost
+  connection: local
+  gather_facts: false
+  tasks:
+    - name: Remove the output directory
+      ansible.builtin.file:
+        path: "{{ out_dir }}"
+        state: absent
+
+    - name: Done
+      ansible.builtin.debug:
+        msg: "mariadb engine cases behaved as expected"

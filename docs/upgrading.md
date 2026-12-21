@@ -44,6 +44,17 @@ No database migrations. The Elixir libraries stay at v1.1.0.
   It needs a builder from v1.1.10 or later: an older builder ignores
   `verify_tag`, and the channel refuses its builds as unverified.
 
+## v1.1.12
+
+- MySQL 8.4 host service (B-5086): set `mariadb_engine: mysql` before the first
+  `site.yml -t mariadb` run and add `"engine": "mysql"` to each host in
+  `MARIADB_HOSTS_JSON`. An existing MariaDB fleet changes nothing.
+- `roles/mariadb` now derives `mariadb_role` and `mariadb_server_id` from the
+  compute group order when host_vars do not set them. Before, every host
+  defaulted to primary with server id 1.
+- Platform (system) projects no longer take a ready build automatically
+  (B-4874): their version moves only by repin or the release channel.
+
 ## v1.1.11
 
 Redis users are now enforced (B-5085). Until now, any guest could read every project's Redis keys without a password.

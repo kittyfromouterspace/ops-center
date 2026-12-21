@@ -17,6 +17,10 @@ defmodule OpsCenter.Startup.OauthClients do
         }
       ]
 
+  An add-on mounted under ops center's own origin (`/agents`) adds
+  `skip_consent: true`, so its users sign in without a consent screen
+  (B-5092, `OpsCenterWeb.Plugs.FirstPartyConsent`).
+
   Reconciling is idempotent and goes through the same actions the mix task
   uses: `create :register` when the name has no row yet, `:update_redirects`
   when it does (so a re-typed redirect URI fixes itself on the next boot).
@@ -90,14 +94,15 @@ defmodule OpsCenter.Startup.OauthClients do
 
   defp reconcile_client(client) do
     case normalize(client) do
-      {:ok, name, redirect_uris, scope} ->
+      {:ok, name, redirect_uris, scope, skip_consent} ->
         attrs = %{
           client_name: name,
           redirect_uris: redirect_uris,
           grant_types: ["authorization_code", "refresh_token"],
           response_types: ["code"],
           token_endpoint_auth_method: "none",
-          scope: scope
+          scope: scope,
+          skip_consent: skip_consent
         }
 
         case OauthClient
@@ -117,9 +122,19 @@ defmodule OpsCenter.Startup.OauthClients do
             :ok
 
           {:ok, existing} ->
-            existing
-            |> Ash.Changeset.for_update(:update_redirects, %{redirect_uris: redirect_uris})
-            |> Ash.update!(authorize?: false)
+            existing =
+              existing
+              |> Ash.Changeset.for_update(:update_redirects, %{redirect_uris: redirect_uris})
+              |> Ash.update!(authorize?: false)
+
+            # B-5092: config is the source of truth for the consent skip.
+            if existing.skip_consent != skip_consent do
+              existing
+              |> Ash.Changeset.for_update(:set_skip_consent, %{skip_consent: skip_consent})
+              |> Ash.update!(authorize?: false)
+
+              Logger.info("OauthClients: #{name} skip_consent is now #{skip_consent}")
+            end
 
             Logger.info("OauthClients: refreshed redirects for #{name} (client_id #{existing.id})")
 
@@ -151,7 +166,8 @@ defmodule OpsCenter.Startup.OauthClients do
         {:error, "scope must be a string"}
 
       true ->
-        {:ok, name, uris, scope}
+        # B-5092: only a literal true skips consent.
+        {:ok, name, uris, scope, Map.get(client, :skip_consent) == true}
     end
   end
 
