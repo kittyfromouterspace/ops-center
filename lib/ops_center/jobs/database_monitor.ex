@@ -397,6 +397,8 @@ defmodule OpsCenter.Jobs.DatabaseMonitor do
     end
   end
 
-  defp parse_int(%Decimal{} = val), do: Decimal.to_integer(val)
+  # MySQL returns sizes as fractional Decimals (SUM/1024/1024); round, don't
+  # demand an exact integer.
+  defp parse_int(%Decimal{} = val), do: val |> Decimal.round(0, :half_up) |> Decimal.to_integer()
   defp parse_int(_), do: nil
 end
