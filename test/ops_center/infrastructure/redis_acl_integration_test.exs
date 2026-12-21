@@ -86,6 +86,10 @@ defmodule OpsCenter.Infrastructure.RedisAclIntegrationTest do
         end
       end)
 
+    # Project users are set on the replica directly too (ACLs do not replicate).
+    assert :ok = RedisAdmin.set_acl_user("r", "app1", "AppPw1")
+    assert {:ok, "PONG"} = RedisAdmin.command("r", ["PING"], {"app1", "AppPw1"})
+
     # Kill switch: ENFORCE=false opens default again, true closes it.
     assert {"CHANGED\n", 0} = bootstrap(names.primary, p_port, "false")
     assert {:ok, "PONG"} = RedisAdmin.command("p", ["PING"], nil)

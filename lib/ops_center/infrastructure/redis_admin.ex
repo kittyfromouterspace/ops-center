@@ -17,7 +17,7 @@ defmodule OpsCenter.Infrastructure.RedisAdmin do
   `ACL SAVE` so project users survive a Redis restart.
 
   ACL model: one user per project slug (`ACL SETUSER <slug> on
-  >password ~* allcommands`). Key-pattern isolation (`~<slug>:*`)
+  >password ~* &* allcommands`). Key-pattern isolation (`~<slug>:*`)
   would break frameworks that don't prefix their keys (Laravel's
   default cache/queue prefixes), so v1 isolation is authentication +
   the documented prefix convention (BullMQ `prefix`, Predis `prefix`
@@ -65,6 +65,7 @@ defmodule OpsCenter.Infrastructure.RedisAdmin do
            "on",
            ">" <> password,
            "~*",
+           "&*",
            "allcommands"
          ]) do
       {:ok, _} -> save_acl(server)

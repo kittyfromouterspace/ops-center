@@ -48,22 +48,25 @@ No database migrations. The Elixir libraries stay at v1.1.0.
 
 Redis users are now enforced (B-5085). Until now, any guest could read every project's Redis keys without a password.
 
+Do the steps in this order. Redis's open `default` user stays on until the last one.
+
 1. **Deploy the release.**
-2. **Configure the control plane.**
-   - Bind `REDIS_ADMIN_PASSWORD` on the platform project.
-   - Point `REDIS_HOSTS_JSON` at each host's direct container port (6380), not the `:6379` frontend.
+2. **Point `REDIS_HOSTS_JSON`** at each host's direct container port (6380), not the `:6379` frontend.
 3. **Add two vault values.** Both letters and digits only.
-   - `vault_redis_admin_password`, the same value as `REDIS_ADMIN_PASSWORD`
+   - `vault_redis_admin_password`
    - `vault_redis_replication_password`
-4. **Re-provision every project that uses Redis.**
+4. **Run `site.yml -t redis -e redis_acl_enforce=false`.**
+   - It writes `redis.conf` with an `aclfile` and restarts Redis once.
+   - It creates `opscenter-admin` and `opscenter-repl`.
+   - `default` stays open.
+5. **Bind `REDIS_ADMIN_PASSWORD`** on the platform project, with the same value as `vault_redis_admin_password`.
+   - Admin calls now log in as `opscenter-admin`.
+   - If the binding comes before step 4, every admin call fails with `WRONGPASS`.
+6. **Re-provision every project that uses Redis.**
    - Affected stacks: laravel, php_plain, nextjs and flask.
    - Each project gets `REDIS_USERNAME`, and a user saved on both hosts.
    - Redeploy it so the guest picks up the new env.
-5. **Run the role:** `site.yml -t redis`.
-   - It writes `redis.conf` with an `aclfile` and restarts Redis once.
-   - It creates the service users and turns `default` off.
-
-**Can't re-provision yet?** Run step 5 with `-e redis_acl_enforce=false`. That keeps `default` open; run it again without the flag later.
+7. **Run `site.yml -t redis`** without the flag. This turns `default` off.
 
 **Rotating the admin password:** the script logs in with the vault's admin password. Change the password in Redis first (`ACL SETUSER opscenter-admin resetpass >NEW` as the current admin), then update the vault and the binding.
 

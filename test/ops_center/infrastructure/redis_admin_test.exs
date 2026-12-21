@@ -129,7 +129,10 @@ defmodule OpsCenter.Infrastructure.RedisAdminTest do
     start_fake(fn _ -> @ok end)
 
     assert :ok = RedisAdmin.set_acl_user("compute1", "app1", "pw")
-    assert_received {:redis_cmd, ["ACL", "SETUSER", "app1" | _]}
+    assert_received {:redis_cmd, ["ACL", "SETUSER", "app1" | rules]}
+    # Pub/sub channels too: Redis 7 denies them by default, and guests used
+    # to have them as the open default user (Laravel broadcasting).
+    assert "&*" in rules
     assert_received {:redis_cmd, ["ACL", "SAVE"]}
   end
 
