@@ -47,9 +47,6 @@
     ops_center_release_source: >-
       {{ 'installation' if not _rr_pin else ('pin' if (not _rr_live or (_rr_pin[1:]) is version(_rr_live[1:], '>=') or (ops_center_allow_downgrade | bool)) else 'installation') }}
     ops_center_release_resolved: true
-  run_once: true
-
-- name: Report the release
-  ansible.builtin.debug:
-    msg: "Platform release for this run: {{ ops_center_release_ref }} (from the {{ ops_center_release_source }}; installation reports {{ _rr_live or 'none' }}, pin {{ _rr_pin or 'none' }})"
+    ops_center_release_live: "{{ _rr_live }}"
+    ops_center_release_pin_seen: "{{ _rr_pin }}"
   run_once: true

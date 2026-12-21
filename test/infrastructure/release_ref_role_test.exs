@@ -32,6 +32,9 @@ defmodule OpsCenter.Infrastructure.ReleaseRefRoleTest do
                (out |> String.split("\n") |> Enum.take(-40) |> Enum.join("\n"))
 
       assert out =~ "release_ref cases behaved as expected"
+      # The operator sees which release a run uses, and where it came from.
+      assert out =~ "Platform release for this run: v1.4.2 (from the installation"
+      assert out =~ "Platform release for this run: v1.10.0 (from the pin"
     end
   end
 

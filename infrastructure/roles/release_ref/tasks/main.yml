@@ -44,3 +44,10 @@
         _rr_configured: "{{ (ops_center_release_url | length > 0) and (_rr_token | length > 0) }}"
         _rr_status: "{{ _rr_resp.status | default(-1) if (_rr_resp is not skipped) else -1 }}"
         _rr_live: "{{ (_rr_resp.json.release | default('', true)) if ((_rr_resp.status | default(0)) == 200) else '' }}"
+
+# Outside the block: its `when` (not yet resolved) would skip this once the
+# release is set. Every include reports, so each play shows what it uses.
+- name: Report the release
+  ansible.builtin.debug:
+    msg: "Platform release for this run: {{ ops_center_release_ref }} (from the {{ ops_center_release_source }}; installation reports {{ ops_center_release_live or 'none' }}, pin {{ ops_center_release_pin_seen or 'none' }})"
+  run_once: true
