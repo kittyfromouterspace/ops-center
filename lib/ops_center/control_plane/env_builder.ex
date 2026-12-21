@@ -299,7 +299,9 @@ defmodule OpsCenter.ControlPlane.EnvBuilder do
         Map.merge(base, %{
           "APP_ENV" => "production",
           "APP_URL" => "https://#{project.domain}",
-          "LOG_CHANNEL" => "syslog",
+          # ops-center/runtime defines it (UDP syslog to SYSLOG_HOST); Laravel's
+          # own `syslog` channel is local and the guest runs no syslog daemon.
+          "LOG_CHANNEL" => "opscenter",
           "REDIS_HOST" => pb_ip,
           "REDIS_PORT" => "6379",
           "REDIS_USERNAME" => project.slug,

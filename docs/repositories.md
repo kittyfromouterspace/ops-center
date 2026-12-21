@@ -136,7 +136,7 @@ These repos compose the platform. Each has a single, narrow responsibility (mani
 | **Repository** | `github.com/kittyfromouterspace/opscenter-runtime` |
 | **Stack** | Elixir library (Mix) + PHP package (Composer) + Python package (pip/uv), versioned together |
 | **Role** | Integration libraries used by tenant apps + ops-center itself. Provide sealed-secret bundle bootstrap, heartbeat, health, metrics and drain signalling with identical wire contracts per ecosystem. |
-| **Deploy target** | Consumed as deps: `{:ops_center_runtime, github: "kittyfromouterspace/opscenter-runtime", tag: "v1.1.0"}`, `composer require ops-center/runtime`, `pip install opscenter-runtime`. |
+| **Deploy target** | Consumed as deps: `{:ops_center_runtime, github: "kittyfromouterspace/opscenter-runtime", tag: "v1.1.0"}`, `ops-center/runtime` from the split repository `kittyfromouterspace/opscenter-runtime-php` (Composer `vcs` repository; see profiles.md), `pip install opscenter-runtime`. |
 | **Status** | v1.1.0 (2026-12-18). The Elixir lib also carries the shared quality-gate runner + canonical steps every repo shells out to. |
 
 **What it owns:**
