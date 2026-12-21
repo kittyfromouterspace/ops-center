@@ -23,6 +23,36 @@
     redis_primary_fc_ip: >-
       {{ hostvars[groups['compute'] | first]['fc_bridge_ip'] }}
 
+- name: Create redis config directory
+  ansible.builtin.file:
+    path: "{{ redis_config_dir }}"
+    state: directory
+    owner: root
+    group: "{{ redis_container_gid }}"
+    mode: "0750"
+
+- name: Deploy redis.conf (holds the replication password)
+  ansible.builtin.template:
+    src: redis.conf.j2
+    dest: "{{ redis_config_dir }}/redis.conf"
+    owner: root
+    group: "{{ redis_container_gid }}"
+    mode: "0640"
+  no_log: true
+  notify: Restart redis container
+
+# B-5085: Redis refuses to start when the configured aclfile is missing.
+# Created once and never rewritten: ops-center's per-project users live
+# in it (ACL SAVE).
+- name: Create the ACL file if missing
+  ansible.builtin.copy:
+    content: ""
+    dest: "{{ redis_data_dir }}/users.acl"
+    force: false
+    owner: "999"
+    group: "{{ redis_container_gid }}"
+    mode: "0600"
+
 - name: Pull redis container image
   containers.podman.podman_image:
     name: "{{ redis_image }}"
@@ -51,6 +81,40 @@
     name: "{{ redis_container_name }}.service"
     state: started
     enabled: true
+
+- name: Apply a changed config before the ACL bootstrap
+  ansible.builtin.meta: flush_handlers
+
+- name: Install the ACL bootstrap script
+  ansible.builtin.copy:
+    src: opscenter-redis-acl.sh
+    dest: /usr/local/sbin/opscenter-redis-acl
+    owner: root
+    group: root
+    mode: "0700"
+
+# Passwords go in over stdin (no_log hides them); the script prints only
+# CHANGED/UNCHANGED or an error without secrets, shown by the next task.
+- name: Create service users and close the default user
+  ansible.builtin.command: /usr/local/sbin/opscenter-redis-acl
+  args:
+    stdin: "{{ redis_admin_password }}\n{{ redis_replication_password }}"
+  environment:
+    REDIS_CONTAINER: "{{ redis_container_name }}"
+    REDIS_BIND: "{{ fc_bridge_ip }}"
+    REDIS_PORT: "{{ redis_container_port }}"
+    ADMIN_USER: "{{ redis_admin_user }}"
+    REPL_USER: "{{ redis_replication_user }}"
+    ENFORCE: "{{ 'true' if (redis_acl_enforce | bool) else 'false' }}"
+  register: redis_acl_bootstrap
+  no_log: true
+  changed_when: "'CHANGED' in redis_acl_bootstrap.stdout"
+  failed_when: false
+
+- name: Report a failed ACL bootstrap
+  ansible.builtin.fail:
+    msg: "redis ACL bootstrap failed: {{ redis_acl_bootstrap.stdout }} {{ redis_acl_bootstrap.stderr }}"
+  when: redis_acl_bootstrap.rc != 0
 
 - name: Create HAProxy redis config directory
   ansible.builtin.file:

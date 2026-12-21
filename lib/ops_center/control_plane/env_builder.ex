@@ -54,7 +54,7 @@ defmodule OpsCenter.ControlPlane.EnvBuilder do
   @core_keys ~w(
     PHX_SERVER PORT PHX_HOST SERVER_NAME SYSLOG_HOST DATABASE_URL REPLICA_DATABASE_URL DB_PASSWORD
     DB_CONNECTION DB_HOST DB_PORT DB_DATABASE DB_USERNAME DB_SERVER DB_NAME
-    REDIS_HOST REDIS_PORT
+    REDIS_HOST REDIS_PORT REDIS_USERNAME
     VICTORIALOGS_URL VICTORIALOGS_REMOTE_ENDPOINTS CHECK_ORIGIN
     RELEASE_DISTRIBUTION RELEASE_COOKIE CLUSTER_IP RELEASE_NODE CLUSTER_NODES
     RELEASE_NODE_PREFIX CLUSTER_ADDR_PREFIX
@@ -302,6 +302,7 @@ defmodule OpsCenter.ControlPlane.EnvBuilder do
           "LOG_CHANNEL" => "syslog",
           "REDIS_HOST" => pb_ip,
           "REDIS_PORT" => "6379",
+          "REDIS_USERNAME" => project.slug,
           "SYSLOG_HOST" => pb_ip,
           "VICTORIALOGS_URL" => "http://#{pb_ip}:9428"
         })
@@ -311,6 +312,7 @@ defmodule OpsCenter.ControlPlane.EnvBuilder do
           "NODE_ENV" => "production",
           "REDIS_HOST" => pb_ip,
           "REDIS_PORT" => "6379",
+          "REDIS_USERNAME" => project.slug,
           "HOSTNAME" => "0.0.0.0",
           "SYSLOG_HOST" => pb_ip,
           "VICTORIALOGS_URL" => "http://#{pb_ip}:9428"
@@ -321,6 +323,7 @@ defmodule OpsCenter.ControlPlane.EnvBuilder do
           "PYTHONUNBUFFERED" => "1",
           "REDIS_HOST" => pb_ip,
           "REDIS_PORT" => "6379",
+          "REDIS_USERNAME" => project.slug,
           "SYSLOG_HOST" => pb_ip,
           "VICTORIALOGS_URL" => "http://#{pb_ip}:9428"
         })
@@ -330,6 +333,7 @@ defmodule OpsCenter.ControlPlane.EnvBuilder do
           "APP_ENV" => "production",
           "REDIS_HOST" => pb_ip,
           "REDIS_PORT" => "6379",
+          "REDIS_USERNAME" => project.slug,
           "SYSLOG_HOST" => pb_ip,
           "VICTORIALOGS_URL" => "http://#{pb_ip}:9428"
         })

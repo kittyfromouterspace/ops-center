@@ -40,6 +40,16 @@ defmodule OpsCenter.Infrastructure.DatabaseProvisioner do
 
   @redis_stacks [:laravel, :php_plain, :nextjs, :flask]
 
+  @doc """
+  True when the project needs host-service provisioning: a MariaDB
+  database, or a Redis ACL user for a stack that uses Redis (B-5085 —
+  whatever its database engine).
+  """
+  @spec needed?(map()) :: boolean()
+  def needed?(project) do
+    EnvBuilder.db_engine_of(project) == :mariadb or EnvBuilder.stack_of(project) in @redis_stacks
+  end
+
   @spec provision(map(), keyword()) :: {:ok, map()} | {:error, term()}
   def provision(project, opts \\ []) do
     # --- MariaDB --------------------------------------------------------------

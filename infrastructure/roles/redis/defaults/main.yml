@@ -13,9 +13,13 @@
 # Policy volatile-lru: BullMQ/Horizon queue keys are non-volatile and
 # are never evicted; only cache/session keys are.
 #
-# Isolation: per-project ACL users + key prefixes are provisioned by
-# ops-center (RedisProvisioner, B-4732 follow-up); the instance itself
-# is unauthenticated but nftables-restricted to the mesh/guest sources.
+# Isolation (B-5085): every client logs in. The role creates
+# `opscenter-admin` (ops-center's ACL/INFO calls) and `opscenter-repl`
+# (replica -> primary) and turns the open `default` user off; ops-center
+# adds one user per project at runtime and saves them to the aclfile
+# (`/data/users.acl`), which this role creates once and never rewrites.
+# Passwords: vault_redis_admin_password / vault_redis_replication_password
+# (letters and digits only; they pass through redis-cli's stdin).
 #
 # Retirement: `redis_enabled: false` (data untouched, meili pattern).
 redis_enabled: true
@@ -26,8 +30,19 @@ redis_data_dir: "/var/lib/redis/data"
 # Container binds fc_bridge_ip:6380; guests use HAProxy frontend :6379.
 redis_container_port: 6380
 redis_haproxy_port: 6379
-# primary | replica (host_vars). The first compute host is primary.
-redis_role: primary
+# primary | replica. The first compute host is primary, every other
+# compute host a replica (override in host_vars only to fail over).
+redis_role: "{{ 'primary' if inventory_hostname == (groups['compute'] | first) else 'replica' }}"
+redis_config_dir: "/etc/opscenter-redis"
+# The redis:7-alpine image's `redis` group; it must read redis.conf.
+redis_container_gid: 1000
+redis_admin_user: "opscenter-admin"
+redis_replication_user: "opscenter-repl"
+redis_admin_password: "{{ vault_redis_admin_password }}"
+redis_replication_password: "{{ vault_redis_replication_password }}"
+# false keeps `default` open (upgrade window: guests not yet re-provisioned
+# with REDIS_USERNAME still log in as default).
+redis_acl_enforce: true
 # Hard maxmemory ceiling for the instance (policy volatile-lru below).
 redis_maxmemory: "4gb"
 redis_memory_high: "6G"

@@ -63,6 +63,7 @@ defmodule OpsCenter.ControlPlane.EnvBuilderProfileTest do
       assert env["DATABASE_URL"] =~ "ecto://#{project.slug}:pw123@172.20.4.1:6432/appdb"
       refute Map.has_key?(env, "DB_CONNECTION")
       refute Map.has_key?(env, "NODE_ENV")
+      refute Map.has_key?(env, "REDIS_USERNAME")
     end
   end
 
@@ -86,6 +87,7 @@ defmodule OpsCenter.ControlPlane.EnvBuilderProfileTest do
       assert env["DATABASE_URL"] == "mysql://#{project.slug}:pw123@172.20.4.1:3306/appdb"
       assert env["REDIS_HOST"] == "172.20.4.1"
       assert env["REDIS_PORT"] == "6379"
+      assert env["REDIS_USERNAME"] == project.slug
       refute Map.has_key?(env, "PHX_SERVER")
       refute Map.has_key?(env, "PHX_HOST")
       refute Map.has_key?(env, "RELEASE_NODE")
@@ -98,6 +100,7 @@ defmodule OpsCenter.ControlPlane.EnvBuilderProfileTest do
       bind_db_password!(project.slug)
 
       env = EnvBuilder.build_map(project, "server4")
+      assert env["REDIS_USERNAME"] == project.slug
 
       assert env["DB_SERVER"] == "172.20.4.1"
       assert env["DB_NAME"] == "appdb"
@@ -116,6 +119,7 @@ defmodule OpsCenter.ControlPlane.EnvBuilderProfileTest do
 
       assert env["NODE_ENV"] == "production"
       assert env["HOSTNAME"] == "0.0.0.0"
+      assert env["REDIS_USERNAME"] == project.slug
       assert env["DATABASE_URL"] =~ "mysql://#{project.slug}:pw123@172.20.4.1:3306/appdb"
       refute Map.has_key?(env, "PHX_SERVER")
     end
@@ -129,6 +133,7 @@ defmodule OpsCenter.ControlPlane.EnvBuilderProfileTest do
 
       env = EnvBuilder.build_map(project, "server4")
       assert env["PYTHONUNBUFFERED"] == "1"
+      assert env["REDIS_USERNAME"] == project.slug
       assert env["DATABASE_URL"] =~ "postgresql://#{project.slug}:pw123@172.20.4.1:6432/appdb"
 
       mariadb_project =

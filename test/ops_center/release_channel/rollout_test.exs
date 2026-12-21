@@ -540,6 +540,7 @@ defmodule OpsCenter.ReleaseChannel.RolloutTest do
         "other@example ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIHL2YFOcogI5pHY1eiRmuQTUqOC4Jdq1DsCHnKAfq0/+"
 
       ReleaseChannel.set_signers!(ReleaseChannel.get(), %{allowed_signers: other}, authorize?: false)
+
       Rollout.tick(@now)
 
       assert candidate().state == :rejected

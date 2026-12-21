@@ -6,11 +6,18 @@ defmodule OpsCenter.Infrastructure.RedisAdmin do
   Hosts come from `config :ops_center, :redis_hosts`
   (env `REDIS_HOSTS_JSON` in runtime.exs):
   `%{"compute1" => %{"host" => "172.20.4.1", "port" => 6379}}`
-  (port is the HAProxy frontend port guests use; admin calls route
-  the same way to whichever host currently masters).
+  (B-5085: port is each host's **direct** container port, not the
+  HAProxy frontend — on the replica host the frontend forwards to the
+  primary, so per-host ACL changes would never reach the replica).
+
+  Admin calls log in as `opscenter-admin` when
+  `config :ops_center, :redis_admin_password` is set (env
+  `REDIS_ADMIN_PASSWORD`); the redis role creates that user and turns
+  the open `default` user off. Every ACL change is followed by
+  `ACL SAVE` so project users survive a Redis restart.
 
   ACL model: one user per project slug (`ACL SETUSER <slug> on
-  >password ~* allcommands`). Key-pattern isolation (`~<slug>:*`)
+  >password ~* &* allcommands`). Key-pattern isolation (`~<slug>:*`)
   would break frameworks that don't prefix their keys (Laravel's
   default cache/queue prefixes), so v1 isolation is authentication +
   the documented prefix convention (BullMQ `prefix`, Predis `prefix`
@@ -18,7 +25,11 @@ defmodule OpsCenter.Infrastructure.RedisAdmin do
   Per-project Redis containers remain the hard-isolation upgrade path.
   """
 
+  require Logger
+
   @type reply :: {:ok, term()} | {:error, term()}
+
+  @admin_user "opscenter-admin"
 
   @doc "Configured Redis hosts."
   @spec hosts() :: map()
@@ -54,10 +65,10 @@ defmodule OpsCenter.Infrastructure.RedisAdmin do
            "on",
            ">" <> password,
            "~*",
+           "&*",
            "allcommands"
          ]) do
-      {:ok, "OK"} -> :ok
-      {:ok, _} -> :ok
+      {:ok, _} -> save_acl(server)
       {:error, _} = error -> error
     end
   end
@@ -65,8 +76,26 @@ defmodule OpsCenter.Infrastructure.RedisAdmin do
   @spec del_acl_user(String.t(), String.t()) :: :ok | {:error, term()}
   def del_acl_user(server, user) do
     case command(server, ["ACL", "DELUSER", user]) do
-      {:ok, _} -> :ok
+      {:ok, _} -> save_acl(server)
       {:error, _} = error -> error
+    end
+  end
+
+  # B-5085: persist runtime ACL changes to the role's aclfile. An
+  # instance started by an older role has no aclfile; that is logged,
+  # not fatal, so provisioning keeps working until the role is re-run.
+  defp save_acl(server) do
+    case command(server, ["ACL", "SAVE"]) do
+      {:ok, _} ->
+        :ok
+
+      {:error, {:redis, "ERR This Redis instance is not configured to use an ACL file" <> _}} ->
+        Logger.warning("RedisAdmin: #{server} has no ACL file; ACL change not persisted (re-run the redis role)")
+
+        :ok
+
+      {:error, _} = error ->
+        error
     end
   end
 
@@ -119,12 +148,12 @@ defmodule OpsCenter.Infrastructure.RedisAdmin do
   end
 
   @doc """
-  Run one command. `auth` is an optional `{user, password}` ACL user
-  (admin calls use the instance's unauthenticated local trust — the
-  container binds fc-bridge only and nftables restricts sources).
+  Run one command. `auth` is an optional `{user, password}` ACL user;
+  it defaults to the configured admin login (none when no
+  `:redis_admin_password` is set).
   """
   @spec command(String.t(), [binary()], {binary(), binary()} | nil) :: reply()
-  def command(server, args, auth \\ nil) do
+  def command(server, args, auth \\ admin_auth()) do
     with {:ok, cfg} <- host_config(server),
          {:ok, sock} <-
            :gen_tcp.connect(
@@ -141,6 +170,13 @@ defmodule OpsCenter.Infrastructure.RedisAdmin do
       after
         :gen_tcp.close(sock)
       end
+    end
+  end
+
+  defp admin_auth do
+    case Application.get_env(:ops_center, :redis_admin_password) do
+      password when is_binary(password) and password != "" -> {@admin_user, password}
+      _ -> nil
     end
   end
 

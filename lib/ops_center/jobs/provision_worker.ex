@@ -125,7 +125,7 @@ defmodule OpsCenter.Jobs.ProvisionWorker do
   end
 
   defp provision_databases(project) do
-    if OpsCenter.ControlPlane.EnvBuilder.db_engine_of(project) == :mariadb do
+    if DatabaseProvisioner.needed?(project) do
       case DatabaseProvisioner.provision(project) do
         {:ok, _} ->
           Logger.info("ProvisionWorker: MariaDB/Redis provisioned for #{project.slug}")

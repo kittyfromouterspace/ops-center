@@ -1093,10 +1093,14 @@ if config_env() == :prod do
 
   # B-4732: MariaDB/Redis host-service admin endpoints (JSON env):
   #   MARIADB_HOSTS_JSON='{"compute1":{"host":"172.20.1.1","port":3306,"user":"root","password":"…"}}'
-  #   REDIS_HOSTS_JSON='{"compute1":{"host":"172.20.1.1","port":6379}}'
+  #   REDIS_HOSTS_JSON='{"compute1":{"host":"172.20.1.1","port":6380}}'
+  # B-5085: Redis ports are each host's direct container port (not the
+  # HAProxy frontend), and admin calls log in as opscenter-admin with
+  # REDIS_ADMIN_PASSWORD (a bound secret, never inside the JSON).
   config :ops_center,
     mariadb_hosts: decode_json_map.(System.get_env("MARIADB_HOSTS_JSON")),
-    redis_hosts: decode_json_map.(System.get_env("REDIS_HOSTS_JSON"))
+    redis_hosts: decode_json_map.(System.get_env("REDIS_HOSTS_JSON")),
+    redis_admin_password: System.get_env("REDIS_ADMIN_PASSWORD")
 
   config :ops_center,
     ticket_provider: ticket_provider,

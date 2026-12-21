@@ -1,0 +1,17 @@
+# Redis host service config — managed by Ansible (B-4732, B-5085).
+# Holds the replication password: mode 0640, root:redis.
+bind {{ fc_bridge_ip }}
+port {{ redis_container_port }}
+protected-mode yes
+dir /data
+appendonly yes
+appendfilename appendonly.aof
+maxmemory {{ redis_maxmemory }}
+maxmemory-policy volatile-lru
+# Users (admin, replication, one per project) live here; ACL SAVE writes it.
+aclfile /data/users.acl
+{% if redis_role == 'replica' %}
+replicaof {{ redis_primary_fc_ip }} {{ redis_container_port }}
+masteruser {{ redis_replication_user }}
+masterauth {{ redis_replication_password }}
+{% endif %}

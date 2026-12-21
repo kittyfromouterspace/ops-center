@@ -146,6 +146,34 @@ defmodule OpsCenter.Infrastructure.DatabaseProvisionerTest do
     assert_received {:fake_configure_replica, "compute2", "compute1", "repl", "ReplPw123", "0-1-42"}
   end
 
+  test "laravel project on postgresql: Redis user, no MariaDB call (B-5085)" do
+    project =
+      Factory.create!(:project, %{
+        slug: "prov-#{System.unique_integer([:positive])}",
+        stack: :laravel,
+        database_name: "appdb",
+        target_servers: ["compute1"],
+        config: %{"db_engine" => "postgresql"}
+      })
+
+    assert DatabaseProvisioner.needed?(project)
+
+    assert {:ok, %{mariadb: :skipped_engine, redis: %{server: "compute1"}}} =
+             DatabaseProvisioner.provision(project, fakes())
+
+    refute_received {:fake_mariadb_create, _, _, _, _, _}
+    slug = project.slug
+    assert_received {:fake_redis_acl, "compute1", ^slug, _}
+    assert_received {:fake_redis_acl, "compute2", ^slug, _}
+  end
+
+  test "needed?/1: MariaDB engine or a Redis stack (B-5085)" do
+    assert DatabaseProvisioner.needed?(%{stack: :laravel, config: %{}})
+    assert DatabaseProvisioner.needed?(%{stack: :flask, config: %{}})
+    assert DatabaseProvisioner.needed?(%{stack: :phoenix, config: %{"db_engine" => "mariadb"}})
+    refute DatabaseProvisioner.needed?(%{stack: :phoenix, config: %{}})
+  end
+
   test "phoenix project: both legs skipped, no admin calls" do
     project = Factory.create!(:project, %{slug: "prov-#{System.unique_integer([:positive])}"})
 
