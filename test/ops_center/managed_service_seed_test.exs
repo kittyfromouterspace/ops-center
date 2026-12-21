@@ -64,6 +64,17 @@ defmodule OpsCenter.ManagedServiceSeedTest do
              ~w(build-1 build-2 compute-1 compute-2 voter-1)
   end
 
+  test "B-5119: the guest resolver is declared where guests run", %{rows: rows} do
+    row = by_name(rows, "unbound.service")
+    assert row, "unbound.service must be declared"
+
+    # Every Firecracker host (compute + build): the bridge gateway it binds
+    # exists only there. A db_voter has no guests and runs no unbound.
+    assert Enum.sort(row.hosts) == ~w(build-1 build-2 compute-1 compute-2)
+    assert row.agent_restartable
+    assert row.recovery =~ "unbound-checkconf"
+  end
+
   test "patroni is declared only where it runs — compute plus the db_voter", %{rows: rows} do
     # build-1/build-2 are build hosts and run no patroni; declaring it there
     # would fire immediately and permanently.

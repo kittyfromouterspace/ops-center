@@ -10,7 +10,12 @@ under **Sys Config → Add-ons**:
 
 - **slug**: lowercase, unique; it must match the manifest's `slug`;
 - **name**;
-- **base URL**: where core reaches the add-on's API;
+- **base URL**: where core reaches the add-on's API. For an add-on that runs
+  as a project of this installation, use its internal name,
+  `http://<slug with - for _>.internal:<port>` (e.g.
+  `http://ops-center-agent.internal:4000`): the host agent keeps that name
+  pointed at the project's running VMs, so it survives deploys. It needs the
+  `unbound` role on the Firecracker hosts (see `docs/infrastructure.md`);
 - **token**: the bearer core presents to the add-on. It is stored encrypted
   in the secret store (service `addons`, key `<SLUG>_TOKEN`) and never shown
   again.

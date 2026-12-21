@@ -37,6 +37,7 @@ their addresses from the `serverN` index).
 | PostgreSQL | 5432 | 127.0.0.1 | Primary database (via Patroni HA) |
 | PgBouncer | 6432 | 127.0.0.1 + 172.20.{1,2}.1 | Connection pooling |
 | Patroni Raft | 5010 | {wg_ip} | PostgreSQL HA consensus (built-in Raft DCS) |
+| unbound (guest resolver) | 53 | fc-bridge gateway + 127.0.0.1 | Guest DNS, cache, `.internal` names (role `unbound`) |
 | VictoriaLogs insert frontend | 9428 | fc-bridge gateway | Log ingest only, select disabled (B-3079) |
 | VictoriaLogs store | 9429 | fc-bridge gateway | Log store + select, basic auth; only ops_center reads (B-3079) |
 | Meilisearch | 7701 | 0.0.0.0 | Full-text search engine (Podman container) |
@@ -97,6 +98,24 @@ Typical allocation:
 
 
 VMs access host services (PgBouncer, VictoriaLogs) via the bridge gateway IP.
+
+### Guest DNS and internal names
+
+Guests use the bridge gateway as their nameserver (host agent guest init
+writes it). Behind that address runs **unbound** (role `unbound`):
+
+- listens on the bridge gateway and loopback only; nftables accepts port 53
+  only from the bridge subnet, so it is never an open resolver;
+- forwards to `unbound_forwarders` if set, otherwise recurses from the root
+  servers; serves stale answers through an upstream outage;
+- answers `.internal` itself: fixed names from `unbound_internal_hosts`, and
+  `<project>.internal` (underscores become dashes) for every project with
+  running VMs. The host agent sets those through unbound's control socket
+  (`/run/unbound.ctl`, root only) from the running VMs of all hosts, and
+  updates them after each deploy. Any other `.internal` name is NXDOMAIN.
+
+A guest can reach another project's VM by name on that project's app port
+(same host: `nftables_guest_l2_app_ports`; across hosts: over the mesh).
 
 ### VXLAN Overlays (10.10.x.0/24)
 
@@ -365,6 +384,7 @@ UPDATE ingest_partitions SET status = 'pending' WHERE status = 'indexed';
 | `patroni` | PostgreSQL HA failover |
 | `pgbouncer` | Connection pooling |
 | `victorialogs` | Log aggregation |
+| `unbound` | Guest DNS resolver on the bridge gateway, `.internal` names |
 | `firecracker` | VM runtime, fusebox-ctl, networking |
 | `firecracker_image` | Build VM base images |
 | `build_container` | Build VM with Elixir/Node toolchain, plus `bubblewrap` and `setpriv` for the build agent sandbox |

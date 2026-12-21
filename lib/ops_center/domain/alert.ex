@@ -599,7 +599,9 @@ defmodule OpsCenter.Domain.Alert do
                     :repeated_identical_errors,
                     :connection_failure,
                     # B-2491
-                    :transport_error_class
+                    :transport_error_class,
+                    # B-5119: host-scoped DNS failure concentration
+                    :nxdomain_spike
                   ]
 
       allow_nil? false

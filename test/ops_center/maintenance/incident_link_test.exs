@@ -18,6 +18,10 @@ defmodule OpsCenter.Maintenance.IncidentLinkTest do
     assert %{"scope" => "unknown"} = IncidentLink.describe(situation([]))
   end
 
+  test "B-5119: an nxdomain incident names the guest resolver first" do
+    assert IncidentLink.symptom_units()["nxdomain"] == ["unbound", "systemd-resolved"]
+  end
+
   test "only an incident restart has a context" do
     assert IncidentLink.context("restart_host_unit", %{"server" => "s", "unit" => "u"}) == nil
     assert IncidentLink.context("recycle_vm", %{"reason" => "incident"}) == nil

@@ -144,6 +144,8 @@ defmodule OpsCenter.Monitoring.Category do
 
     # --- platform: the control plane, host daemons, and the monitor itself
     host_silent: :platform,
+    # B-5119: a log-analysis rule, but its subject is the host's guest resolver
+    nxdomain_spike: :platform,
     zpool_degraded: :platform,
     sidecar_volume_corrupt: :platform,
     control_plane_unit_failed: :platform,
