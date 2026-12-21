@@ -92,6 +92,12 @@ same integration as the Elixir one.
   `flask db upgrade`, DDL bundle for php_plain)
 - `GET /health` on the project port (or heartbeat health strategy for
   portless workers)
+- Background processes (queue workers, schedulers) are started by
+  `daemon` and kept alive by the shim itself: Fusebox supervises only
+  `/run/app.pid`. Every replica runs them, so work that must happen
+  once needs a lock in a shared store (Laravel: `onOneServer()` with
+  `CACHE_STORE=redis`). The Laravel reference shim shows Horizon and
+  `schedule:work` in restart loops.
 
 Reference shims live in
 `infrastructure/firecracker_image/files/shim-examples/`. Fusebox image
