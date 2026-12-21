@@ -553,6 +553,12 @@ An admin API key does this without a shell on the control plane:
    fallback). Then queue the first build with `build_project`: project, full
    40-hex sha, and the branch or tag it belongs to. With GitHub connected, the
    webhook does this on push.
+4. If the VM needs more than the defaults (disk 512 MB, 1 vCPU), raise them
+   with `set_project_resources` (B-5130): project and any of `cpu_units`,
+   `memory_mb`, `disk_size_mb`. The disk only grows; fusebox never shrinks an
+   image. A stack with many runtime packages (compilers, a database client,
+   node) needs several GB of disk, or image assembly fails at the package
+   install. The next VM start or swap uses the new values.
 
 ### From an rpc shell
 

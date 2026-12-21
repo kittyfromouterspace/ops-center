@@ -159,7 +159,7 @@ defmodule OpsCenter.Agent.PolicyTest do
   end
 
   test "B-5108: add/provision/build_project are admin writes on /mcp; raw create/update_project stay forbidden" do
-    for tool <- [:add_project, :provision_project, :build_project] do
+    for tool <- [:add_project, :provision_project, :build_project, :set_project_resources] do
       assert Policy.classify_mcp_tool(tool) == :write
       assert tool in Policy.operator_write_mcp_tools()
       assert tool in Policy.mcp_exposed_tools()

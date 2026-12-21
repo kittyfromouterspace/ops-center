@@ -156,6 +156,8 @@ defmodule OpsCenter.Agent.Policy do
     :add_project,
     :provision_project,
     :build_project,
+    # B-5130: bounded cpu/memory/disk change (FleetControl, admin).
+    :set_project_resources,
     :reevaluate,
     :recycle_vm,
     # B-389 env/config/secret-binding surface (admin-gated by FleetControl policy)

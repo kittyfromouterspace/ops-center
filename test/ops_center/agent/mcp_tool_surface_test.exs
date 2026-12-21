@@ -44,6 +44,8 @@ defmodule OpsCenter.Agent.McpToolSurfaceTest do
     add_project: "get_project_by_slug",
     provision_project: "get_project_by_slug",
     build_project: "active_builds",
+    # B-5130: the new cpu_units / memory_mb / disk_size_mb on the project row.
+    set_project_resources: "get_project_by_slug",
     pin_role: "deployment_status",
     pause_project: "deployment_status",
     resume_project: "deployment_status",

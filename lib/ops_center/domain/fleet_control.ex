@@ -66,6 +66,13 @@ defmodule OpsCenter.Domain.FleetControl do
   # `Project.config` is plaintext behaviour/roles/toggles ONLY; a secret-shaped
   # value is refused → set_secret, and redacted wherever config is rendered.
 
+  # B-5130: bounds for set_project_resources (sanity limits, not a capacity
+  # check; the host's own headroom checks still apply at VM start).
+  @cpu_range 1..32
+  @memory_range 128..131_072
+  @disk_range 512..262_144
+  @resource_fields [:cpu_units, :memory_mb, :disk_size_mb]
+
   actions do
     action :repin_project, :string do
       description "Advance a project's pinned deploy version: sets ProjectIntent.desired_version to a ready build artifact and lets the reconciler converge. The canonical 'advance the example_app_ingest pin' / manual-rollback move. `version` accepts a full artifact hash or a unique short prefix (e.g. the 12-char hash from deployment_status). Does NOT change the version_pinned flag."
@@ -420,12 +427,96 @@ defmodule OpsCenter.Domain.FleetControl do
 
       run fn input, _context -> build_project(input.arguments) end
     end
+
+    # --- B-5130: VM resources ------------------------------------------------
+
+    action :set_project_resources, :string do
+      description "Change a project's VM resources (B-5130): cpu_units, memory_mb and/or disk_size_mb. Bounded; disk is grow-only (fusebox never shrinks an image). Writes through the same Project update as the settings form, so the next VM start or swap uses the new values. Returns old -> new per field."
+
+      argument :project, :string, allow_nil?: false, description: "Project slug."
+
+      argument :cpu_units, :integer, description: "VM vCPUs, #{@cpu_range.first}..#{@cpu_range.last}."
+
+      argument :memory_mb, :integer, description: "VM memory in MB, #{@memory_range.first}..#{@memory_range.last}."
+
+      argument :disk_size_mb, :integer,
+        description: "Root disk in MB, #{@disk_range.first}..#{@disk_range.last}; may only grow."
+
+      run fn input, _context -> set_project_resources(input.arguments) end
+    end
   end
 
   policies do
     policy always() do
       access_type :strict
       authorize_if actor_attribute_equals(:platform_role, :admin)
+    end
+  end
+
+  # --- B-5130: resources ----------------------------------------------------
+
+  defp set_project_resources(args) do
+    wanted = for f <- @resource_fields, v = Map.get(args, f), not is_nil(v), into: %{}, do: {f, v}
+
+    with :ok <- require_some(wanted),
+         {:ok, project} <- fetch_project(args.project),
+         :ok <- check_resources(wanted, project) do
+      changed = Map.reject(wanted, fn {f, v} -> Map.get(project, f) == v end)
+      apply_resources(project, changed)
+    end
+  end
+
+  defp require_some(wanted) when map_size(wanted) == 0,
+    do: {:error, "give at least one of cpu_units, memory_mb, disk_size_mb"}
+
+  defp require_some(_), do: :ok
+
+  defp check_resources(wanted, project) do
+    Enum.find_value(@resource_fields, :ok, fn f ->
+      case Map.fetch(wanted, f) do
+        {:ok, v} -> resource_error(f, v, Map.get(project, f))
+        :error -> nil
+      end
+    end)
+  end
+
+  defp resource_error(f, v, current) do
+    range = resource_range(f)
+
+    cond do
+      v not in range ->
+        {:error, "#{f} must be between #{range.first} and #{range.last} (got #{v})"}
+
+      f == :disk_size_mb and is_integer(current) and v < current ->
+        {:error, "disk_size_mb is grow-only: #{v} is below the current #{current} MB, and fusebox never shrinks an image"}
+
+      true ->
+        nil
+    end
+  end
+
+  defp resource_range(:cpu_units), do: @cpu_range
+  defp resource_range(:memory_mb), do: @memory_range
+  defp resource_range(:disk_size_mb), do: @disk_range
+
+  defp apply_resources(project, changed) when map_size(changed) == 0, do: {:ok, "#{project.slug}: resources unchanged"}
+
+  defp apply_resources(project, changed) do
+    project
+    |> Ash.Changeset.for_update(:update, changed)
+    |> Ash.update(authorize?: false)
+    |> case do
+      {:ok, updated} ->
+        summary =
+          Enum.map_join(@resource_fields -- (@resource_fields -- Map.keys(changed)), ", ", fn f ->
+            "#{f} #{Map.get(project, f)} -> #{Map.get(updated, f)}"
+          end)
+
+        Logger.info("set_project_resources #{project.slug}: #{summary}")
+        {:ok, "#{project.slug}: #{summary}. The next VM start or swap uses the new values."}
+
+      {:error, e} ->
+        {:error, "resource update failed: #{Exception.message(to_ash_error(e))}"}
     end
   end
 
