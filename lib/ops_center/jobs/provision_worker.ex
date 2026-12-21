@@ -8,17 +8,20 @@ defmodule OpsCenter.Jobs.ProvisionWorker do
 
   use Oban.Worker, queue: :default, max_attempts: 1
 
+  alias OpsCenter.Domain.ContainerBinding
   alias OpsCenter.Domain.Project
+  alias OpsCenter.Domain.Secret
   alias OpsCenter.Infrastructure.DatabaseProvisioner
   alias OpsCenter.Infrastructure.GitHubProvisioner
   alias OpsCenter.Infrastructure.ProvisioningGate
   alias OpsCenter.Infrastructure.SshProvisioner
   alias OpsCenter.PubSub.Broadcaster
 
+  require Ash.Query
   require Logger
 
   @impl Oban.Worker
-  def perform(%Oban.Job{args: %{"project_id" => project_id}}) do
+  def perform(%Oban.Job{args: %{"project_id" => project_id} = args}) do
     # B-1448 (SEC-09/SEC-10): the Oban job is insertable by anyone who can
     # reach the LiveView event, so the worker enforces the break-glass gate
     # independently of the UI.
@@ -27,7 +30,7 @@ defmodule OpsCenter.Jobs.ProvisionWorker do
 
       case Ash.get(Project, project_id, authorize?: false) do
         {:ok, project} ->
-          provision_project(project)
+          provision_project(project, Map.get(args, "pg_extensions", []))
 
         {:error, _} ->
           {:error, "Project #{project_id} not found"}
@@ -42,21 +45,32 @@ defmodule OpsCenter.Jobs.ProvisionWorker do
     end
   end
 
-  defp provision_project(project) do
-    db_password = generate_secret()
-    secret_key_base = generate_secret()
-    token_signing_secret = generate_secret()
-    cloak_key = generate_cloak_key()
-    release_cookie = generate_release_cookie()
-    network_id = allocate_network_id()
+  defp provision_project(project, pg_extensions) do
+    # B-5108 (repairs B-1448 SEC-09): secrets are encrypted, a re-run reuses
+    # them, and a failed write stops here, before anything touches a host.
+    case ensure_project_secrets(project.slug) do
+      {:ok, secrets} ->
+        provision_project(project, secrets, pg_extensions)
 
-    store_project_secrets(project.slug, %{
-      db_password: db_password,
-      secret_key_base: secret_key_base,
-      token_signing_secret: token_signing_secret,
-      cloak_key: cloak_key,
-      release_cookie: release_cookie
-    })
+      {:error, reason} ->
+        error_msg = "Provisioning error: secrets: #{inspect(reason)}"
+        Logger.error("ProvisionWorker failed for #{project.slug}: #{error_msg}")
+
+        Broadcaster.broadcast(:provisioning, project.id, %{
+          event: :failed,
+          project_id: project.id,
+          error: error_msg
+        })
+
+        {:error, error_msg}
+    end
+  end
+
+  defp provision_project(project, secrets, pg_extensions) do
+    %{db_password: db_password, secret_key_base: secret_key_base, release_cookie: release_cookie} =
+      secrets
+
+    network_id = allocate_network_id()
 
     # B-4732: MariaDB/Redis provisioning for non-PostgreSQL stacks.
     # Non-fatal by design — hosts may be unconfigured on a fresh install;
@@ -71,7 +85,8 @@ defmodule OpsCenter.Jobs.ProvisionWorker do
     case SshProvisioner.provision(project, db_password, secret_key_base,
            project_id: project.id,
            network_id: network_id,
-           release_cookie: release_cookie
+           release_cookie: release_cookie,
+           pg_extensions: pg_extensions
          ) do
       {:ok, vm_ip} ->
         Ash.update(
@@ -138,58 +153,92 @@ defmodule OpsCenter.Jobs.ProvisionWorker do
     :ok
   end
 
-  defp store_project_secrets(project_slug, secrets) do
-    # Store all secrets in the vault
-    secret_defs = [
-      {"db_password", secrets.db_password, "Database password"},
-      {"secret_key_base", secrets.secret_key_base, "Phoenix secret key base"},
-      {"token_signing_secret", secrets.token_signing_secret, "Token signing secret"},
-      {"cloak_key", secrets.cloak_key, "Cloak encryption key"},
-      {"release_cookie", secrets.release_cookie, "Erlang distribution cookie"}
-    ]
+  @secret_defs [
+    {:db_password, "DB_PASSWORD", "Database password", :generate_secret},
+    {:secret_key_base, "SECRET_KEY_BASE", "Phoenix secret key base", :generate_secret},
+    {:token_signing_secret, "TOKEN_SIGNING_SECRET", "Token signing secret", :generate_secret},
+    {:cloak_key, "CLOAK_KEY", "Cloak encryption key", :generate_cloak_key},
+    {:release_cookie, "RELEASE_COOKIE", "Erlang distribution cookie", :generate_release_cookie}
+  ]
 
-    for {key, value, description} <- secret_defs do
-      Ash.create(
-        OpsCenter.Domain.Secret,
-        %{
-          service: project_slug,
-          key: key,
-          encrypted_value: value,
-          description: "#{description} for #{project_slug}",
-          is_active: true
-        },
-        action: :create,
-        authorize?: false
-      )
+  @doc """
+  Makes sure the project's app secrets exist, encrypted, with the bindings
+  that map them to env vars. Existing secrets are reused, so a re-run does not
+  rotate them. Returns the plaintext values for provisioning, or the first
+  error.
+  """
+  @spec ensure_project_secrets(String.t()) :: {:ok, map()} | {:error, term()}
+  def ensure_project_secrets(project_slug) do
+    Enum.reduce_while(@secret_defs, {:ok, %{}}, fn {name, env_var, description, generator}, {:ok, acc} ->
+      key = Atom.to_string(name)
+
+      with {:ok, value} <- ensure_secret(project_slug, key, description, generator),
+           :ok <- ensure_binding(project_slug, env_var, key, description) do
+        {:cont, {:ok, Map.put(acc, name, value)}}
+      else
+        {:error, reason} -> {:halt, {:error, reason}}
+      end
+    end)
+  end
+
+  defp ensure_secret(project_slug, key, description, generator) do
+    case Secret.get_by_service_and_key(project_slug, key,
+           authorize?: false,
+           not_found_error?: false
+         ) do
+      {:ok, nil} ->
+        value = apply_generator(generator)
+
+        case Secret.set_secret(project_slug, key, value, "#{description} for #{project_slug}", authorize?: false) do
+          :ok -> {:ok, value}
+          {:ok, _} -> {:ok, value}
+          {:error, reason} -> {:error, {:secret_write_failed, key, reason}}
+        end
+
+      {:ok, existing} ->
+        case OpsCenter.Vault.decrypt(existing.encrypted_value) do
+          {:ok, value} when is_binary(value) -> {:ok, value}
+          _ -> {:error, {:undecryptable_secret, key}}
+        end
+
+      {:error, reason} ->
+        {:error, {:secret_read_failed, key, reason}}
     end
+  end
 
-    # Create container bindings that map secrets to env vars
-    binding_defs = [
-      {"DB_PASSWORD", "db_password", "Database password"},
-      {"SECRET_KEY_BASE", "secret_key_base", "Phoenix secret key base"},
-      {"TOKEN_SIGNING_SECRET", "token_signing_secret", "Token signing secret"},
-      {"CLOAK_KEY", "cloak_key", "Cloak encryption key"},
-      {"RELEASE_COOKIE", "release_cookie", "Erlang distribution cookie"}
-    ]
+  defp ensure_binding(project_slug, env_var, key, description) do
+    existing =
+      ContainerBinding
+      |> Ash.Query.filter(project_slug == ^project_slug and env_var_name == ^env_var)
+      |> Ash.read_one(authorize?: false)
 
-    for {env_var, secret_key, description} <- binding_defs do
-      Ash.create(
-        OpsCenter.Domain.ContainerBinding,
+    case existing do
+      {:ok, nil} ->
         %{
           project_slug: project_slug,
           env_var_name: env_var,
           secret_service: project_slug,
-          secret_key: secret_key,
+          secret_key: key,
           description: description,
           is_active: true
-        },
-        action: :create,
-        authorize?: false
-      )
-    end
+        }
+        |> ContainerBinding.create_binding(authorize?: false)
+        |> case do
+          {:ok, _} -> :ok
+          {:error, reason} -> {:error, {:binding_write_failed, env_var, reason}}
+        end
 
-    :ok
+      {:ok, _binding} ->
+        :ok
+
+      {:error, reason} ->
+        {:error, {:binding_read_failed, env_var, reason}}
+    end
   end
+
+  defp apply_generator(:generate_secret), do: generate_secret()
+  defp apply_generator(:generate_cloak_key), do: generate_cloak_key()
+  defp apply_generator(:generate_release_cookie), do: generate_release_cookie()
 
   defp generate_secret do
     32 |> :crypto.strong_rand_bytes() |> Base.encode64(padding: false)

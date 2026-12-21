@@ -158,6 +158,20 @@ defmodule OpsCenter.Agent.PolicyTest do
     end
   end
 
+  test "B-5108: add/provision/build_project are admin writes on /mcp; raw create/update_project stay forbidden" do
+    for tool <- [:add_project, :provision_project, :build_project] do
+      assert Policy.classify_mcp_tool(tool) == :write
+      assert tool in Policy.operator_write_mcp_tools()
+      assert tool in Policy.mcp_exposed_tools()
+      refute Policy.mcp_tool_allowed?(tool)
+    end
+
+    for tool <- [:create_project, :update_project] do
+      assert Policy.classify_mcp_tool(tool) == :forbidden
+      refute tool in Policy.mcp_exposed_tools()
+    end
+  end
+
   test "backlog claim tools are their own :claim class, exposed on /mcp, not admin-gated writes" do
     for tool <- Policy.claim_mcp_tools() do
       assert Policy.classify_mcp_tool(tool) == :claim
