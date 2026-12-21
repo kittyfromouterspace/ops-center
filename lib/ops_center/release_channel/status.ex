@@ -10,8 +10,6 @@ defmodule OpsCenter.ReleaseChannel.Status do
   alias OpsCenter.Domain.ReleaseChannel
   alias OpsCenter.ReleaseChannel.Signers
 
-  require Ash.Query
-
   @spec render() :: String.t()
   def render, do: Jason.encode!(data(), pretty: true)
 
