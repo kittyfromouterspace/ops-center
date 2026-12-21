@@ -28,6 +28,8 @@
         timeout: 15
       register: _rr_resp
       failed_when: false
+      # A read: run it in --check too, or a dry run sees "no answer".
+      check_mode: false
       no_log: true
       delegate_to: localhost
       become: false
