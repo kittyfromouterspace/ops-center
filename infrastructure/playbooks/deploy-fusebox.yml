@@ -1,86 +1,130 @@
 ---
-# Deploy Fusebox binary + config to all servers with rolling restart.
-# VMs run under systemd scopes and survive Fusebox restarts.
+# Install a pipeline-built host agent release on one host, outside the
+# reconciler. Use it only when the running agent cannot update itself (it
+# refuses every new release, or does not run); normal updates are a re-pin.
 #
-# Usage:
-#   ansible-playbook playbooks/deploy-fusebox.yml
-#   ansible-playbook playbooks/deploy-fusebox.yml --limit server1
+# It does what the agent does for a reconciler deploy: verify the artifact
+# against its hash, extract it to staging, prove it starts (with a clean
+# environment), keep the running release as /opt/fusebox-prev, swap, record
+# the hash and restart. VMs run in their own units and keep running.
 #
-# Prerequisites:
-#   /tmp/fusebox-release.tar.gz must exist on each target server.
-#   Build on the musl build VM (172.20.0.11) and distribute via SCP.
+# Usage, one host at a time, with the fusebox project paused:
+#   ansible-playbook playbooks/deploy-fusebox.yml -l server1 \
+#     -e fusebox_artifact_hash=<sha256 of a ready fusebox build>
+#
+# The artifact must already be on the host (the reconciler or
+# Fusebox.ControlPlane.distribute_artifact/3 put it there).
 
-- name: Deploy Fusebox (rolling)
-  hosts: firecracker_hosts   # compute + build_hosts (B-264); always run with -l <host>
+- name: Install a host agent release (one host)
+  hosts: firecracker_hosts
   become: true
   serial: 1
   vars_files:
     - "{{ ops_vars_dir | default(inventory_dir ~ '/group_vars') }}/all.yml"
     - ../roles/fusebox/defaults/main.yml
-  pre_tasks:
-    - name: Load secrets
-      ansible.builtin.include_vars:
-        file: "{{ ops_vars_dir | default(inventory_dir ~ '/group_vars') }}/vault.yml"
-      tags: [always]
+  vars:
+    fusebox_install_dir: /opt/fusebox
+    fusebox_prev_dir: /opt/fusebox-prev
+    fusebox_staging_dir: "/opt/fusebox-staging/{{ fusebox_artifact_hash | default('') }}"
+    fusebox_artifact: "/var/lib/firecracker/artifacts/fusebox/{{ fusebox_artifact_hash | default('') }}.tar.gz"
+    fusebox_smoke_marker: FUSEBOX_RELEASE_SMOKE_OK
   tasks:
-    - name: Verify tarball exists
-      ansible.builtin.stat:
-        path: /tmp/fusebox-release.tar.gz
-      register: tarball
-      failed_when: not tarball.stat.exists
+    - name: Require a release hash and a single host
+      ansible.builtin.assert:
+        that:
+          - fusebox_artifact_hash is defined
+          - fusebox_artifact_hash is match('^[0-9a-f]{64}$')
+          - ansible_play_hosts_all | length == 1
+        fail_msg: "Pass -e fusebox_artifact_hash=<sha256> and limit the run to one host (-l <host>)."
 
-    - name: Update fusebox env file
-      ansible.builtin.template:
-        src: ../roles/fusebox/templates/env.j2
-        dest: /etc/fusebox/env
+    - name: Verify the artifact against its hash
+      ansible.builtin.stat:
+        path: "{{ fusebox_artifact }}"
+        checksum_algorithm: sha256
+      register: fusebox_artifact_stat
+      failed_when: >-
+        not fusebox_artifact_stat.stat.exists or
+        fusebox_artifact_stat.stat.checksum != fusebox_artifact_hash
+
+    - name: Extract the release to staging
+      ansible.builtin.shell: |
+        set -eu
+        rm -rf '{{ fusebox_staging_dir }}'
+        mkdir -p '{{ fusebox_staging_dir }}'
+        tar xzf '{{ fusebox_artifact }}' -C '{{ fusebox_staging_dir }}' --strip-components=1
+        chown -R fusebox:fusebox '{{ fusebox_staging_dir }}'
+      args:
+        executable: /bin/sh
+      changed_when: true
+
+    # A clean environment: an inherited RELEASE_VSN makes a start script look
+    # for its boot files under another version.
+    - name: Prove the release starts and loads every module
+      ansible.builtin.command:
+        argv:
+          - setpriv
+          - --reuid=fusebox
+          - --regid=fusebox
+          - --init-groups
+          - env
+          - -i
+          - PATH=/usr/bin:/bin
+          - HOME=/tmp
+          - RELEASE_DISTRIBUTION=none
+          - RELEASE_COOKIE=release-smoke-test
+          - timeout
+          - "90"
+          - "{{ fusebox_staging_dir }}/bin/fusebox"
+          - eval
+          - >-
+            bad = for {m, _, _} <- :code.all_available(), r = :code.ensure_loaded(List.to_atom(m)),
+            match?({:error, e} when e in [:on_load_failure, :badfile], r), do: m;
+            _ = :crypto.info_lib();
+            if bad == [], do: IO.puts("{{ fusebox_smoke_marker }}"),
+            else: (IO.puts("modules failed to load: " <> inspect(bad)); System.halt(1))
+        chdir: /tmp
+      register: fusebox_smoke
+      changed_when: false
+      failed_when: fusebox_smoke.rc != 0 or fusebox_smoke_marker not in fusebox_smoke.stdout
+
+    - name: Swap the release in, keeping the running one as the previous release
+      ansible.builtin.shell: |
+        set -eu
+        rm -rf '{{ fusebox_prev_dir }}'
+        mv '{{ fusebox_install_dir }}' '{{ fusebox_prev_dir }}'
+        if ! mv '{{ fusebox_staging_dir }}' '{{ fusebox_install_dir }}'; then
+          mv '{{ fusebox_prev_dir }}' '{{ fusebox_install_dir }}'
+          exit 1
+        fi
+      args:
+        executable: /bin/sh
+      changed_when: true
+
+    - name: Record the installed release
+      ansible.builtin.copy:
+        content: "{{ fusebox_artifact_hash }}"
+        dest: /etc/fusebox/deployed_hash
         owner: fusebox
         group: fusebox
-        mode: "0640"
+        mode: "0644"
 
-    - name: Stop fusebox gracefully (VMs keep running in systemd)
+    - name: Restart the host agent (VMs keep running)
       ansible.builtin.systemd:
         name: fusebox
-        state: stopped
-      register: stop_result
-      failed_when: false
+        state: restarted
 
-    - name: Extract fusebox release
-      ansible.builtin.shell: |
-        cd /opt/fusebox
-        rm -rf lib releases erts-* bin
-        tar xzf /tmp/fusebox-release.tar.gz --strip-components=1
-        chown -R fusebox:fusebox /opt/fusebox
-      args:
-        executable: /bin/bash
-
-    - name: Compute and write deployed_hash
-      ansible.builtin.shell: |
-        sha256sum /tmp/fusebox-release.tar.gz | awk '{print $1}' > /etc/fusebox/deployed_hash
-        chown fusebox:fusebox /etc/fusebox/deployed_hash
-        chmod 644 /etc/fusebox/deployed_hash
-      args:
-        executable: /bin/bash
-
-    - name: Start fusebox
-      ansible.builtin.systemd:
-        name: fusebox
-        state: started
-        daemon_reload: true
-
-    - name: Wait for fusebox HTTP API
+    - name: Wait for the host agent API
       ansible.builtin.wait_for:
         port: 9090
         host: "{{ fusebox_http_bind_ip }}"
-        timeout: 30
+        timeout: 60
 
-    - name: Verify fusebox node name
-      ansible.builtin.shell: |
-        /opt/fusebox/bin/fusebox eval 'IO.puts(Node.self())'
-      register: node_name
-      become_user: fusebox
-      environment:
-        HOME: /opt/fusebox
-
-    - name: Show result
-      ansible.builtin.debug:
-        msg: "{{ inventory_hostname }}: {{ node_name.stdout | default('unknown') }}"
+    - name: Check the agent runs the new release
+      ansible.builtin.command:
+        argv: [systemctl, is-active, fusebox]
+      register: fusebox_active
+      changed_when: false
+      failed_when: fusebox_active.stdout != 'active'
+      retries: 6
+      delay: 5
+      until: fusebox_active.stdout == 'active'

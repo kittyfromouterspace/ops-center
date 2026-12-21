@@ -34,6 +34,19 @@ No database migrations. The Elixir libraries stay at v1.1.0.
   on your hosts, rotate the WireGuard keys.
 - Outgoing mail can read its key and sender from the secret store.
 
+## v1.1.9
+
+- Host agent: the smoke test before a self-update no longer inherits the
+  running release's environment. Up to 1.1.8 an agent refused every release
+  with a different version number (`release_smoke_failed`, "releases/1.1.6/
+  env.sh: No such file"). Agents that have the bug can't install the fix
+  themselves: pause the fusebox project and install 1.1.9 on each host with
+  the reworked `playbooks/deploy-fusebox.yml`, which installs a pipeline build
+  by hash (see "If the agents refuse every new release" in
+  `infrastructure/runbooks/host-agent-adoption.md`). Then re-pin and resume.
+- `deploy-fusebox.yml` no longer takes `/tmp/fusebox-release.tar.gz` and no
+  longer rewrites `/etc/fusebox/env` (the role owns it).
+
 ## v1.1.8
 
 - No code change. v1.1.7 of the host agent and the builder was tagged without
