@@ -7,7 +7,6 @@ defmodule OpsCenterWeb.LiveUserAuth do
 
   import Phoenix.Component
 
-  alias OpsCenter.MissionControl
   alias OpsCenterWeb.Live.AuthHelpers
 
   def on_mount(:current_user, _params, session, socket) do
@@ -94,37 +93,17 @@ defmodule OpsCenterWeb.LiveUserAuth do
     Map.get(session, "totp_verified", false)
   end
 
-  # Loads the project list for the sidebar. Mission users see only the
+  # Loads the sidebar's data (B-5063: OpsCenterWeb.Nav builds it, the layout
+  # renders it, GET /nav serves it as JSON). Mission users see only the
   # projects they're members of; admins/users see all. Sorted by name.
   defp assign_sidebar_projects(socket) do
     user = socket.assigns[:current_user]
-
-    project_summaries = if user, do: MissionControl.dashboard(user).project_summaries, else: []
-
-    sidebar_projects =
-      if user do
-        project_summaries
-        |> Enum.map(& &1.project)
-        |> AuthHelpers.filter_projects(socket)
-        |> Enum.sort_by(&String.downcase(&1.name || ""))
-      else
-        []
-      end
-
-    sidebar_project_statuses = Map.new(project_summaries, &{&1.project.id, &1.pill})
-
-    # B-5057: the Approvals entry's badge (admins only; proposals only, the
-    # add-on's cards would cost an HTTP call on every page).
-    approvals_count =
-      if user && user.platform_role == :admin,
-        do: OpsCenter.Approvals.pending_count(user),
-        else: 0
+    nav = OpsCenterWeb.Nav.load(user, socket: socket)
 
     socket
-    |> Phoenix.Component.assign(:sidebar_projects, sidebar_projects)
-    |> Phoenix.Component.assign(:sidebar_project_statuses, sidebar_project_statuses)
-    |> Phoenix.Component.assign(:sidebar_approvals_count, approvals_count)
-    # B-5059: a section per healthy add-on with a UI (cache only, no HTTP).
-    |> Phoenix.Component.assign(:sidebar_addons, OpsCenter.Addons.nav_for(user))
+    |> Phoenix.Component.assign(:sidebar_projects, nav.projects)
+    |> Phoenix.Component.assign(:sidebar_project_statuses, nav.statuses)
+    |> Phoenix.Component.assign(:sidebar_approvals_count, nav.approvals_count)
+    |> Phoenix.Component.assign(:sidebar_addons, nav.addons)
   end
 end
