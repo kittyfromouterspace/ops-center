@@ -34,4 +34,23 @@ defmodule OpsCenter.Infrastructure.MariaDBRoleTest do
       assert out =~ "mariadb engine cases behaved as expected"
     end
   end
+
+  @tasks Path.expand("../../infrastructure/roles/mariadb/tasks/main.yml", __DIR__)
+
+  # Both images (mysql:8.4, mariadb:11) run the server as uid/gid 999 and
+  # chown the data directory only at container start. A role run that resets
+  # it to root 0755 leaves the server unable to delete its own files: binlog
+  # purge and RESET BINARY LOGS AND GTIDS fail (seen on the first fleet run,
+  # "Failed to delete file './mysql-bin.000001'").
+  test "the data directory belongs to the container's mysql user" do
+    task =
+      @tasks
+      |> YamlElixir.read_from_file!()
+      |> Enum.find(&(&1["name"] == "Create mariadb data directory"))
+
+    file = task["ansible.builtin.file"]
+    assert to_string(file["owner"]) == "999"
+    assert to_string(file["group"]) == "999"
+    assert file["mode"] == "0750"
+  end
 end

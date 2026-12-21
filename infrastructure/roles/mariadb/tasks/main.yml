@@ -22,13 +22,16 @@
       but mariadb_engine is {{ mariadb_engine }}. Migrate with a dump and a fresh data directory.
   when: mariadb_foreign_data.stat.exists
 
+# Both images run the server as uid/gid 999 and chown the data dir only at
+# container start; owning it here keeps every role run from taking it back
+# (root 0755 breaks binlog purge and RESET BINARY LOGS AND GTIDS).
 - name: Create mariadb data directory
   ansible.builtin.file:
     path: "{{ mariadb_data_dir }}"
     state: directory
-    owner: root
-    group: root
-    mode: "0755"
+    owner: "999"
+    group: "999"
+    mode: "0750"
 
 - name: Create mariadb backup directory
   ansible.builtin.file:
