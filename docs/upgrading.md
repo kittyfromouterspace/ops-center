@@ -58,6 +58,13 @@ No database migrations. The Elixir libraries stay at v1.1.0.
 - **MySQL replicas are read-only:**
   - The role persists `super_read_only=ON`; `configure_replica` sets it too, and `promote_replica` lifts it persistently.
   - After a failover, name the new primary in the inventory before the next `site.yml -t mariadb` run, or the role makes it read-only again.
+- **Step-up TOTP for sensitive actions (B-5106). Read before upgrading:**
+  - Changing secrets or bindings, creating, approving or rejecting users, changing roles, revoking fleet keys, disconnecting GitHub, changing add-ons and creating a personal API key now need a TOTP code confirmed in the last 10 minutes (`:step_up_window_s`).
+  - **Users without TOTP cannot do these actions at all until they enable TOTP under Security.** Make sure at least one admin has TOTP set up before you upgrade.
+  - Signing in counts as a confirmation. After 10 minutes the user is asked for a fresh code and sent back to the page.
+- **Migration `b5092_oauth_client_skip_consent`** (additive): `oauth_clients.skip_consent`, default false. Static clients in `OPSCENTER_OAUTH_STATIC_CLIENTS` take `"skip_consent": true`, and so does `mix ops_center.oauth.register_client --skip-consent`. Only first-party add-ons mounted on ops center's origin should use it (B-5092, see `addons.md`).
+- **`GET /nav`** (B-5063): the signed-in user's sidebar as JSON, for add-on pages served under ops center's origin. Core's own sidebar is now built from the same data.
+- **Add-on mounts:** the edge refuses (502) a mounted add-on's response that sets ops center's session cookie (B-5064). Re-render the edge (`site.yml -t haproxy`) to apply it. Before turning on `ADDON_EDGE_MOUNTS`, read `addon-mounts-security.md`.
 
 ## v1.1.12
 
