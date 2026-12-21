@@ -775,6 +775,23 @@ defmodule OpsCenter.Release do
         "systemctl restart victorialogs-insert; ansible role `victorialogs`. The insert-only frontend on :9428 (B-3079) every guest and fusebox ships to: while down, VM and app logs are not collected."
     },
     %{
+      name: "unbound.service",
+      kind: :host_unit,
+      hosts: {:classes, ~w(compute build_hosts)},
+      criticality: :high,
+      # B-5119: the resolver every guest on the host uses (bridge gateway :53).
+      # Agent-restartable: guests ride unbound's serve-expired cache through a
+      # restart, and a wedged resolver is the "running but useless" state the
+      # incident-restart path exists for.
+      agent_restartable: true,
+      restart_mode: :restart,
+      max_restarts_per_hour: 2,
+      recovery:
+        "systemctl restart unbound; validate the config first with `unbound-checkconf`. " <>
+          "Ansible role `unbound` reconciles it. Guests resolve via the bridge gateway; " <>
+          "see runbooks/nxdomain-spike.md."
+    },
+    %{
       name: "pg-replica-proxy.service",
       kind: :host_unit,
       hosts: {:classes, ~w(compute build_hosts)},

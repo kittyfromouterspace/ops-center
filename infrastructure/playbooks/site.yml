@@ -243,6 +243,15 @@
     - role: guest_path_canary
       tags: [guest_path_canary]
 
+# The guest resolver binds the fc-bridge gateway, so it runs after the
+# firecracker role has created the bridge (same reason as VictoriaLogs below).
+- name: Setup the guest resolver (unbound)
+  hosts: firecracker_hosts
+  become: true
+  tags: [unbound, dns]
+  roles:
+    - unbound
+
 # VictoriaLogs binds the fc-bridge IP (victorialogs_listen = fc_bridge_ip:9428),
 # so it MUST run after the firecracker role creates fc-bridge — else a FRESH host's
 # health check hits a not-yet-existent 172.20.N.1 and fails (B-264, found on the

@@ -5,7 +5,7 @@ defmodule OpsCenter.Maintenance.IncidentLink do
   it is this one.
 
   An agent may propose restarting a unit `needrestart` does not owe (a wedged
-  unit, not a library-superseded one: systemd-resolved during a DNS outage)
+  unit, not a library-superseded one: unbound during a guest-DNS outage)
   when the proposal links an open situation or alert. The dispatcher calls
   `check/3` at the moment of action, not at proposal time, so a link that has
   resolved or drifted since refuses as `incident_link_stale`.
@@ -34,7 +34,9 @@ defmodule OpsCenter.Maintenance.IncidentLink do
   # each entry is a claim that restarting that unit is a plausible fix for the
   # symptom, reviewed in code, not inferred.
   @symptom_units %{
-    "nxdomain" => ["systemd-resolved"]
+    # Guests resolve through unbound on the bridge gateway (B-5119); a
+    # host-side systemd-resolved fault can still produce the same symptom.
+    "nxdomain" => ["unbound", "systemd-resolved"]
   }
 
   @open_alert [:active, :acknowledged]

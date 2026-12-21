@@ -1,0 +1,58 @@
+# Managed by Ansible — unbound role.
+# Per-host resolver for this host's guests: guest resolv.conf points at the
+# bridge gateway (host agent guest init writes `nameserver $GATEWAY`), and
+# this listener is behind that address. Internal only by construction: bound
+# to loopback and the bridge address, accepted by the firewall only from the
+# bridge subnet (nftables role). Never an open resolver on an edge host.
+server:
+  interface: {{ fc_bridge_ip }}
+{% if unbound_listen_loopback | default(true) %}
+  interface: 127.0.0.1
+{% endif %}
+  access-control: 127.0.0.0/8 allow
+  access-control: {{ fc_bridge_subnet }} allow
+
+  # Private answers (internal names, VM addresses) are not DNS rebinding.
+  private-address: 192.168.0.0/16
+  private-address: 10.0.0.0/8
+  private-address: 172.16.0.0/12
+  private-domain: "internal"
+  domain-insecure: "internal"
+
+  # .internal is answered here and nowhere else: the names below, plus the
+  # <project>.internal names the host agent sets at runtime through
+  # unbound-control. Any other .internal name is NXDOMAIN, locally.
+  local-zone: "internal." static
+{% for hostname, ip in unbound_internal_hosts | dictsort %}
+  local-data: "{{ hostname }}. 300 IN A {{ ip }}"
+{% endfor %}
+{% if unbound_ops_center_domain | default('') | length > 0 %}
+  # The control plane, as guest init writes it into /etc/hosts.
+  local-data: "{{ unbound_ops_center_domain }}. 300 IN A {{ fc_bridge_ip }}"
+{% endif %}
+
+  # An upstream flap degrades to stale answers instead of NXDOMAIN storms.
+  serve-expired: yes
+  serve-expired-ttl: 86400
+  cache-min-ttl: 60
+  prefetch: yes
+
+  hide-identity: yes
+  hide-version: yes
+
+# The host agent's channel for runtime names. A Unix socket: nothing on the
+# network can reach it, and only root (the agent's privileged helper) can.
+remote-control:
+  control-enable: yes
+  control-interface: {{ unbound_control_socket }}
+  control-use-cert: no
+{% if unbound_forwarders | length > 0 %}
+
+forward-zone:
+  name: "."
+{% for addr in unbound_forwarders %}
+  forward-addr: {{ addr }}
+{% endfor %}
+  # Upstreams timing out: recurse from the roots instead of SERVFAIL.
+  forward-first: yes
+{% endif %}

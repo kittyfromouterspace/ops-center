@@ -186,60 +186,10 @@
     mode: "0755"
   when: fc_bridge_ip is defined
 
-# Sentinel/witness hosts (B-119) have no fc-bridge and no VMs, so there is no
-# bridge gateway to expose as a VM DNS resolver — skip when fc_bridge_ip is unset.
-- name: Configure systemd-resolved to listen on bridge gateway
-  ansible.builtin.copy:
-    dest: /etc/systemd/resolved.conf.d/vm-dns.conf
-    owner: root
-    group: root
-    mode: "0644"
-    content: |
-      # Managed by Ansible — nftables role
-      # Allows VMs to use the fc-bridge gateway as their DNS resolver.
-      [Resolve]
-      DNSStubListenerExtra={{ fc_bridge_ip }}
-  notify: restart systemd-resolved
-  when: fc_bridge_ip is defined
-
-# B-199: the DNSStubListenerExtra above only binds if fc-bridge already
-# exists when systemd-resolved starts. fc-bridge is brought up by
-# systemd-networkd, which can finish AFTER resolved has started — resolved
-# then logs "Failed to listen on … fc-bridge: Cannot assign requested
-# address", binds only 127.0.0.53, and NEVER retries. The VMs on the bridge
-# then get :nxdomain for every external lookup (the 2026-06-14 USPTO ingest
-# blocker on server5; server4 is one reboot from the same state). Fix: a
-# device-triggered oneshot, WantedBy the fc-bridge .device unit, that
-# try-restarts resolved once the bridge is plugged — so the stub listener
-# binds the now-present gateway IP on every boot and on any bridge re-create.
-- name: Install fc-bridge → systemd-resolved rebind unit
-  ansible.builtin.copy:
-    dest: /etc/systemd/system/fc-bridge-resolved-rebind.service
-    owner: root
-    group: root
-    mode: "0644"
-    content: |
-      # Managed by Ansible — nftables role (B-199)
-      [Unit]
-      Description=Rebind systemd-resolved DNS stub listener after fc-bridge is up
-      After=sys-subsystem-net-devices-fc\x2dbridge.device systemd-resolved.service
-      BindsTo=sys-subsystem-net-devices-fc\x2dbridge.device
-
-      [Service]
-      Type=oneshot
-      ExecStart=/usr/bin/systemctl try-restart systemd-resolved.service
-
-      [Install]
-      WantedBy=sys-subsystem-net-devices-fc\x2dbridge.device
-  notify: reload systemd daemon
-  when: fc_bridge_ip is defined
-
-- name: Enable fc-bridge → systemd-resolved rebind unit
-  ansible.builtin.systemd:
-    name: fc-bridge-resolved-rebind.service
-    enabled: true
-    daemon_reload: true
-  when: fc_bridge_ip is defined
+# Guest DNS (the resolver behind the bridge gateway) is the unbound role's.
+# That role also removes the systemd-resolved stub listener drop-in
+# (vm-dns.conf) and the fc-bridge rebind unit this role used to install. The
+# guest-DNS accept rules (bridge subnet -> port 53) stay in nftables.conf.j2.
 
 # Kernel sysctls + the bridge module load are owned by roles/host-network-params
 # (split out 2026-05-22). This role only owns firewall + br_netfilter posture.

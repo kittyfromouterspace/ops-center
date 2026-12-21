@@ -44,6 +44,31 @@ No database migrations. The Elixir libraries stay at v1.1.0.
   It needs a builder from v1.1.10 or later: an older builder ignores
   `verify_tag`, and the channel refuses its builds as unverified.
 
+## Unreleased
+
+- **Guest resolver and internal names (B-5119):**
+  - New Ansible role `unbound`, applied by `site.yml` to `firecracker_hosts`
+    (`--tags unbound`) and at new-host bringup. unbound replaces
+    systemd-resolved's stub listener on the bridge gateway; guests keep the
+    same nameserver address and need no change. The role removes
+    `/etc/systemd/resolved.conf.d/vm-dns.conf` and the
+    `fc-bridge-resolved-rebind` unit (the nftables role no longer installs
+    them) and restarts systemd-resolved once: guests see a few seconds
+    without DNS.
+  - Optional inventory: `unbound_forwarders` (default: recurse from the
+    roots), `unbound_internal_hosts` (fixed `.internal` names).
+  - With the matching host agent release, `<project>.internal` resolves to
+    the project's running VMs (use it as an add-on's base URL).
+  - New log-analysis rule `nxdomain_spike` (DNS failures concentrated on one
+    host) with runbook `nxdomain-spike.md`; `unbound.service` is declared as
+    a managed host service, so a stopped resolver alerts.
+  - The fusebox role writes two new keys into the helper config
+    (`/etc/fusebox-priv.json`): `dns_subnets` (every Firecracker host's
+    `fc_bridge_subnet`) and `unbound_control_socket`.
+  - Order: run `site.yml --tags unbound` and the fusebox role, then roll out
+    the host agent. Until then the host agent finds no control socket and
+    does nothing.
+
 ## v1.1.18
 
 - **Laravel apps (first tenant onboarding):**
@@ -81,6 +106,7 @@ No database migrations. The Elixir libraries stay at v1.1.0.
 - **`release_ref` in dry runs:** the lookup runs in `--check` too (it used
   to see "no answer" and stop), and every run now prints which release it
   uses ("Platform release for this run: …").
+||||||| parent of 7841031 (feat(monitoring): watch the guest resolver; nxdomain_spike rule (B-5119))
 - **Multi-line secrets (B-5116):** the secret value field in Settings →
   Secrets is now a masked multi-line field, so a pasted SSH deploy key or TLS
   key keeps its line breaks. Before, they were stripped and builds failed to

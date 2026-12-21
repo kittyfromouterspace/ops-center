@@ -13,11 +13,6 @@
   ansible.builtin.systemd:
     daemon_reload: true
 
-- name: restart systemd-resolved
-  ansible.builtin.systemd:
-    name: systemd-resolved
-    state: restarted
-
 # `networkctl reload` re-reads /etc/systemd/network/ and the networkd.conf.d
 # drop-ins WITHOUT restarting the daemon or touching existing links — the
 # safe equivalent of a config refresh. Plain `systemctl restart

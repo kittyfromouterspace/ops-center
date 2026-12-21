@@ -1,0 +1,177 @@
+---
+# unbound replaces systemd-resolved's bridge stub listener as the guest
+# resolver on Firecracker hosts.
+#
+# Why: the stub listener (DNSStubListenerExtra) only binds if the bridge
+# exists when systemd-resolved starts, and never retries; the rebind unit
+# that worked around it did not cover every case. There was no cache that
+# survives an upstream flap, no home for internal names, and no declared,
+# watched service. unbound fixes the shape: a static interface list, a cache
+# with serve-expired, local zones, Restart=always, a watched unit.
+#
+# The cutover order matters: unbound and resolved cannot both bind
+# fc_bridge_ip:53. So: install and configure unbound while it is stopped,
+# take resolved's extra listener off (drop-in removed and a restart; the
+# loopback stubs the host itself uses are untouched), then start unbound.
+# Guests see a gap of seconds (their resolvers retry). Re-runs are
+# idempotent: the retire tasks do nothing once the files are gone, and
+# resolved only restarts when the drop-in actually changed.
+#
+# Sentinel/witness hosts have no bridge and no guests: every task is skipped
+# when fc_bridge_ip is unset.
+
+- name: Install unbound
+  ansible.builtin.apt:
+    name: unbound
+    state: present
+  when: fc_bridge_ip is defined
+
+- name: Check whether the unbound unit exists (post-install on a real run)
+  ansible.builtin.stat:
+    path: /usr/lib/systemd/system/unbound.service
+  register: unbound_unit
+  when: fc_bridge_ip is defined
+
+- name: Check whether our unbound config is already in place
+  ansible.builtin.command:
+    argv: [grep, -q, "Managed by Ansible — unbound role", /etc/unbound/unbound.conf]
+  register: unbound_our_config
+  changed_when: false
+  failed_when: false
+  when: fc_bridge_ip is defined
+
+- name: Stop the package-default unbound (our config replaces its defaults below)
+  # Only while the stock config is in place: once ours is rendered, stopping
+  # here would bounce every guest's resolver on each playbook run.
+  ansible.builtin.systemd:
+    name: unbound
+    state: stopped
+    enabled: false
+  when:
+    - fc_bridge_ip is defined
+    - unbound_unit.stat.exists
+    - unbound_our_config.rc != 0
+
+- name: Create the probe directory
+  ansible.builtin.file:
+    path: /usr/local/libexec/unbound
+    state: directory
+    owner: root
+    group: root
+    mode: "0755"
+  when: fc_bridge_ip is defined
+
+- name: Install the DNS probe used for post-cutover verification
+  ansible.builtin.copy:
+    src: dns_probe.py
+    dest: /usr/local/libexec/unbound/dns_probe.py
+    owner: root
+    group: root
+    mode: "0755"
+  when: fc_bridge_ip is defined
+
+- name: Install the unbound config
+  ansible.builtin.template:
+    src: unbound.conf.j2
+    dest: /etc/unbound/unbound.conf
+    owner: root
+    group: root
+    mode: "0644"
+  notify: restart unbound
+  when: fc_bridge_ip is defined
+
+- name: Create the unbound drop-in directory
+  ansible.builtin.file:
+    path: /etc/systemd/system/unbound.service.d
+    state: directory
+    owner: root
+    group: root
+    mode: "0755"
+  when: fc_bridge_ip is defined
+
+- name: Install the unbound restart-policy drop-in
+  ansible.builtin.template:
+    src: restart.conf.j2
+    dest: /etc/systemd/system/unbound.service.d/restart.conf
+    owner: root
+    group: root
+    mode: "0644"
+  notify: restart unbound
+  when: fc_bridge_ip is defined
+
+- name: Validate the rendered unbound config before cutover
+  ansible.builtin.command: unbound-checkconf /etc/unbound/unbound.conf
+  changed_when: false
+  when: fc_bridge_ip is defined
+
+- name: Retire the systemd-resolved bridge stub listener (vm-dns.conf)
+  ansible.builtin.file:
+    path: /etc/systemd/resolved.conf.d/vm-dns.conf
+    state: absent
+  register: unbound_vm_dns_removed
+  when: fc_bridge_ip is defined
+
+- name: Retire the fc-bridge resolved rebind unit and its wants symlink
+  ansible.builtin.file:
+    path: "{{ item }}"
+    state: absent
+  loop:
+    - /etc/systemd/system/fc-bridge-resolved-rebind.service
+    - /etc/systemd/system/sys-subsystem-net-devices-fc\x2dbridge.device.wants/fc-bridge-resolved-rebind.service
+  when: fc_bridge_ip is defined
+
+- name: Reload systemd units (retired rebind unit, unbound drop-in)
+  ansible.builtin.systemd:
+    daemon_reload: true
+  when: fc_bridge_ip is defined
+
+- name: Restart systemd-resolved without the bridge stub (frees port 53 for unbound)
+  ansible.builtin.systemd:
+    name: systemd-resolved
+    state: restarted
+  when:
+    - fc_bridge_ip is defined
+    - unbound_vm_dns_removed.changed
+
+- name: Enable and start unbound
+  ansible.builtin.systemd:
+    name: unbound
+    state: started
+    enabled: true
+    daemon_reload: true
+  when: fc_bridge_ip is defined
+
+# Apply a pending config/drop-in restart now, so the checks below see the
+# config this run rendered.
+- name: Flush handlers
+  ansible.builtin.meta: flush_handlers
+
+- name: Verify the guest resolver answers external names on the bridge gateway
+  ansible.builtin.command:
+    argv:
+      - python3
+      - /usr/local/libexec/unbound/dns_probe.py
+      - "{{ fc_bridge_ip }}"
+      - "{{ unbound_probe_name | default('ubuntu.com') }}"
+  changed_when: false
+  when: fc_bridge_ip is defined
+
+- name: Verify the fixed internal names resolve
+  ansible.builtin.command:
+    argv:
+      - python3
+      - /usr/local/libexec/unbound/dns_probe.py
+      - "{{ fc_bridge_ip }}"
+      - "{{ item.key }}"
+      - "{{ item.value }}"
+  loop: "{{ unbound_internal_hosts | dict2items }}"
+  loop_control:
+    label: "{{ item.key }}"
+  changed_when: false
+  when: fc_bridge_ip is defined
+
+- name: Verify the runtime control channel answers
+  ansible.builtin.command:
+    argv: [unbound-control, -s, "{{ unbound_control_socket }}", status]
+  changed_when: false
+  when: fc_bridge_ip is defined

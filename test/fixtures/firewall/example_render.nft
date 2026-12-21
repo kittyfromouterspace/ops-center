@@ -79,7 +79,7 @@ table inet filter {
         # only works by DNS luck via the *other* host. See incident 2026-06-03.
         iifname "fc-bridge" ip saddr 172.20.1.0/24 tcp dport { 80, 443 } accept
 
-        # DNS from fc-bridge VMs (systemd-resolved stub listener on bridge gateway)
+        # DNS from fc-bridge VMs (unbound on the bridge gateway, role unbound)
         iifname "fc-bridge" ip saddr 172.20.1.0/24 udp dport 53 accept
         iifname "fc-bridge" ip saddr 172.20.1.0/24 tcp dport 53 accept
 

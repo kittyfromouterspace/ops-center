@@ -16,7 +16,9 @@ defmodule OpsCenter.LogAnalysis.Registry do
     OpsCenter.LogAnalysis.Rules.RepeatedIdenticalErrors,
     OpsCenter.LogAnalysis.Rules.ConnectionFailure,
     # B-2491: per-class transport errors, warning level included.
-    OpsCenter.LogAnalysis.Rules.TransportErrorClass
+    OpsCenter.LogAnalysis.Rules.TransportErrorClass,
+    # B-5119: host-scoped DNS failure concentration (the resolver-down signal).
+    OpsCenter.LogAnalysis.Rules.NxdomainSpike
   ]
 
   @spec rules() :: [module()]

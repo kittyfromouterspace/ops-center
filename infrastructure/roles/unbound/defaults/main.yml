@@ -1,0 +1,29 @@
+---
+# Per-host unbound: the resolver every guest on this host uses.
+#
+# Guests need no change: the host agent's guest init writes
+# `nameserver <bridge gateway>`, and this role changes what listens behind
+# that address (systemd-resolved's extra stub listener -> unbound).
+
+# Upstream resolvers to forward to. Empty (the default): unbound resolves
+# from the root servers itself. Set them to your provider's resolvers if
+# outbound DNS is restricted or you want their cache, e.g.
+#   unbound_forwarders: ["192.0.2.53", "198.51.100.53"]
+unbound_forwarders: []
+
+# Fixed internal names answered on every host: `name.internal: address`.
+# Project names (<project>.internal) need no entry here: the host agent
+# keeps them pointed at the running VMs at runtime.
+unbound_internal_hosts: {}
+
+# The name guests use for the control plane. Guest init already maps it to
+# the bridge gateway in /etc/hosts; answering it here too keeps tools that
+# bypass /etc/hosts working. Empty: not answered.
+unbound_ops_center_domain: "{{ projects.ops_center.domain | default('') }}"
+
+# Loopback listener: `dig @127.0.0.1` on the host for debugging. The host's
+# own lookups stay on systemd-resolved's loopback stubs.
+unbound_listen_loopback: true
+
+# Runtime control channel for the host agent (local Unix socket only).
+unbound_control_socket: /run/unbound.ctl

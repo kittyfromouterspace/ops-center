@@ -78,7 +78,7 @@ table inet filter {
         # only works by DNS luck via the *other* host. See incident 2026-06-03.
         iifname "fc-bridge" ip saddr {{ fc_bridge_subnet }} tcp dport { {{ nftables_guest_hairpin_tcp_ports }} } accept
 
-        # DNS from fc-bridge VMs (systemd-resolved stub listener on bridge gateway)
+        # DNS from fc-bridge VMs (unbound on the bridge gateway, role unbound)
         iifname "fc-bridge" ip saddr {{ fc_bridge_subnet }} udp dport {{ nftables_guest_dns_port }} accept
         iifname "fc-bridge" ip saddr {{ fc_bridge_subnet }} tcp dport {{ nftables_guest_dns_port }} accept
 
