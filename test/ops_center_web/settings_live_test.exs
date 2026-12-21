@@ -19,7 +19,7 @@ defmodule OpsCenterWeb.SettingsLiveTest do
 
     {:ok, view, _html} =
       conn
-      |> log_in_user(admin)
+      |> log_in_user_confirmed(admin)
       |> live("/settings")
 
     view

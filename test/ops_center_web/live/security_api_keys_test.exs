@@ -20,7 +20,7 @@ defmodule OpsCenterWeb.SecurityApiKeysTest do
 
       {:ok, view, _html} =
         conn
-        |> log_in_user(user)
+        |> log_in_user_confirmed(user)
         |> live("/security")
 
       view |> element("button", "API KEYS") |> render_click()

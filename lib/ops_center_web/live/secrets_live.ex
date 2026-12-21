@@ -121,7 +121,8 @@ defmodule OpsCenterWeb.SecretsLive do
            params["description"],
            actor: socket.assigns.current_user
          ) do
-      {:ok, _record} ->
+      # The generic action returns :ok (B-5106 found the page crashing on it).
+      ok when ok == :ok or (is_tuple(ok) and elem(ok, 0) == :ok) ->
         {:noreply,
          socket
          |> reload_secrets()

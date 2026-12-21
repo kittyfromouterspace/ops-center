@@ -178,7 +178,9 @@ defmodule OpsCenterWeb.Router do
     ash_authentication_live_session :authenticated_routes,
       on_mount: [
         {OpsCenterWeb.LiveUserAuth, :live_user_required},
-        {OpsCenterWeb.LiveUserAuth, :assign_nav_path}
+        {OpsCenterWeb.LiveUserAuth, :assign_nav_path},
+        # B-5106: fresh TOTP before sensitive events.
+        OpsCenterWeb.StepUp
       ],
       layout: {OpsCenterWeb.Layouts, :app} do
       live "/", MissionControlLive
@@ -224,7 +226,8 @@ defmodule OpsCenterWeb.Router do
       on_mount: [
         {OpsCenterWeb.LiveUserAuth, :live_user_required},
         {OpsCenterWeb.LiveUserAuth, :assign_nav_path},
-        {OpsCenterWeb.LiveUserAuth, :live_admin_required}
+        {OpsCenterWeb.LiveUserAuth, :live_admin_required},
+        OpsCenterWeb.StepUp
       ],
       layout: {OpsCenterWeb.Layouts, :app} do
       live "/dispatch-audit", DispatchAuditLive

@@ -49,7 +49,7 @@ defmodule OpsCenterWeb.AddonsSettingsTest do
   end
 
   defp open_tab(conn, admin) do
-    {:ok, view, _} = conn |> log_in_user(admin) |> live(~p"/settings")
+    {:ok, view, _} = conn |> log_in_user_confirmed(admin) |> live(~p"/settings")
     render_click(view, "change_tab", %{"tab" => "addons"})
     view
   end
