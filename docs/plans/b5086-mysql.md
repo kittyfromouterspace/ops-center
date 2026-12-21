@@ -16,10 +16,12 @@ Apps coming from MySQL 8 cannot be moved onto MariaDB with a plain dump and rest
 - **`MariaDBAdmin`:**
   - Host config `"engine": "mysql"` selects MySQL replication SQL: `SHOW REPLICA STATUS`, `CHANGE REPLICATION SOURCE … SOURCE_AUTO_POSITION=1, GET_SOURCE_PUBLIC_KEY=1`, `STOP/RESET REPLICA`, `@@GLOBAL.gtid_executed`.
   - Database and user SQL is shared.
-  - MySQL seeding only supports a primary without user databases (a fresh fleet), where auto-positioning needs no copy.
+  - MySQL seeding copies nothing; auto-positioning streams the primary's history to the replica. It requires two things:
+    - The primary has purged no binlogs (`gtid_purged` empty). Otherwise the result is `:mysql_seed_requires_full_binlog_history`.
+    - The replica has no user databases (`:mysql_replica_not_empty`). A freshly initialised replica's own GTIDs, from the image entrypoint, are reset with `RESET BINARY LOGS AND GTIDS`, so they can't become errant transactions after a failover.
 
 ## Not in this change (follow-ups)
-- Seeding a replica from a MySQL primary that already holds data (`mysqldump --set-gtid-purged`).
+- Seeding a replica from a MySQL primary that has purged binlogs (`mysqldump --set-gtid-purged`).
 - `Database.engine` gets `:mysql` (monitoring label).
 - A runbook for moving a managed MySQL 8 into the host service.
 

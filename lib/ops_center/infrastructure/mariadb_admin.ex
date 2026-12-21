@@ -161,6 +161,8 @@ defmodule OpsCenter.Infrastructure.MariaDBAdmin do
   # RESET SLAVE ALL after fencing the old primary; rejoining the old
   # primary needs errant-GTID reconciliation (operator runbook step).
 
+  @system_schemas "'mysql', 'sys', 'information_schema', 'performance_schema'"
+
   @gtid_pos_regex ~r/^\d+-\d+-\d+$/
   @repl_host_regex ~r/^[A-Za-z0-9.\-]+$/
 
@@ -339,22 +341,45 @@ defmodule OpsCenter.Infrastructure.MariaDBAdmin do
     end
   end
 
-  # B-5086: MySQL seeding is only supported for a primary without user
-  # databases (a fresh fleet): auto-positioning then streams the primary's
-  # whole binlog history, so nothing needs copying. Seeding from a primary
-  # that already holds data (mysqldump --set-gtid-purged) is not built yet.
+  # B-5086: MySQL replicas use GTID auto-positioning: the replica asks the
+  # primary for every transaction it lacks, so "seeding" copies nothing as
+  # long as (a) the primary still holds its whole binlog history (no GTIDs
+  # purged) and (b) the replica has no transactions of its own (which would
+  # be errant GTIDs after a failover). A freshly initialised server has a
+  # few (the image's entrypoint creates root@'%' with the binlog on): a
+  # replica without user databases is reset, one with user databases is
+  # refused. A dump-based seed (mysqldump --set-gtid-purged) is not built yet.
   defp seed_mysql_replica(replica, pcfg) do
-    with {:ok, nil} <- replica |> replication_status() |> wrap_status(),
-         {:ok, rows} <-
-           query(
-             pcfg,
-             "SELECT COUNT(*) AS n FROM information_schema.SCHEMATA " <>
-               "WHERE SCHEMA_NAME NOT IN ('mysql', 'sys', 'information_schema', 'performance_schema')"
-           ) do
-      case rows do
-        [%{"n" => 0} | _] -> {:ok, nil}
-        _ -> {:error, :mysql_seed_requires_empty_primary}
-      end
+    with {:ok, rcfg} <- host_config(replica),
+         {:ok, ""} <-
+           global_gtid_set(pcfg, "gtid_purged", :mysql_seed_requires_full_binlog_history),
+         {:ok, nil} <- replica |> replication_status() |> wrap_status(),
+         :ok <- reset_fresh_replica(rcfg) do
+      {:ok, nil}
+    end
+  end
+
+  defp reset_fresh_replica(rcfg) do
+    case query(
+           rcfg,
+           "SELECT COUNT(*) AS n FROM information_schema.SCHEMATA WHERE SCHEMA_NAME NOT IN (#{@system_schemas})"
+         ) do
+      {:ok, [%{"n" => 0} | _]} -> run(rcfg, "RESET BINARY LOGS AND GTIDS")
+      {:ok, _} -> {:error, :mysql_replica_not_empty}
+      {:error, _} = error -> error
+    end
+  end
+
+  defp global_gtid_set(cfg, var, refusal) when var in ["gtid_purged"] do
+    case query(cfg, "SELECT @@GLOBAL.#{var} AS s") do
+      {:ok, [%{"s" => set} | _]} ->
+        case String.trim(to_string(set)) do
+          "" -> {:ok, ""}
+          _ -> {:error, refusal}
+        end
+
+      {:error, _} = error ->
+        error
     end
   end
 
