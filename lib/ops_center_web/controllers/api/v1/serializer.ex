@@ -114,7 +114,30 @@ defmodule OpsCenterWeb.Api.V1.Serializer do
       replica_count: s.replica_count,
       states: s.states,
       pill: s.pill,
+      pending: pending(Map.get(s, :pending)),
       last_updated_at: s.last_updated_at
+    }
+  end
+
+  # B-5112: one flat shape for every kind of pending update.
+  defp pending(nil), do: nil
+
+  defp pending(p) do
+    {step, waiting_for} =
+      case Map.get(p, :step) do
+        {:waiting_for, slug} -> {"waiting_for", slug}
+        nil -> {nil, nil}
+        step -> {Atom.to_string(step), nil}
+      end
+
+    %{
+      kind: p.kind,
+      label: p.label,
+      version: Map.get(p, :version),
+      step: step,
+      waiting_for: waiting_for,
+      sha: Map.get(p, :sha),
+      hold: p.hold && %{decision: p.hold.decision, until: p.hold.until}
     }
   end
 

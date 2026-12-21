@@ -27,6 +27,8 @@ defmodule OpsCenterWeb.Api.V1.OpenApiTest do
   alias OpsCenter.Accounts.ApiKey
   alias OpsCenter.Domain.ActionProposalCreate
   alias OpsCenter.Domain.Alert
+  alias OpsCenter.Domain.ReleaseCandidate
+  alias OpsCenter.Domain.ReplicaState
   alias OpsCenter.Factory
   alias OpsCenterWeb.Api.V1.OpenApi
 
@@ -139,6 +141,51 @@ defmodule OpsCenterWeb.Api.V1.OpenApiTest do
       assert_matches!(payload, s["mission-control"], s, "mission-control")
     end
 
+    test "GET /api/v1/mission-control with an update on its way (B-5112)", %{conn: conn} do
+      server = Factory.create!(:server, %{name: "openapi-pending-srv"})
+      project = Factory.create!(:project, %{slug: "openapi-pending"})
+
+      OpsCenter.Domain.ProjectIntent
+      |> Ash.Changeset.for_create(
+        :create,
+        %{project_id: project.id, replica_servers: [server.name], desired_version: "old-v"},
+        authorize?: false
+      )
+      |> Ash.create!()
+
+      ReplicaState
+      |> Ash.Changeset.for_create(
+        :create,
+        %{project_id: project.id, server_id: server.id, observed_version: "old-v", health: :ok},
+        authorize?: false
+      )
+      |> Ash.create!()
+
+      %{version: "v9.9.3", tags: %{}}
+      |> ReleaseCandidate.discover!(authorize?: false)
+      |> ReleaseCandidate.record!(
+        %{state: :awaiting_approval, artifacts: %{project.slug => "new-v"}},
+        authorize?: false
+      )
+
+      payload = conn |> get(~p"/api/v1/mission-control") |> json_response(200)
+      s = schemas(spec(conn))
+
+      assert_matches!(payload, s["mission-control"], s, "mission-control")
+
+      summary = Enum.find(payload["project_summaries"], &(&1["project"]["slug"] == project.slug))
+      assert summary["pill"] == "updating"
+
+      assert %{
+               "kind" => "release",
+               "label" => "release v9.9.3 awaiting approval",
+               "version" => "v9.9.3",
+               "step" => "awaiting_approval",
+               "waiting_for" => nil,
+               "hold" => nil
+             } = summary["pending"]
+    end
+
     test "GET /api/v1/me", %{conn: conn} do
       payload = conn |> get(~p"/api/v1/me") |> json_response(200)
       s = schemas(spec(conn))
@@ -240,7 +287,7 @@ defmodule OpsCenterWeb.Api.V1.OpenApiTest do
                decision_constraint(OpsCenter.Domain.AgentActionProposal, :risk_level)
 
       assert OpenApi.replica_health_values() ==
-               decision_constraint(OpsCenter.Domain.ReplicaState, :health)
+               decision_constraint(ReplicaState, :health)
 
       assert OpenApi.artifact_status_values() ==
                decision_constraint(OpsCenter.Domain.BuildArtifact, :status)
@@ -273,7 +320,7 @@ defmodule OpsCenterWeb.Api.V1.OpenApiTest do
     test "cover the pills the mission-control context derives" do
       # Pinned to `OpsCenter.MissionControl`'s per-project pill derivation.
       assert OpenApi.pill_values() ==
-               ["down", "drift", "warn", "paused", "no_intent", "no_replicas", "ok"]
+               ["down", "drift", "warn", "updating", "paused", "no_intent", "no_replicas", "ok"]
     end
 
     test "the alert tone helper only returns published tones" do
@@ -302,6 +349,14 @@ defmodule OpsCenterWeb.Api.V1.OpenApiTest do
   defp check(payload, %{"$ref" => ref}, schemas, path) do
     name = ref |> String.split("/") |> List.last()
     check(payload, schemas[name], schemas, path)
+  end
+
+  # B-5112: `allOf` (how a nullable `$ref` is spelled, `ref_nil/1`) must hold
+  # for every branch. Before this clause the walker read such a schema as an
+  # object with no properties, so a summary with an intent failed and nested
+  # nullable shapes were never checked.
+  defp check(payload, %{"allOf" => branches}, schemas, path) when is_map(payload) do
+    Enum.flat_map(branches, &check(payload, &1, schemas, path))
   end
 
   defp check(payload, schema, schemas, path) when is_map(schema) and is_map(payload) do

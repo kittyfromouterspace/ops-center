@@ -820,8 +820,39 @@ defmodule OpsCenterWeb.Api.V1.OpenApi do
       "replica_count" => int(),
       "states" => arr(str()),
       "pill" => enum(pill_values()),
+      "pending" => pending_update(),
       "last_updated_at" => dt()
     })
+  end
+
+  # B-5112: what is on its way to the project (`OpsCenter.PendingUpdates`).
+  defp pending_update do
+    %Schema{
+      allOf: [
+        obj(%{
+          "kind" => enum(["release", "github", "hold"]),
+          "label" => str(),
+          "version" => str_nil(),
+          "step" => %Schema{
+            type: :string,
+            nullable: true,
+            enum: ["awaiting_approval", "waiting_for", "starting", "applied", nil]
+          },
+          "waiting_for" => str_nil(),
+          "sha" => str_nil(),
+          "hold" => %Schema{
+            allOf: [
+              obj(%{
+                "decision" => enum(Enum.map(OpsCenter.PendingUpdates.holds(), &Atom.to_string/1)),
+                "until" => %Schema{type: :string, format: "date-time", nullable: true}
+              })
+            ],
+            nullable: true
+          }
+        })
+      ],
+      nullable: true
+    }
   end
 
   defp now_band do
@@ -982,7 +1013,7 @@ defmodule OpsCenterWeb.Api.V1.OpenApi do
   """
   @spec pill_values() :: [String.t()]
   def pill_values do
-    ["down", "drift", "warn", "paused", "no_intent", "no_replicas", "ok"]
+    ["down", "drift", "warn", "updating", "paused", "no_intent", "no_replicas", "ok"]
   end
 
   defp enum_values(resource, attribute) do

@@ -141,7 +141,16 @@ defmodule OpsCenterWeb.MissionsLive do
           <span :if={@s.project.repo}>· {@s.project.repo}</span>
         </span>
       </span>
-      <span class={"badge badge-sm " <> pill_class(@s.pill)}>{pill_label(@s.pill)}</span>
+      <span class="flex items-center gap-2 shrink-0">
+        <span :if={@s[:pending]} class="text-xs text-base-content/60 hidden md:inline">
+          {@s.pending.label}
+        </span>
+        <%!-- one line: tests and readers match the bare >OK< --%>
+        <span
+          class={"badge badge-sm " <> pill_class(@s.pill)}
+          title={@s[:pending] && @s.pending.label}
+        >{pill_label(@s.pill)}</span>
+      </span>
     </.link>
     """
   end
@@ -150,6 +159,8 @@ defmodule OpsCenterWeb.MissionsLive do
   defp pill_class(p) when p in [:drift, :down], do: "badge-error"
   defp pill_class(:warn), do: "badge-warning"
   defp pill_class(:paused), do: "badge-warning badge-outline"
+  # B-5112: an update on its way (release step, newer GitHub head, a hold).
+  defp pill_class(:updating), do: "badge-info"
   defp pill_class(_), do: "badge-ghost"
 
   defp pill_label(:no_intent), do: "NO INTENT"

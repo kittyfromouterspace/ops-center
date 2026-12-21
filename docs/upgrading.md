@@ -76,6 +76,19 @@ No database migrations. The Elixir libraries stay at v1.1.0.
     adoption. `prepare_control_plane/1` imports it.
   - Log tools now say `LOGS UNREADABLE` with the cause instead of blaming the
     query. New alert `LogsUnreadable` (runbook `logs-unreadable.md`).
+- **Pending updates are shown (B-5112):** a project with an update on its
+  way reads `UPDATING` instead of green, with the reason. Reasons:
+  - an open release: awaiting approval, waiting for an earlier platform step,
+    or rolling out;
+  - a newer GitHub head (not for a version-pinned intent);
+  - a reconciler hold that lifts by itself, with its end time where the
+    reconciler's rule gives one ("rate-limited until 16:36 UTC").
+
+  Drift with such a reason also reads `UPDATING`; drift without one stays
+  `DRIFT`. The sidebar, the Missions page, the project page and Mission
+  Control (a release line) show it. `/api/v1/mission-control` adds `pending`
+  to each project summary and `updating` to the pill values; MCP
+  `deployment_status` adds `pending` to each row. No migrations.
 
 ## v1.1.16
 

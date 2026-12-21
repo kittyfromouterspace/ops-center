@@ -122,7 +122,7 @@ defmodule OpsCenter.Domain.FleetStatus do
     end
 
     action :deploy_status, {:array, :map} do
-      description "Current deploy/convergence state per (project, server): desired_version vs observed_version, whether converged, paused, replica health. Answers 'what is deploying / diverged right now' from the reconciler source of truth (project_intents + replica_states). Replaces the legacy *deployments tools, which read the dead deployments table."
+      description "Current deploy/convergence state per (project, server): desired_version vs observed_version, whether converged, paused, replica health. Answers 'what is deploying / diverged right now' from the reconciler source of truth (project_intents + replica_states). Replaces the legacy *deployments tools, which read the dead deployments table. `pending` names an update on its way even when the row reads converged (an open release step, a newer GitHub head, a reconciler hold with its end time); nil when nothing is."
 
       run fn _input, context -> {:ok, scope(deploy_status(), context)} end
     end
@@ -337,7 +337,25 @@ defmodule OpsCenter.Domain.FleetStatus do
     end)
   end
 
+  # Rows are scoped to the actor afterwards (`scope/2`), as the SQL is.
+  defp pending_by_slug do
+    pending = OpsCenter.PendingUpdates.load(authorize?: false)
+
+    OpsCenter.Domain.Project
+    |> Ash.read!(authorize?: false)
+    |> Map.new(&{&1.slug, Map.get(pending, &1.id)})
+  end
+
+  defp pending_label(pending, slug) do
+    case Map.get(pending, slug) do
+      %{label: label} -> label
+      _ -> nil
+    end
+  end
+
   defp deploy_status do
+    pending = pending_by_slug()
+
     # B-720: the desired side of every row is the replica's EFFECTIVE intent —
     # its own Placement's pin when one exists (B-396), else the project-wide
     # ProjectIntent. Comparing raw pi.desired_version reported every pinned
@@ -369,6 +387,9 @@ defmodule OpsCenter.Domain.FleetStatus do
     |> Map.get(:rows)
     |> Enum.map(fn [slug, server, placement, desired, observed, paused, pinned, health, hb] ->
       %{
+        # B-5112: what is on its way, so a converged row is not read as "done"
+        # while a release waits or a hold lifts (nil when nothing is).
+        "pending" => pending_label(pending, slug),
         "project" => slug,
         "server" => server,
         "placement_name" => placement,

@@ -8,6 +8,7 @@ defmodule OpsCenter.Domain.FleetStatusTest do
 
   alias Ash.Error.Forbidden
   alias OpsCenter.Domain.FleetStatus
+  alias OpsCenter.Domain.ReleaseCandidate
   alias OpsCenter.Factory
 
   defp run(action, actor) do
@@ -83,6 +84,39 @@ defmodule OpsCenter.Domain.FleetStatusTest do
       assert row["desired_version"] == "pinnedbuild0"
       assert row["pinned"] == true
       assert row["converged"] == true
+    end
+
+    test "B-5112: a converged row says what is on its way, and nothing when nothing is" do
+      project = Factory.create!(:project)
+      quiet = Factory.create!(:project)
+      server = Factory.create!(:server, %{name: "server7"})
+
+      for p <- [project, quiet] do
+        Ash.Seed.seed!(ProjectIntent, %{project_id: p.id, desired_version: "old000000000aaaa"})
+
+        Ash.Seed.seed!(ReplicaState, %{
+          project_id: p.id,
+          server_id: server.id,
+          observed_version: "old000000000aaaa",
+          health: :ok,
+          last_heartbeat_at: DateTime.utc_now()
+        })
+      end
+
+      %{version: "v9.9.4", tags: %{}}
+      |> ReleaseCandidate.discover!(authorize?: false)
+      |> ReleaseCandidate.record!(
+        %{state: :awaiting_approval, artifacts: %{project.slug => "new"}},
+        authorize?: false
+      )
+
+      assert {:ok, rows} = run(:deploy_status, Factory.create!(:admin))
+      row = Enum.find(rows, &(&1["project"] == project.slug))
+      quiet_row = Enum.find(rows, &(&1["project"] == quiet.slug))
+
+      assert row["converged"] == true
+      assert row["pending"] == "release v9.9.4 awaiting approval"
+      assert quiet_row["pending"] == nil
     end
   end
 end
