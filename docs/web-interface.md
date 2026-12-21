@@ -13,6 +13,18 @@ OpsCenter provides a real-time LiveView dashboard with a cyberdeck/CRT-themed UI
 5. Rate limited: 5 TOTP attempts per 5 minutes per user
 6. On success → redirect to original destination
 
+### Step-up confirmation (B-5106)
+
+Sensitive actions need a TOTP code confirmed within the last 10 minutes (`:step_up_window_s`, default 600):
+- **Secrets:** saving, toggling and deleting secrets and bindings, and resolving secrets.
+- **Users:** creating, approving and rejecting users, and changing roles.
+- **Settings:** revoking fleet keys, disconnecting GitHub, and adding, toggling and deleting add-ons.
+- **Security:** creating a personal API key.
+
+If the last confirmation is older than that, the action does not run. The user enters a code at `/totp-verify?step_up=1`, returns to the page and repeats the action. Users without TOTP cannot run these actions until they set it up under Security. The list of guarded actions is in `OpsCenterWeb.StepUp`.
+
+Sign-in counts as a confirmation. Step-up guards against code acting as the user without asking them, for example a script on a mounted add-on page (see [addon-mounts-security.md](addon-mounts-security.md)).
+
 ### Authorization
 
 - **Roles**: `:admin` and `:user` (platform_role on User)
