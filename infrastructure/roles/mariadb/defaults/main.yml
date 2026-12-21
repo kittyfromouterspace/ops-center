@@ -24,7 +24,13 @@
 # (data untouched; drop the ZFS dataset deliberately to destroy).
 mariadb_enabled: true
 
-mariadb_image: "docker.io/library/mariadb:11"
+# B-5086: engine of the SQL host service, `mariadb` or `mysql` (MySQL 8.4).
+# Pick it once per fleet: the role refuses to switch engines on an existing
+# data directory. OpsCenter needs `"engine": "mysql"` in MARIADB_HOSTS_JSON.
+mariadb_engine: mariadb
+mariadb_image: "{{ 'docker.io/library/mysql:8.4' if mariadb_engine == 'mysql' else 'docker.io/library/mariadb:11' }}"
+# InnoDB buffer pool (e.g. "4G"); empty keeps the server default (128M).
+mariadb_innodb_buffer_pool_size: ""
 mariadb_container_name: "mariadb"
 mariadb_data_dir: "/var/lib/mariadb/data"
 mariadb_backup_dir: "/var/lib/mariadb/backups"
@@ -33,9 +39,11 @@ mariadb_backup_dir: "/var/lib/mariadb/backups"
 mariadb_container_port: 3307
 mariadb_haproxy_port: 3306
 # primary | replica (host_vars). The first compute host is primary.
-mariadb_role: primary
+# The first compute host is primary, the others replicas; server ids follow
+# the compute group order (each must be unique for replication).
+mariadb_role: "{{ 'primary' if inventory_hostname == (groups['compute'] | first) else 'replica' }}"
 # Per-host server-id for GTID replication (host_vars: 1, 2, …).
-mariadb_server_id: 1
+mariadb_server_id: "{{ (groups['compute'] | default([inventory_hostname])).index(inventory_hostname) + 1 }}"
 # Root password from the vault (group_vars/vault.yml, dummy in this repo).
 mariadb_root_password: "{{ vault_mariadb_root_password }}"
 # OOM guard (meili pattern): soft MemoryHigh + hard MemoryMax ceilings so
