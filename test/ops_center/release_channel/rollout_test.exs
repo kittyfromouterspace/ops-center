@@ -71,7 +71,8 @@ defmodule OpsCenter.ReleaseChannel.RolloutTest do
         {slug, project}
       end)
 
-    {:ok, _} = ReleaseChannel.set_signers(ReleaseChannel.get(), %{allowed_signers: @signers}, authorize?: false)
+    {:ok, _} =
+      ReleaseChannel.set_signers(ReleaseChannel.get(), %{allowed_signers: @signers}, authorize?: false)
 
     %{server: server, projects: projects}
   end

@@ -42,6 +42,9 @@ defmodule OpsCenter.Agent.Policy do
     :plan_fleet_maintenance,
     # B-3042: the reboot wave's read side.
     :reboot_wave_status,
+    # B-4874: the release channel's read side (settings, signer fingerprints,
+    # recent releases and their events).
+    :release_channel_status,
     # B-1610: the rule → remediation-owner map. Read-only (pure over the
     # compiled rule registry).
     :remediation_coverage,
@@ -133,6 +136,11 @@ defmodule OpsCenter.Agent.Policy do
   # replace the retired start_vm/stop_vm/restart_vm (dead consul vms table).
   @operator_write_mcp_tools [
     :repin_project,
+    # B-4874: release channel settings and resume. Admin-gated by the
+    # ReleaseChannel policy. The signers are deliberately NOT a tool: they come
+    # from the operator's install playbook (Release.Bootstrap.set_release_signers).
+    :set_release_channel,
+    :resume_release_channel,
     # B-2829 (H9-P2) — mint a short-lived ops-agent host credential. A
     # deliberate, audited, admin-gated credential action (principal locked to
     # ops-agent, TTL <= 4h): never ambient, never read-only.

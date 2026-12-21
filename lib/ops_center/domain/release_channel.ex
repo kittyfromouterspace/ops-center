@@ -29,6 +29,7 @@ defmodule OpsCenter.Domain.ReleaseChannel do
     data_layer: AshPostgres.DataLayer,
     authorizers: [Ash.Policy.Authorizer]
 
+  alias OpsCenter.Access.Checks.FleetOperator
   alias OpsCenter.ReleaseChannel.Signers
 
   postgres do
@@ -47,6 +48,57 @@ defmodule OpsCenter.Domain.ReleaseChannel do
 
   actions do
     defaults [:read]
+
+    action :status, :string do
+      description "The release channel, its signers' fingerprints and recent releases, as JSON."
+      run fn _input, _context -> {:ok, OpsCenter.ReleaseChannel.Status.render()} end
+    end
+
+    action :set_channel, :string do
+      description "Change the channel, mode or window. Omitted arguments stay as they are."
+
+      argument :channel, :atom do
+        constraints one_of: [:off, :stable, :candidate]
+      end
+
+      argument :mode, :atom do
+        constraints one_of: [:notify, :approve, :auto]
+      end
+
+      argument :window_days, {:array, :integer}
+      argument :window_start_hour, :integer
+      argument :window_end_hour, :integer
+
+      run fn input, context ->
+        attrs = Map.reject(input.arguments, fn {_, v} -> is_nil(v) end)
+
+        case __MODULE__.configure(__MODULE__.get(), attrs, actor: context.actor) do
+          {:ok, ch} ->
+            {:ok,
+             "release channel #{ch.channel}, mode #{ch.mode}, window days #{inspect(ch.window_days)} " <>
+               "#{ch.window_start_hour}:00-#{ch.window_end_hour}:00 UTC"}
+
+          {:error, e} ->
+            {:error, Exception.message(e)}
+        end
+      end
+    end
+
+    action :resume_channel, :string do
+      description "Resume a paused release channel."
+
+      run fn _input, context ->
+        channel = __MODULE__.get()
+
+        case __MODULE__.resume(channel, actor: context.actor) do
+          {:ok, _} ->
+            {:ok, "release channel resumed (was paused: #{channel.paused_reason || "not paused"})"}
+
+          {:error, e} ->
+            {:error, Exception.message(e)}
+        end
+      end
+    end
 
     create :ensure do
       description "Create the platform channel row if it does not exist (off, approve)."
@@ -96,7 +148,16 @@ defmodule OpsCenter.Domain.ReleaseChannel do
 
     policy action_type(:read) do
       authorize_if actor_attribute_equals(:platform_role, :admin)
-      authorize_if OpsCenter.Access.Checks.FleetOperator
+      authorize_if FleetOperator
+    end
+
+    policy action(:status) do
+      authorize_if actor_attribute_equals(:platform_role, :admin)
+      authorize_if FleetOperator
+    end
+
+    policy action([:set_channel, :resume_channel]) do
+      authorize_if actor_attribute_equals(:platform_role, :admin)
     end
 
     policy action_type([:create, :update]) do

@@ -52,7 +52,8 @@ defmodule OpsCenterWeb.Api.BuildQueueControllerTest do
       signers =
         ~s(releases@example namespaces="git" ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIFYnyNXuN2yKMbjZU3bPtMvCR6rb3o8ByOoB/3DHp/Ka\n)
 
-      {:ok, _} = ReleaseChannel.set_signers(ReleaseChannel.get(), %{allowed_signers: signers}, authorize?: false)
+      {:ok, _} =
+        ReleaseChannel.set_signers(ReleaseChannel.get(), %{allowed_signers: signers}, authorize?: false)
 
       {:ok, _} =
         BuildQueue

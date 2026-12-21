@@ -10,6 +10,10 @@
 #
 # To also move already registered system projects to the repos and the release
 # in the inventory: -e register_platform_repoint=true
+#
+# With release_signers_file set (the operator's own copy of release-signers,
+# docs/release-signing.md), it also sets the keys the release channel trusts
+# for release tags (B-4874). Public keys only; the web UI cannot change them.
 
 - name: Register the fleet in OpsCenter
   hosts: compute[0]
@@ -17,6 +21,7 @@
   gather_facts: false
   vars:
     register_platform_repoint: false
+    release_signers_file: ""
     register_platform_servers: >-
       {{ (groups['compute'] | default([])) + (groups['build_hosts'] | default([]))
          + (groups['db_voters'] | default([])) }}
@@ -35,6 +40,9 @@
           "fusebox" => "{{ ops_center_host_repo_url }}"
         }
       )
+      {% if release_signers_file | length > 0 %}
+      {:ok, _} = Bootstrap.set_release_signers(Base.decode64!("{{ lookup('file', release_signers_file) | b64encode }}"))
+      {% endif %}
       IO.puts("REGISTERED")
   tasks:
     - name: Check the release and repo settings
@@ -75,9 +83,11 @@
             set -a && . /etc/app.env && set +a
             && /opt/app/bin/ops_center rpc "$(echo {{ register_platform_code | b64encode }} | base64 -d)" 2>&1
       register: register_platform_result
-      changed_when: "' registered, paused' in register_platform_result.stdout"
+      changed_when: >-
+        ' registered, paused' in register_platform_result.stdout
+        or 'release signers set' in register_platform_result.stdout
       failed_when: "'REGISTERED' not in register_platform_result.stdout"
 
     - name: What was registered
       ansible.builtin.debug:
-        msg: "{{ register_platform_result.stdout_lines | select('match', '^(server|project) ') | list }}"
+        msg: "{{ register_platform_result.stdout_lines | select('match', '^(server|project|release signers) ') | list }}"

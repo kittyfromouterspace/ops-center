@@ -33,6 +33,7 @@ defmodule OpsCenter.Domain do
   alias OpsCenter.Domain.ProjectNodeStatus
   alias OpsCenter.Domain.ProjectQuery
   alias OpsCenter.Domain.RebootWave
+  alias OpsCenter.Domain.ReleaseChannel
   alias OpsCenter.Domain.RemediationCoverage
   alias OpsCenter.Domain.Server
   alias OpsCenter.Domain.Vm
@@ -374,6 +375,18 @@ defmodule OpsCenter.Domain do
       description:
         "B-3041. Start or resume a fleet REBOOT WAVE in one call — the wave computes its own hosts, order and preconditions; never pick hosts yourself. `dry_run: true` (default) runs every precondition for every host owing a kernel reboot and records per-host verdicts; nothing reboots. `dry_run: false` runs the real wave: one host at a time in fleet order (Patroni leader last, compute hosts serialised; the leader is switched over in code — streaming lag-0 candidate, never nofailover, verified by majority view — right after its reboot is approved), each verified (new kernel running, fleet lease released) before the next; any failed assertion ABORTS the wave with a durable reason. Real reboots still need their proposal approved on /approvals. Idempotent: an active wave is resumed, a finished wave for the same kernel targets is a no-op, so it is safe to call on every tick. `vm` hosts (no fusebox) are listed as excluded with the human recipe. Returns `outcome` (started / resumed / already_done / recent_dry_run / nothing_to_reboot / refused), `reason` on refusal, and `wave`. Read progress with `reboot_wave_status`."
 
+    tool :release_channel_status, ReleaseChannel, :status,
+      description:
+        "B-4874. The platform release channel: channel (off/stable/candidate), mode (notify/approve/auto), rollout window (UTC), paused state and reason, the fingerprints of the keys this installation trusts for release tags, the last tag check, and the last five releases with state (discovered/building/ready/awaiting_approval/rolling_out/done/rejected/failed/rolled_back/superseded), per-project steps and events. READ-ONLY."
+
+    tool :set_release_channel, ReleaseChannel, :set_channel,
+      description:
+        "B-4874. Admin: change the release channel (off/stable/candidate), mode (notify/approve/auto) or rollout window (window_days ISO 1-7, window_start_hour/window_end_hour UTC). Omitted args stay. The channel cannot leave off before the install playbook has set the release signers. Confirm with `release_channel_status`."
+
+    tool :resume_release_channel, ReleaseChannel, :resume_channel,
+      description:
+        "B-4874. Admin: resume a release channel that paused after a failed, refused or rolled-back release. Read `release_channel_status` first: the pause reason says what went wrong."
+
     tool :reboot_wave_status, RebootWave, :status,
       description:
         "B-3041. The current or most recent reboot wave: id, status (active / completed / aborted), dry_run, per-host state (pending / awaiting_approval / verifying / done / excluded / passed / refused / aborted) with each host's reason, the abort reason, and the event log. READ-ONLY — read it to REPORT status; never act on intermediate state."
@@ -558,7 +571,7 @@ defmodule OpsCenter.Domain do
     resource Database
     resource Deployment
     resource OpsCenter.Domain.Release
-    resource OpsCenter.Domain.ReleaseChannel
+    resource ReleaseChannel
     resource OpsCenter.Domain.ReleaseCandidate
     resource HealthCheck
     resource Metric
