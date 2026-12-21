@@ -38,6 +38,7 @@ defmodule OpsCenter.ReleaseChannel.Rollout do
   alias OpsCenter.Domain.ReplicaState
   alias OpsCenter.Domain.Server
   alias OpsCenter.ReleaseChannel.Poller
+  alias OpsCenter.ReleaseChannel.Signers
 
   require Ash.Query
   require Logger
@@ -53,7 +54,7 @@ defmodule OpsCenter.ReleaseChannel.Rollout do
   def tick(now \\ DateTime.utc_now()) do
     case open_candidate() do
       nil -> :idle
-      candidate -> advance(candidate, ReleaseChannel.get(), now)
+      candidate -> guarded_advance(candidate, ReleaseChannel.get(), now)
     end
   rescue
     e ->
@@ -91,6 +92,51 @@ defmodule OpsCenter.ReleaseChannel.Rollout do
 
   # --- states -----------------------------------------------------------------
 
+  # Channel off: nothing moves, and a rollout in progress stops (the operator
+  # asked to hold). A release whose artifacts were signed by a key that is no
+  # longer trusted is rejected before it can be approved or applied.
+  defp guarded_advance(c, channel, now) do
+    untrusted =
+      if c.state in [:ready, :awaiting_approval, :rolling_out],
+        do: untrusted_signers(c, channel),
+        else: []
+
+    cond do
+      channel.channel == :off and c.state == :rolling_out ->
+        stop(c, :failed, "channel switched off during the rollout", now)
+
+      channel.channel == :off ->
+        c
+
+      untrusted != [] ->
+        stop(
+          c,
+          :rejected,
+          "signed by a key no longer in the release signers: #{Enum.join(untrusted, ", ")}",
+          now,
+          pause: true
+        )
+
+      true ->
+        advance(c, channel, now)
+    end
+  end
+
+  defp untrusted_signers(c, channel) do
+    trusted = Signers.fingerprints(channel.allowed_signers)
+
+    c.artifacts
+    |> Enum.flat_map(fn {slug, hash} ->
+      BuildArtifact
+      |> Ash.Query.filter(project_id == ^project!(slug).id and artifact_hash == ^hash)
+      |> Ash.read!(authorize?: false)
+      |> Enum.map(& &1.release_tag_signer)
+    end)
+    |> Enum.reject(&(&1 in trusted))
+    |> Enum.uniq()
+    |> Enum.map(&to_string/1)
+  end
+
   defp advance(%{state: :discovered} = c, channel, now) do
     if channel.paused_at do
       c
@@ -100,7 +146,13 @@ defmodule OpsCenter.ReleaseChannel.Rollout do
           {slug, enqueue(project!(slug), commit, c.version)}
         end
 
-      case Enum.reject(results, fn {_, r} -> r == :ok end) do
+      busy? = Enum.any?(results, fn {_, r} -> r == :busy end)
+
+      case Enum.reject(results, fn {_, r} -> r in [:ok, :busy] end) do
+        [] when busy? ->
+          # a build of the same commit without this tag is in flight: wait for it
+          c
+
         [] ->
           steps =
             Map.new(c.tags, fn {slug, _} -> {slug, %{"state" => "building", "at" => iso(now)}} end)
@@ -113,10 +165,12 @@ defmodule OpsCenter.ReleaseChannel.Rollout do
     end
   end
 
-  defp advance(%{state: :building} = c, _channel, now) do
+  defp advance(%{state: :building} = c, channel, now) do
+    trusted = Signers.fingerprints(channel.allowed_signers)
+
     found =
       Map.new(c.tags, fn {slug, commit} ->
-        {slug, verified_artifact(project!(slug), commit, c.version)}
+        {slug, verified_artifact(project!(slug), commit, c.version, trusted)}
       end)
 
     missing = for {slug, nil} <- found, do: slug
@@ -137,7 +191,7 @@ defmodule OpsCenter.ReleaseChannel.Rollout do
       reason = failed_build(c, missing, now) ->
         stop(c, :failed, reason, now)
 
-      DateTime.diff(now, c.inserted_at) > @build_timeout_s ->
+      DateTime.diff(now, building_since(c)) > @build_timeout_s ->
         stop(
           c,
           :failed,
@@ -167,6 +221,8 @@ defmodule OpsCenter.ReleaseChannel.Rollout do
           else: c
     end
   end
+
+  defp advance(%{state: :awaiting_approval} = c, %{paused_at: paused}, _now) when not is_nil(paused), do: c
 
   defp advance(%{state: :awaiting_approval} = c, _channel, now) do
     case gate(c.approval_proposal_id) do
@@ -212,6 +268,15 @@ defmodule OpsCenter.ReleaseChannel.Rollout do
         applied_at = parse_ts(get_in(c.steps, [slug, "at"]))
 
         cond do
+          intent!(project).desired_version != hash ->
+            stop(
+              c,
+              :failed,
+              "#{slug} was repinned to #{short(intent!(project).desired_version)} by something else during its step; the release does not undo it",
+              now,
+              pause: true
+            )
+
           converged?(project, hash) ->
             put_step(c, slug, "done", now, "#{slug} converged on #{short(hash)}")
 
@@ -225,15 +290,13 @@ defmodule OpsCenter.ReleaseChannel.Rollout do
             )
 
           true ->
-            # a repin lost with the node that wrote it is written again
-            ensure_pinned(project, hash, c.tags[slug], c.version)
             c
         end
 
       _ ->
-        c = put_step(c, slug, "applied", now, "#{slug} → #{short(hash)}")
+        # pin first, then record: a node lost in between pins again (idempotent)
         ensure_pinned(project, hash, c.tags[slug], c.version)
-        c
+        put_step(c, slug, "applied", now, "#{slug} → #{short(hash)}")
     end
   end
 
@@ -306,17 +369,35 @@ defmodule OpsCenter.ReleaseChannel.Rollout do
     case BuildQueue
          |> Ash.Changeset.for_create(:enqueue, attrs)
          |> Ash.create(authorize?: false) do
-      {:ok, %{status: s}} when s in [:queued, :building] -> :ok
-      {:ok, row} -> {:error, {:terminal_row, row.status}}
-      {:error, e} -> {:error, Exception.message(e)}
+      {:ok, _} ->
+        # The enqueue is an upsert on a pending (project, commit): read back what
+        # is actually queued. A build of the same commit without this tag (a push,
+        # an rc on the same commit) is waited for, never counted as this one.
+        BuildQueue
+        |> Ash.Query.filter(project_id == ^project.id and source_ref == ^commit and status in [:queued, :building])
+        |> Ash.read!(authorize?: false)
+        |> case do
+          [] -> {:error, :not_queued}
+          rows -> if Enum.any?(rows, &(&1.verify_tag == version)), do: :ok, else: :busy
+        end
+
+      {:error, e} ->
+        {:error, Exception.message(e)}
     end
   end
 
-  defp verified_artifact(project, commit, version) do
+  defp building_since(c) do
+    case Enum.find(Enum.reverse(c.events), &(&1["event"] == "building")) do
+      %{"at" => at} -> parse_ts(at)
+      _ -> c.updated_at
+    end
+  end
+
+  defp verified_artifact(project, commit, version, trusted) do
     BuildArtifact
     |> Ash.Query.filter(
       project_id == ^project.id and status == :ready and source_ref == ^commit and
-        release_tag == ^version and not is_nil(release_tag_signer)
+        release_tag == ^version and release_tag_signer in ^trusted
     )
     |> Ash.Query.sort(inserted_at: :desc)
     |> Ash.Query.limit(1)
@@ -513,13 +594,48 @@ defmodule OpsCenter.ReleaseChannel.Rollout do
     e -> Logger.warning("ReleaseChannel: finding not filed: #{Exception.message(e)}")
   end
 
+  # A release that is rolling out keeps the tick until it ends: a newer one
+  # must never strand it half-applied.
   defp open_candidate do
+    open =
+      ReleaseCandidate
+      |> Ash.Query.filter(state in ^ReleaseCandidate.open_states())
+      |> Ash.Query.sort(inserted_at: :desc)
+      |> Ash.read!(authorize?: false)
+
+    Enum.find(open, &(&1.state == :rolling_out)) || List.first(open)
+  end
+
+  @doc "Is a release rolling out right now? The poller finds nothing new meanwhile."
+  def rolling_out? do
     ReleaseCandidate
-    |> Ash.Query.filter(state in ^ReleaseCandidate.open_states())
+    |> Ash.Query.filter(state == :rolling_out)
+    |> Ash.exists?(authorize?: false)
+  end
+
+  @doc """
+  On resume: the newest release, if it failed, goes back to `discovered` and
+  is tried again. A rolled-back or rejected one is not: it needs a newer tag
+  (or a repin by hand).
+  """
+  def reopen_failed(now \\ DateTime.utc_now()) do
+    ReleaseCandidate
     |> Ash.Query.sort(inserted_at: :desc)
     |> Ash.Query.limit(1)
     |> Ash.read!(authorize?: false)
-    |> List.first()
+    |> case do
+      [%{state: :failed} = c] ->
+        record(
+          c,
+          %{state: :discovered, steps: %{}, artifacts: %{}, error: nil, finished_at: nil},
+          now,
+          "reopened",
+          "channel resumed: trying #{c.version} again"
+        )
+
+      _ ->
+        nil
+    end
   end
 
   defp project!(slug) do

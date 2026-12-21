@@ -15,7 +15,12 @@ defmodule OpsCenter.ReleaseChannel.Worker do
   @impl Oban.Worker
   def perform(_job) do
     now = DateTime.utc_now()
-    OpsCenter.ReleaseChannel.Poller.maybe_check(now)
+
+    try do
+      OpsCenter.ReleaseChannel.Poller.maybe_check(now)
+    rescue
+      e -> Logger.error("ReleaseChannel: tag check failed: #{Exception.message(e)}")
+    end
 
     case OpsCenter.ReleaseChannel.Rollout.tick(now) do
       :idle -> :ok

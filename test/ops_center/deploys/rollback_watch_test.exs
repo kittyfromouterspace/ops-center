@@ -7,8 +7,6 @@ defmodule OpsCenter.Deploys.RollbackWatchTest do
 
   use OpsCenter.DataCase, async: false
 
-  import OpsCenter.Factory, only: [create!: 2]
-
   alias OpsCenter.Deploys.RollbackWatch
   alias OpsCenter.Domain.BuildArtifact
   alias OpsCenter.Domain.Deployment
@@ -148,6 +146,34 @@ defmodule OpsCenter.Deploys.RollbackWatchTest do
 
     channel = OpsCenter.Domain.ReleaseChannel.get()
     assert channel.paused_reason =~ "v1.2.0 rolled back on #{project.slug}"
+  end
+
+  test "B-4874: never rolls back onto a release artifact that was not rolled out", %{
+    project: project,
+    old: old,
+    deploy: deploy
+  } do
+    # built and verified for a release still waiting for approval: newer than old
+    BuildArtifact.create!(
+      %{
+        project_id: project.id,
+        artifact_hash: "unapproved01",
+        source_ref: "src-unapproved",
+        status: :ready,
+        release_tag: "v9.9.9",
+        release_tag_signer: "SHA256:x",
+        build_finished_at: DateTime.shift(DateTime.utc_now(), minute: -1)
+      },
+      authorize?: false
+    )
+
+    %{version: "v9.9.9", tags: %{}}
+    |> ReleaseCandidate.discover!(authorize?: false)
+    |> ReleaseCandidate.record!(%{state: :awaiting_approval}, authorize?: false)
+
+    health_transition(project, DateTime.shift(deploy.completed_at, minute: 5))
+    assert [%{rolled_back_to: back}] = RollbackWatch.run()
+    assert back == old.artifact_hash
   end
 
   test "a regression BEFORE the deploy window is not the deploy's fault — no rollback", %{

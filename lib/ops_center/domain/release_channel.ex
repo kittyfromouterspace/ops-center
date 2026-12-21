@@ -92,7 +92,13 @@ defmodule OpsCenter.Domain.ReleaseChannel do
 
         case __MODULE__.resume(channel, actor: context.actor) do
           {:ok, _} ->
-            {:ok, "release channel resumed (was paused: #{channel.paused_reason || "not paused"})"}
+            retried =
+              case OpsCenter.ReleaseChannel.Rollout.reopen_failed() do
+                %{version: v} -> "; retrying #{v}"
+                _ -> ""
+              end
+
+            {:ok, "release channel resumed (was paused: #{channel.paused_reason || "not paused"})#{retried}"}
 
           {:error, e} ->
             {:error, Exception.message(e)}

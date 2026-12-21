@@ -29,7 +29,10 @@ defmodule OpsCenter.ReleaseChannel.RolloutTest do
 
   defmodule StubTags do
     @moduledoc false
-    def list(owner_repo), do: {:ok, Map.get(tags(), owner_repo, %{})}
+    def list(owner_repo) do
+      if Application.get_env(:ops_center, :release_stub_raise), do: raise("tag source down")
+      {:ok, Map.get(tags(), owner_repo, %{})}
+    end
 
     def peel(owner_repo, tag) do
       case get_in(tags(), [owner_repo, tag]) do
@@ -49,6 +52,7 @@ defmodule OpsCenter.ReleaseChannel.RolloutTest do
       Application.delete_env(:ops_center, :release_tag_source)
       Application.delete_env(:ops_center, :release_stub_tags)
       Application.delete_env(:ops_center, :release_stub_messages)
+      Application.delete_env(:ops_center, :release_stub_raise)
     end)
 
     server = Factory.create!(:server, %{name: "s1"})
@@ -152,9 +156,18 @@ defmodule OpsCenter.ReleaseChannel.RolloutTest do
     |> Ash.create!(authorize?: false)
   end
 
-  defp candidate do
-    {:ok, [c]} = Ash.read(ReleaseCandidate, authorize?: false)
-    c
+  defp candidate(version \\ "v1.2.0") do
+    ReleaseCandidate
+    |> Ash.Query.filter(version == ^version)
+    |> Ash.read_one!(authorize?: false)
+  end
+
+  defp admin_run(action) do
+    admin = Factory.create!(:admin, %{})
+
+    ReleaseChannel
+    |> Ash.ActionInput.for_action(action, %{}, actor: admin)
+    |> Ash.run_action()
   end
 
   defp ready_candidate!(ctx, opts \\ []) do
@@ -396,6 +409,162 @@ defmodule OpsCenter.ReleaseChannel.RolloutTest do
       ReleaseChannel.pause!(ReleaseChannel.get(), "operator", authorize?: false)
       Rollout.tick(@now)
       assert candidate().state == :failed
+    end
+  end
+
+  describe "review fixes" do
+    test "a newer tag found during a rollout waits; the rollout keeps the tick", ctx do
+      ready_candidate!(ctx, channel: %{channel: :stable, mode: :auto})
+      Rollout.tick(@now)
+      Rollout.tick(@now)
+      assert desired(ctx.projects["fusebox"]) == "hash-fusebox"
+
+      publish!("v1.2.1")
+      :ok = Poller.check(@now)
+      assert is_nil(candidate("v1.2.1"))
+
+      # even a newer open row does not take the tick from a rollout
+      ReleaseCandidate.discover!(%{version: "v1.2.1", tags: %{}}, authorize?: false)
+      heartbeat!(ctx.projects["fusebox"], ctx.server, "hash-fusebox")
+      Rollout.tick(@now)
+      assert desired(ctx.projects["build_agent"]) == "hash-build_agent"
+    end
+
+    test "switching the channel off holds a ready release", ctx do
+      ready_candidate!(ctx,
+        channel: %{channel: :stable, mode: :auto, window_start_hour: 4, window_end_hour: 6}
+      )
+
+      configure!(%{channel: :off})
+      Rollout.tick(~U[2026-12-21 04:30:00.000000Z])
+      assert candidate().state == :ready
+    end
+
+    test "an approval does not start a rollout on a paused or off channel", ctx do
+      ready_candidate!(ctx)
+      Rollout.tick(@now)
+
+      {:ok, proposal} =
+        AgentActionProposal.get(candidate().approval_proposal_id, authorize?: false)
+
+      {:ok, _} = AgentActionProposal.approve(proposal, "go", actor: Factory.create!(:admin, %{}))
+
+      ReleaseChannel.pause!(ReleaseChannel.get(), "hold", authorize?: false)
+      Rollout.tick(@now)
+      assert candidate().state == :awaiting_approval
+    end
+
+    test "a build already queued for the same commit is waited for, not taken over", ctx do
+      configure!(%{channel: :stable})
+      publish!("v1.2.0")
+      :ok = Poller.check(@now)
+
+      {:ok, row} =
+        BuildQueue
+        |> Ash.Changeset.for_create(:enqueue, %{
+          project_id: ctx.projects["fusebox"].id,
+          source_ref: commit("fusebox"),
+          source_branch: "main"
+        })
+        |> Ash.create(authorize?: false)
+
+      Rollout.tick(@now)
+      assert candidate().state == :discovered
+
+      row
+      |> Ash.Changeset.for_update(:mark_done, %{artifact_hash: "x"})
+      |> Ash.update!(authorize?: false)
+
+      Rollout.tick(@now)
+      assert candidate().state == :building
+    end
+
+    test "the build timeout counts from when the builds were queued" do
+      configure!(%{channel: :stable})
+      publish!("v1.2.0")
+      :ok = Poller.check(@now)
+      ReleaseChannel.pause!(ReleaseChannel.get(), "hold", authorize?: false)
+      later = DateTime.shift(@now, hour: 5)
+      Rollout.tick(later)
+      assert candidate().state == :discovered
+
+      ReleaseChannel.resume!(ReleaseChannel.get(), authorize?: false)
+      Rollout.tick(later)
+      Rollout.tick(DateTime.shift(later, minute: 2))
+      assert candidate().state == :building
+    end
+
+    test "resuming the channel retries a release that failed", ctx do
+      ready_candidate!(ctx, channel: %{channel: :stable, mode: :auto})
+      Rollout.tick(@now)
+      Rollout.tick(@now)
+      Rollout.tick(DateTime.shift(@now, hour: 2))
+      assert candidate().state == :failed
+
+      assert {:ok, _} = admin_run(:resume_channel)
+      c = candidate()
+      assert c.state == :discovered
+      assert c.steps == %{}
+      assert is_nil(c.error)
+    end
+
+    test "resuming does not retry a release that was rolled back", ctx do
+      ready_candidate!(ctx, channel: %{channel: :stable, mode: :auto})
+      Rollout.tick(@now)
+      Rollout.tick(@now)
+      :ok = Rollout.rolled_back(ctx.projects["fusebox"], "hash-fusebox")
+
+      assert {:ok, _} = admin_run(:resume_channel)
+      assert candidate().state == :rolled_back
+    end
+
+    test "a repin by hand during a step stops the release instead of being undone", ctx do
+      ready_candidate!(ctx, channel: %{channel: :stable, mode: :auto})
+      Rollout.tick(@now)
+      Rollout.tick(@now)
+      assert desired(ctx.projects["fusebox"]) == "hash-fusebox"
+
+      intent!(ctx.projects["fusebox"], "old-fusebox")
+      Rollout.tick(@now)
+
+      assert desired(ctx.projects["fusebox"]) == "old-fusebox"
+      c = candidate()
+      assert c.state == :failed
+      assert c.error =~ "repinned"
+    end
+
+    test "a release whose signer was removed from the signers does not go on", ctx do
+      ready_candidate!(ctx)
+
+      other =
+        "other@example ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIHL2YFOcogI5pHY1eiRmuQTUqOC4Jdq1DsCHnKAfq0/+"
+
+      ReleaseChannel.set_signers!(ReleaseChannel.get(), %{allowed_signers: other}, authorize?: false)
+      Rollout.tick(@now)
+
+      assert candidate().state == :rejected
+      assert ReleaseChannel.get().paused_at
+    end
+
+    test "artifacts signed by an untrusted key never make a release ready", ctx do
+      configure!(%{channel: :stable})
+      publish!("v1.2.0")
+      :ok = Poller.check(@now)
+      Rollout.tick(@now)
+      verified_artifacts!(ctx.projects, "v1.2.0", signer: "SHA256:someoneelse")
+      Rollout.tick(@now)
+      assert candidate().state == :building
+    end
+
+    test "a failing tag check does not stop the rollout tick", ctx do
+      ready_candidate!(ctx)
+      Application.put_env(:ops_center, :release_stub_raise, true)
+      # force the hourly check to run now
+      OpsCenter.Repo.query!("UPDATE release_channels SET last_checked_at = NULL")
+
+      assert :ok = OpsCenter.ReleaseChannel.Worker.perform(%Oban.Job{})
+      assert ReleaseChannel.get().last_error =~ "tag source down"
+      assert candidate().state == :awaiting_approval
     end
   end
 

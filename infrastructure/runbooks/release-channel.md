@@ -63,12 +63,15 @@ Each stop files a finding, and the release ends in one of these states:
 
 | End state | Cause | Channel |
 |---|---|---|
-| `rejected` | A build was refused for its tag (unsigned, unknown key, wrong commit), or a person rejected the approval. | Paused on a refused tag. |
-| `failed` | A build failed, built without verification (builder too old), took more than 3 h, or a rollout step did not converge in 45 min. | Paused on a rollout step. |
+| `rejected` | A build was refused for its tag (unsigned, unknown key, wrong commit), the signer's key was removed from your signers before the rollout, or a person rejected the approval. | Paused, except on a rejected approval. |
+| `failed` | A build failed, built without verification (builder too old), or took more than 3 h after it was queued. Or a rollout step did not converge in 45 min, a project was repinned by someone else during its step (the release never undoes that), or the channel was switched off mid-rollout. | Paused on a rollout step that did not converge or was repinned. |
 | `rolled_back` | RollbackWatch repinned a project away from the release's artifact after a regression. | Paused. |
 | `superseded` | A newer release was found before this one started rolling out. | Unchanged. |
 
-A paused channel starts nothing new.
+A paused channel starts nothing new, and an approval waits until it is
+resumed. While a release is rolling out, no newer release is looked for. A
+build of the same commit that is already queued without the tag (a push, an
+rc on the same commit) is waited for and then built again with verification.
 
 ## Recover
 
@@ -81,8 +84,13 @@ A paused channel starts nothing new.
    reconciler converge, or repin them back with `repin_project` (the previous
    artifacts are still `ready`).
 4. A rollback: the regression's finding names the evidence.
-5. `resume_release_channel` when understood. The next check finds the newest
-   release again.
+5. `resume_release_channel` when understood. If the newest release `failed`,
+   it is tried again from the start. A `rolled_back` or `rejected` release is
+   not retried: wait for a newer tag, or repin by hand.
 
-To hold a version, set the channel `off`. Pinning by hand (`repin_project`)
-works as before.
+To hold a version, set the channel `off`: an open release stays where it is,
+and a rollout in progress stops. Pinning by hand (`repin_project`) works as
+before; during a rollout step it stops the release.
+
+RollbackWatch never rolls a project back onto an artifact of a release that
+did not roll out (one waiting for approval, in notify mode, or superseded).

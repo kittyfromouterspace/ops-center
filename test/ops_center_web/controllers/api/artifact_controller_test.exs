@@ -136,6 +136,35 @@ defmodule OpsCenterWeb.Api.ArtifactControllerTest do
       assert artifact.release_tag_signer == "SHA256:abc"
     end
 
+    test "B-4874: a verified rebuild of an existing artifact records its tag", %{
+      conn: conn,
+      project: project
+    } do
+      body = %{
+        "project_slug" => project.slug,
+        "artifact_hash" => "b4874000000000b",
+        "source_ref" => String.duplicate("a", 40),
+        "status" => "building"
+      }
+
+      conn |> authed() |> post("/api/internal/artifacts", body)
+
+      build_conn()
+      |> authed()
+      |> post(
+        "/api/internal/artifacts",
+        Map.merge(body, %{"release_tag" => "v1.2.0", "release_tag_signer" => "SHA256:abc"})
+      )
+
+      {:ok, [artifact]} =
+        BuildArtifact
+        |> Ash.Query.filter(project_id == ^project.id)
+        |> Ash.read(authorize?: false)
+
+      assert artifact.release_tag == "v1.2.0"
+      assert artifact.release_tag_signer == "SHA256:abc"
+    end
+
     test "is idempotent on (project, hash)", %{conn: conn, project: project} do
       body = %{
         "project_slug" => project.slug,

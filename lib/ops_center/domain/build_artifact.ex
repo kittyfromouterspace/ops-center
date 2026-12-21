@@ -69,6 +69,12 @@ defmodule OpsCenter.Domain.BuildArtifact do
       change MirrorArtifactToDependents
     end
 
+    # B-4874: a verified build of a hash that already exists (same commit
+    # built before, e.g. an rc and the final tag on one commit) records its tag.
+    update :record_release_tag do
+      accept [:release_tag, :release_tag_signer]
+    end
+
     update :update do
       accept [
         :size_bytes,

@@ -48,11 +48,15 @@ defmodule OpsCenter.ReleaseChannel.Poller do
         channel.paused_at ->
           :ok
 
+        # a newer release waits until the one rolling out has finished
+        OpsCenter.ReleaseChannel.Rollout.rolling_out?() ->
+          :ok
+
         match?({:error, _}, Signers.parse(channel.allowed_signers)) ->
           {:error, "no release signers"}
 
         true ->
-          discover(channel, now)
+          safe_discover(channel, now)
       end
 
     error =
@@ -63,6 +67,13 @@ defmodule OpsCenter.ReleaseChannel.Poller do
 
     ReleaseChannel.record_check(channel, %{last_error: error}, authorize?: false)
     :ok
+  end
+
+  # A raising check must not stop the worker before Rollout.tick runs.
+  defp safe_discover(channel, now) do
+    discover(channel, now)
+  rescue
+    e -> {:error, Exception.message(e)}
   end
 
   defp discover(channel, now) do
