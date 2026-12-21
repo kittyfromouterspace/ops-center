@@ -67,13 +67,17 @@ defmodule OpsCenterWeb.AddonsSettingsTest do
         slug: "agents",
         name: "Agents",
         base_url: "http://agents.test",
-        token: "very-secret-core-token"
+        token: "very-secret-core-token",
+        edge_project: "agents_addon"
       }
     })
     |> render_submit()
 
     html = render(view)
     assert has_element?(view, "#addon-agents", "http://agents.test")
+    # B-5061: the project whose edge backend serves the mount.
+    assert has_element?(view, "#addon-agents", "be_agents_addon")
+    assert [%{edge_project: "agents_addon"}] = Addons.all()
     assert has_element?(view, "#addon-agents", "healthy")
     assert has_element?(view, "#addon-agents", "1.2.0")
     refute html =~ "very-secret-core-token"

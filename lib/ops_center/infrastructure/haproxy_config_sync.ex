@@ -96,6 +96,8 @@ defmodule OpsCenter.Infrastructure.HAProxyConfigSync do
 
   @map_file "/etc/haproxy/domains.map"
   @wildcard_map_file "/etc/haproxy/domains-wildcard.map"
+  # B-5061: `<core host><mount>/` → `be_<project>` for add-on path mounts.
+  @paths_map_file "/etc/haproxy/paths.map"
 
   @doc """
   B-604: reconcile the runtime domain → `be_<slug>` routing on every HAProxy edge
@@ -108,16 +110,28 @@ defmodule OpsCenter.Infrastructure.HAProxyConfigSync do
   @spec sync_domain_maps() :: :ok
   def sync_domain_maps do
     if static_edge?() do
-      %{exact: exact, wildcard: wild} = global_map_pairs()
+      maps = desired_maps()
 
       Enum.each(haproxy_edge_servers(), fn server_name ->
         node = fusebox_node_for_server(server_name)
-        sync_one_map(node, server_name, @map_file, exact)
-        sync_one_map(node, server_name, @wildcard_map_file, wild)
+        Enum.each(maps, fn {file, pairs} -> sync_one_map(node, server_name, file, pairs) end)
       end)
     end
 
     :ok
+  end
+
+  @doc false
+  # Every runtime map the static edge routes with, and its desired pairs.
+  @spec desired_maps() :: [{String.t(), [{String.t(), String.t()}]}]
+  def desired_maps do
+    %{exact: exact, wildcard: wild} = global_map_pairs()
+
+    [
+      {@map_file, exact},
+      {@wildcard_map_file, wild},
+      {@paths_map_file, OpsCenter.Addons.edge_entries()}
+    ]
   end
 
   defp sync_one_map(node, server_name, file, pairs) do

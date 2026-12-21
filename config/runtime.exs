@@ -831,6 +831,8 @@ if config_env() == :prod do
     check_origin: ["https://#{host}"],
     force_ssl: [hsts: true, max_age: 31_536_000]
 
+  config :ops_center, :addon_edge_mounts, System.get_env("ADDON_EDGE_MOUNTS") == "true"
+
   # B-1611: agent proposal graduation. `shadow` (default) annotates every guarded
   # executable proposal with the would-be verdict + the tool's track record;
   # `authoritative` approves by policy ONLY the tools listed in
@@ -890,6 +892,12 @@ if config_env() == :prod do
             _ -> :enabled
           end)
 
+  # B-5061: add-on path mounts on core's own host (e.g. /agents). The project
+  # whose edge backend serves the env entry's mount; the hosts the mounts live
+  # on (default: the endpoint host); and the master switch, off until the
+  # mount security review (B-5064) passes.
+  config :ops_center, :coding_agent_edge_project, System.get_env("CODING_AGENT_EDGE_PROJECT")
+
   config :ops_center,
          :coding_agent_forward_caller_credential,
          System.get_env("CODING_AGENT_FORWARD_CALLER_CREDENTIAL") == "true"
@@ -903,6 +911,12 @@ if config_env() == :prod do
   config :ops_center,
          :coding_agent_url,
          System.get_env("CODING_AGENT_URL") || System.get_env("FORGE_API_URL")
+
+  if hosts = System.get_env("ADDON_MOUNT_HOSTS") do
+    config :ops_center,
+           :addon_mount_hosts,
+           hosts |> String.split(",", trim: true) |> Enum.map(&String.trim/1)
+  end
 
   # B-022 (partial): pg_notify listener URL. Must be a persistent session
   # connection (not PgBouncer in transaction mode). Set DATABASE_DIRECT_URL to

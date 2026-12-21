@@ -1,0 +1,8 @@
+# HAProxy add-on path mount map (B-5061; runtime-owned by ops_center).
+#
+# Entries are `<core host><mount>/ be_<project>`, e.g.
+#   ops.example.com/agents/ be_agents_addon
+# The frontend appends `/` to Host+path before a `map_beg` lookup, so a mount
+# matches whole path segments only (/agents, /agents/x; never /agentsx).
+# ops_center keeps this current over the stats socket from its add-on
+# registry; Ansible only guarantees the file exists. Empty: no mounts.

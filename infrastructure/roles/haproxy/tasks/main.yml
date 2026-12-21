@@ -176,6 +176,17 @@
   when: haproxy_static_edge | default(false) | bool
   notify: Reload haproxy
 
+- name: Deploy the add-on path mount map (B-5061, runtime-populated by ops_center)
+  ansible.builtin.template:
+    src: paths.map.j2
+    dest: "{{ haproxy_paths_map }}"
+    owner: fusebox
+    group: fusebox
+    mode: "0644"
+    force: false  # never clobber the runtime-populated map on a re-run
+  when: haproxy_static_edge | default(false) | bool
+  notify: Reload haproxy
+
 # The assembled /etc/haproxy/haproxy.cfg + the staging haproxy.cfg.pending
 # are written by `Fusebox.HAProxy.assemble_and_reload` on every snippet
 # update. Both must be fusebox-writable. If they don't exist yet (fresh

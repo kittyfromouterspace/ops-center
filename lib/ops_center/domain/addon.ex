@@ -29,14 +29,14 @@ defmodule OpsCenter.Domain.Addon do
 
     create :create do
       primary? true
-      accept [:slug, :name, :base_url, :credential_key, :enabled]
+      accept [:slug, :name, :base_url, :credential_key, :enabled, :edge_project]
     end
 
     update :update do
       primary? true
       # The format validations below are not atomic-capable.
       require_atomic? false
-      accept [:name, :base_url, :enabled]
+      accept [:name, :base_url, :enabled, :edge_project]
     end
   end
 
@@ -51,6 +51,10 @@ defmodule OpsCenter.Domain.Addon do
       message: "must be lowercase letters, digits, - or _, starting with a letter"
 
     validate match(:base_url, ~r{^https?://[^\s/]+}), message: "must be an http(s) URL"
+
+    validate match(:edge_project, ~r/^[a-z][a-z0-9_-]{0,62}$/),
+      message: "must be a project slug",
+      where: present(:edge_project)
   end
 
   attributes do
@@ -67,6 +71,13 @@ defmodule OpsCenter.Domain.Addon do
     end
 
     attribute :enabled, :boolean, allow_nil?: false, default: true, public?: true
+
+    attribute :edge_project, :string do
+      allow_nil? true
+      public? true
+
+      description "B-5061: the project whose edge backend (be_<slug>) serves the add-on's mount path on core's host."
+    end
 
     timestamps()
   end
