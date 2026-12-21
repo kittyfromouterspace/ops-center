@@ -91,8 +91,11 @@ defmodule OpsCenter.FleetSeed do
 
   defp known_keys(map) do
     case Map.keys(map) -- @known_keys do
-      [] -> :ok
-      unknown -> {:error, "FLEET_SEED_JSON: unknown key(s) #{Enum.join(Enum.sort(unknown), ", ")}"}
+      [] ->
+        :ok
+
+      unknown ->
+        {:error, "FLEET_SEED_JSON: unknown key(s) #{Enum.join(Enum.sort(unknown), ", ")}"}
     end
   end
 
@@ -115,7 +118,8 @@ defmodule OpsCenter.FleetSeed do
   defp server(%{"name" => name} = entry) when is_binary(name) and name != "" do
     with {:ok, host_type} <- host_type(name, Map.get(entry, "host_type", "server")),
          {:ok, class} <- class(name, Map.get(entry, "class")),
-         {:ok, capabilities} <- string_list(name, "capabilities", Map.get(entry, "capabilities", [])) do
+         {:ok, capabilities} <-
+           string_list(name, "capabilities", Map.get(entry, "capabilities", [])) do
       {:ok, %{name: name, host_type: host_type, class: class, capabilities: capabilities}}
     end
   end
@@ -124,8 +128,11 @@ defmodule OpsCenter.FleetSeed do
 
   defp host_type(name, value) do
     case Map.fetch(@host_types, value) do
-      {:ok, atom} -> {:ok, atom}
-      :error -> {:error, "FLEET_SEED_JSON: #{name}: host_type must be one of server, vm (got #{inspect(value)})"}
+      {:ok, atom} ->
+        {:ok, atom}
+
+      :error ->
+        {:error, "FLEET_SEED_JSON: #{name}: host_type must be one of server, vm (got #{inspect(value)})"}
     end
   end
 
@@ -142,8 +149,11 @@ defmodule OpsCenter.FleetSeed do
 
   defp unique_names(servers) do
     case servers |> Enum.frequencies_by(& &1.name) |> Enum.filter(fn {_, n} -> n > 1 end) do
-      [] -> {:ok, servers}
-      dups -> {:error, "FLEET_SEED_JSON: server(s) listed twice: #{dups |> Enum.map(&elem(&1, 0)) |> Enum.join(", ")}"}
+      [] ->
+        {:ok, servers}
+
+      dups ->
+        {:error, "FLEET_SEED_JSON: server(s) listed twice: #{Enum.map_join(dups, ", ", &elem(&1, 0))}"}
     end
   end
 
@@ -188,7 +198,7 @@ defmodule OpsCenter.FleetSeed do
         {:cont, {:ok, acc ++ [%{name: name, decommissioned_on: on}]}}
 
       _, _ ->
-        {:halt, {:error, "FLEET_SEED_JSON: decommissioned_servers entries need \"name\" and \"decommissioned_on\""}}
+        {:halt, {:error, ~s(FLEET_SEED_JSON: decommissioned_servers entries need "name" and "decommissioned_on")}}
     end)
   end
 
