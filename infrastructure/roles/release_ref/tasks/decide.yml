@@ -1,0 +1,55 @@
+---
+# Inputs: _rr_pin, _rr_live ('' when unknown), _rr_configured, _rr_status.
+# infrastructure/tests/release_ref.yml exercises every branch.
+
+- name: Refuse when OpsCenter is configured but does not answer
+  ansible.builtin.fail:
+    msg: >-
+      {{ ops_center_release_url }}/api/v1/release did not answer (status {{ _rr_status }}).
+      Check the URL and the API key ({{ ops_center_release_api_token_var }}), or re-run with
+      -e ops_center_release_offline=true to use the pin ({{ _rr_pin or 'none set' }}).
+  when:
+    - _rr_configured | bool
+    - (_rr_status | int) not in [200, 404]
+    - not (ops_center_release_offline | bool)
+
+- name: Refuse release names that are not tags
+  ansible.builtin.assert:
+    that: _rr_bad | length == 0
+    fail_msg: "{{ _rr_bad | join(', ') }} is not a release tag such as v1.2.3"
+    quiet: true
+  vars:
+    _rr_bad: "{{ [_rr_pin, _rr_live] | select | reject('match', '^v[0-9]+\\.[0-9]+\\.[0-9]+$') | list }}"
+
+- name: Refuse without any release
+  ansible.builtin.fail:
+    msg: >-
+      No release to use: the installation reports none{{ '' if (_rr_configured | bool) else ' (ops_center_url or the API key not set)' }},
+      and no pin is set. Set ops_center_release_pin for a first install.
+  when: not _rr_pin and not _rr_live
+
+- name: Refuse a downgrade
+  ansible.builtin.fail:
+    msg: >-
+      The pin {{ _rr_pin }} is older than {{ _rr_live }}, which the release channel rolled out.
+      This run would put the older release back. Remove or raise the pin, or re-run with
+      -e ops_center_allow_downgrade=true if the downgrade is intended.
+  when:
+    - _rr_pin | length > 0
+    - _rr_live | length > 0
+    - (_rr_pin[1:]) is version(_rr_live[1:], '<')
+    - not (ops_center_allow_downgrade | bool)
+
+- name: Use the resolved release for this run
+  ansible.builtin.set_fact:
+    ops_center_release_ref: >-
+      {{ _rr_live if not _rr_pin else (_rr_pin if (not _rr_live or (_rr_pin[1:]) is version(_rr_live[1:], '>=') or (ops_center_allow_downgrade | bool)) else _rr_live) }}
+    ops_center_release_source: >-
+      {{ 'installation' if not _rr_pin else ('pin' if (not _rr_live or (_rr_pin[1:]) is version(_rr_live[1:], '>=') or (ops_center_allow_downgrade | bool)) else 'installation') }}
+    ops_center_release_resolved: true
+  run_once: true
+
+- name: Report the release
+  ansible.builtin.debug:
+    msg: "Platform release for this run: {{ ops_center_release_ref }} (from the {{ ops_center_release_source }}; installation reports {{ _rr_live or 'none' }}, pin {{ _rr_pin or 'none' }})"
+  run_once: true

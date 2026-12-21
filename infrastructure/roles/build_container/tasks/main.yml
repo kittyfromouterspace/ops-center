@@ -1,4 +1,11 @@
 ---
+- name: Resolve the platform release (installation, pin, downgrade guard)
+  ansible.builtin.include_role:
+    name: release_ref
+    apply:
+      tags: [always]
+  tags: [always]
+
 # Build container role — Alpine-based Firecracker build VM.
 #
 # Architecture (post-2026-05-23 rewrite, see manifest §2.2 + the

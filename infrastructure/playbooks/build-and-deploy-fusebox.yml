@@ -40,6 +40,13 @@
     enable_chroot_build: false
 
   tasks:
+    - name: Resolve the platform release (installation, pin, downgrade guard)
+      ansible.builtin.include_role:
+        name: release_ref
+        apply:
+          tags: [always]
+      tags: [always]
+
     - name: Check if tarball already pre-staged
       ansible.builtin.stat:
         path: /tmp/fusebox-release.tar.gz

@@ -16,7 +16,9 @@ project has no version). Later updates go through the normal pipeline.
 Before you start:
 
 - OpsCenter runs and `playbooks/register-platform.yml` has been run.
-- `ops_center_release_ref` in the inventory is a signed release tag.
+- The release resolves: either the installation reports one (`GET /api/v1/release`,
+  API key `vault_ops_center_release_api_token`) or `ops_center_release_pin` names a
+  signed release tag (first install). See `roles/release_ref`.
 - Your management repo holds your own copy of `release-signers`
   (see `docs/release-signing.md`).
 

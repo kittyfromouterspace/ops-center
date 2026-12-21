@@ -1,0 +1,13 @@
+---
+# Where the installation answers GET /api/v1/release (empty: no OpsCenter yet).
+ops_center_release_url: "{{ ops_center_url | default('') }}"
+# Read-only API key of a fleet operator. Read from the vault file when the play
+# did not load it.
+ops_center_release_api_token_var: vault_ops_center_release_api_token
+# Optional pin: the release for a first install, or an explicit upgrade ahead of
+# the channel. A legacy inventory's ops_center_release_ref counts as the pin.
+ops_center_release_pin: ""
+# A pin older than the rolled-out release fails unless this is true.
+ops_center_allow_downgrade: false
+# OpsCenter configured but not answering fails unless this is true (then the pin is used).
+ops_center_release_offline: false

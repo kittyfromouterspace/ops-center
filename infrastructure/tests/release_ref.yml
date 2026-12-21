@@ -1,0 +1,112 @@
+---
+# roles/release_ref: the release for an Ansible run comes from the installation,
+# checked against an optional pin. Runs locally against a tiny HTTP stub:
+#   ansible-playbook -i localhost, -c local tests/release_ref.yml
+# Run by test/infrastructure/release_ref_role_test.exs.
+
+- name: Fake two hosts and an OpsCenter stub
+  hosts: localhost
+  connection: local
+  gather_facts: false
+  tasks:
+    - name: Add the hosts
+      ansible.builtin.add_host:
+        name: "{{ item }}"
+        groups: fake
+        ansible_connection: local
+        ansible_python_interpreter: "{{ ansible_playbook_python }}"
+      loop: [h1, h2]
+
+    - name: Start the stub (200 for /live, 404 for /none, 500 for /broken)
+      ansible.builtin.shell: |
+        nohup {{ ansible_playbook_python }} - >/dev/null 2>&1 <<'PY' &
+        import http.server, json
+        class H(http.server.BaseHTTPRequestHandler):
+            def do_GET(self):
+                ok = self.headers.get("Authorization") == "Bearer t0ken"
+                code, body = {"/live/api/v1/release": (200, {"release": "v1.4.2"}),
+                              "/none/api/v1/release": (404, {"release": None})}.get(self.path, (500, {}))
+                if not ok: code, body = 401, {}
+                self.send_response(code); self.send_header("Content-Type", "application/json"); self.end_headers()
+                self.wfile.write(json.dumps(body).encode())
+            def log_message(self, *a): pass
+        http.server.HTTPServer(("127.0.0.1", 18765), H).serve_forever()
+        PY
+        echo $!
+      register: stub
+      changed_when: false
+
+    - name: Wait for the stub
+      ansible.builtin.wait_for:
+        port: 18765
+        host: 127.0.0.1
+        timeout: 10
+
+- name: Cases
+  hosts: fake
+  gather_facts: false
+  vars:
+    vault_ops_center_release_api_token: t0ken
+    base: http://127.0.0.1:18765
+  tasks:
+    # ── decision table, through the whole role ──────────────────────────
+    - name: Installation only -> its release
+      ansible.builtin.include_tasks: release_ref_case.yml
+      vars: {case: live-only, url: "{{ base }}/live", pin: "", want: v1.4.2, want_source: installation}
+
+    - name: Pin equal to the installation -> fine
+      ansible.builtin.include_tasks: release_ref_case.yml
+      vars: {case: equal, url: "{{ base }}/live", pin: v1.4.2, want: v1.4.2}
+
+    - name: Pin ahead of the installation -> the pin (explicit upgrade)
+      ansible.builtin.include_tasks: release_ref_case.yml
+      vars: {case: ahead, url: "{{ base }}/live", pin: v1.10.0, want: v1.10.0, want_source: pin}
+
+    - name: Pin behind the installation -> refused
+      ansible.builtin.include_tasks: release_ref_case.yml
+      vars: {case: downgrade, url: "{{ base }}/live", pin: v1.4.1, want_fail: "older than v1.4.2"}
+
+    - name: Pin behind, downgrade allowed -> the pin
+      ansible.builtin.include_tasks: release_ref_case.yml
+      vars: {case: downgrade-allowed, url: "{{ base }}/live", pin: v1.4.1, allow: true, want: v1.4.1}
+
+    - name: Nothing rolled out yet (404) -> the pin
+      ansible.builtin.include_tasks: release_ref_case.yml
+      vars: {case: none-yet, url: "{{ base }}/none", pin: v1.4.0, want: v1.4.0}
+
+    - name: No OpsCenter configured -> the pin (first install)
+      ansible.builtin.include_tasks: release_ref_case.yml
+      vars: {case: first-install, url: "", pin: v1.4.0, want: v1.4.0}
+
+    - name: Configured but broken -> refused
+      ansible.builtin.include_tasks: release_ref_case.yml
+      vars: {case: broken, url: "{{ base }}/broken", pin: v1.4.0, want_fail: "did not answer"}
+
+    - name: Configured but broken, offline allowed -> the pin
+      ansible.builtin.include_tasks: release_ref_case.yml
+      vars: {case: offline, url: "{{ base }}/broken", pin: v1.4.0, offline: true, want: v1.4.0}
+
+    - name: Neither -> refused
+      ansible.builtin.include_tasks: release_ref_case.yml
+      vars: {case: neither, url: "", pin: "", want_fail: "No release to use"}
+
+    - name: Pin that is not a tag -> refused
+      ansible.builtin.include_tasks: release_ref_case.yml
+      vars: {case: bad-pin, url: "", pin: main, want_fail: "not a release tag"}
+
+    - name: Legacy inventory (ops_center_release_ref as the pin) -> still guarded
+      ansible.builtin.include_tasks: release_ref_case.yml
+      vars: {case: legacy, url: "{{ base }}/live", legacy_pin: v1.3.9, pin: "", want_fail: "older than v1.4.2"}
+
+- name: Stop the stub
+  hosts: localhost
+  connection: local
+  gather_facts: false
+  tasks:
+    - name: Kill it
+      ansible.builtin.command: kill {{ hostvars['localhost'].stub.stdout }}
+      changed_when: false
+
+    - name: Done
+      ansible.builtin.debug:
+        msg: release_ref cases behaved as expected

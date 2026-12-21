@@ -1,4 +1,11 @@
 ---
+- name: Resolve the platform release (installation, pin, downgrade guard)
+  ansible.builtin.include_role:
+    name: release_ref
+    apply:
+      tags: [always]
+  tags: [always]
+
 - name: Create ops_center user
   ansible.builtin.user:
     name: ops_center
