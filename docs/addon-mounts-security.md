@@ -31,9 +31,9 @@ Therefore:
 
 ### Residual risks
 
-1. **Script on a mounted page opens a core page in a new window and drives it.** CSP has no control over navigation, and a window opened on the same origin is fully scriptable by its opener. Through it, a script can read core pages (CSRF tokens included) and click through core's UI as the user. `connect-src` does not apply to that window. **So any XSS in an add-on works like an XSS in ops center for the signed-in user.** The Agents CSP makes XSS unlikely but cannot rule it out. *Mitigation: B-5106 (step-up re-auth for the most sensitive actions).*
+1. **Script on a mounted page opens a core page in a new window and drives it.** CSP has no control over navigation, and a window opened on the same origin is fully scriptable by its opener. Through it, a script can read core pages (CSRF tokens included) and click through core's UI as the user. `connect-src` does not apply to that window. **So any XSS in an add-on works like an XSS in ops center for the signed-in user.** The Agents CSP makes XSS unlikely but cannot rule it out. *Mitigation: B-5106, step-up TOTP: the most sensitive actions need a code confirmed in the last 10 minutes.*
 2. **A malicious or compromised add-on build controls its own response headers**, so it can drop its own CSP and run anything with the user's ops center rights. Only who can publish the add-on's build limits this. The add-on's CSP is also its own to keep: one that forgets it gets no protection. *Mitigation: B-5105 (the edge sets the mount CSP, so an add-on cannot relax it). This does not stop a malicious add-on, whose own scripts are `'self'`; that case stays covered by the trust rule above.*
-3. **Core has no step-up authentication.** TOTP is checked once per session, so code acting as the user can also reveal and edit secrets, change roles, approve users, revoke fleet keys and change the add-on registry with no further prompt. *Mitigation: B-5106.*
+3. **Core has no step-up authentication.** TOTP is checked once per session, so code acting as the user can also reveal and edit secrets, change roles, approve users, revoke fleet keys and change the add-on registry with no further prompt. *Mitigation: B-5106, step-up TOTP. Users without TOTP cannot run these actions at all.*
 
 ### Not a risk here
 

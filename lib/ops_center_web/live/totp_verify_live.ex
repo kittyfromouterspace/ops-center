@@ -10,20 +10,24 @@ defmodule OpsCenterWeb.TotpVerifyLive do
   @lockout_ms 300_000
 
   @impl true
-  def mount(_params, session, socket) do
+  def mount(params, session, socket) do
     user = socket.assigns.current_user
+    # B-5106: a sensitive action asks for a fresh code even in a verified
+    # session, then goes back to the page it came from.
+    step_up? = params["step_up"] == "1"
 
     if !user || !user.totp_enabled do
       {:ok, push_navigate(socket, to: ~p"/")}
     else
       totp_verified = Map.get(session, "totp_verified", false)
 
-      if totp_verified do
+      if totp_verified and not step_up? do
         {:ok, push_navigate(socket, to: ~p"/")}
       else
         {:ok,
          socket
          |> assign(page_title: "Verify Identity", error: nil, mode: :totp)
+         |> assign(:step_up, if(step_up?, do: params["return_to"] || "/"))
          # Where AuthController parked the user before demanding the second
          # factor. Success sends them back there directly.
          |> assign(:return_to, Map.get(session, "return_to", "/"))}
@@ -64,7 +68,7 @@ defmodule OpsCenterWeb.TotpVerifyLive do
           {:noreply,
            socket
            |> put_flash(:info, "Identity verified")
-           |> redirect(to: ~p"/totp-callback?proof=#{verify_proof(user)}")}
+           |> redirect(to: ~p"/totp-callback?proof=#{verify_proof(user, socket.assigns.step_up)}")}
         else
           AuthEvent.log_event(%{
             user_id: user.id,
@@ -123,7 +127,7 @@ defmodule OpsCenterWeb.TotpVerifyLive do
               {:noreply,
                socket
                |> put_flash(:info, "Identity verified via backup code")
-               |> redirect(to: ~p"/totp-callback?proof=#{verify_proof(user)}")}
+               |> redirect(to: ~p"/totp-callback?proof=#{verify_proof(user, socket.assigns.step_up)}")}
             else
               {:noreply, assign(socket, error: "Invalid backup code.")}
             end
@@ -137,8 +141,17 @@ defmodule OpsCenterWeb.TotpVerifyLive do
   # Server-signed proof that THIS user just passed the second factor. The
   # callback verifies signature, freshness and user binding before flipping the
   # session flag.
-  defp verify_proof(user) do
+  defp verify_proof(user, nil) do
     Phoenix.Token.sign(OpsCenterWeb.Endpoint, "totp_verify", %{user_id: user.id})
+  end
+
+  # B-5106: signed, so the callback can trust where to return (it still
+  # accepts only a local path).
+  defp verify_proof(user, return_to) do
+    Phoenix.Token.sign(OpsCenterWeb.Endpoint, "totp_verify", %{
+      user_id: user.id,
+      return_to: return_to
+    })
   end
 
   @impl true

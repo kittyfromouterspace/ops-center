@@ -61,4 +61,19 @@ defmodule OpsCenterWeb.ConnCase do
     |> AshAuthentication.Plug.Helpers.store_in_session(user)
     |> Plug.Conn.put_session(:totp_verified, true)
   end
+
+  @doc """
+  B-5106: signs `user` in with TOTP enabled and a fresh TOTP confirmation,
+  so step-up guarded events (`OpsCenterWeb.StepUp.guarded/0`) run.
+  """
+  def log_in_user_confirmed(conn, user) do
+    user =
+      user
+      |> Ash.Changeset.for_update(:enable_totp, %{totp_secret: NimbleTOTP.secret()}, authorize?: false)
+      |> Ash.update!(authorize?: false)
+
+    conn
+    |> log_in_user(user)
+    |> Plug.Conn.put_session(:totp_verified_at, System.os_time(:second))
+  end
 end
