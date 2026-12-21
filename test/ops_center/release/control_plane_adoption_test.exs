@@ -37,6 +37,8 @@ defmodule OpsCenter.Release.ControlPlaneAdoptionTest do
     "FC_HOST_SSH_USER" => "root",
     "FC_SSH_KEY" => "/var/lib/firecracker/ssh/exec_key",
     "INFRASTRUCTURE_PATH" => "/opt/app/infrastructure",
+    "ACME_EMAIL" => "certs@example.net",
+    "ACME_HTTP01_PORT" => "8888",
     "FC_HOST_SERVER1" => "172.20.1.1",
     "FUSEBOX_MGMT_IP_SERVER1" => "10.80.1.1",
     "PEER_SERVER_IP" => "10.80.2.1",
@@ -137,6 +139,9 @@ defmodule OpsCenter.Release.ControlPlaneAdoptionTest do
 
       assert project.config["FLEET_SERVERS"] == "server1,server2"
       assert project.config["INFRASTRUCTURE_PATH"] == "/opt/app/infrastructure"
+      # Runtime certificates must keep using the email the sudo rule pins.
+      assert project.config["ACME_EMAIL"] == "certs@example.net"
+      assert project.config["ACME_HTTP01_PORT"] == "8888"
       refute Map.has_key?(project.config, "FC_HOST_SERVER1")
 
       bindings =
@@ -169,6 +174,7 @@ defmodule OpsCenter.Release.ControlPlaneAdoptionTest do
       assert env["PHX_HOST"] == "ops.example.org"
       assert env["CLOAK_KEYS"] == "cloak-test-value"
       assert env["RELEASE_COOKIE"] == "cookie-test-value"
+      assert env["ACME_EMAIL"] == "certs@example.net"
 
       # Safe to repeat.
       assert {:ok, %{missing: []}} = prepare()

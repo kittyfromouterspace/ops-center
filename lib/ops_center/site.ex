@@ -9,7 +9,7 @@ defmodule OpsCenter.Site do
 
       config :ops_center,
         public_url: "https://ops.example.org",
-        acme_email: "admin@example.org",
+        acme_email: "admin@example.com",
         mailer_from: {"OpsCenter", "ops@example.org"}
 
   (typically from the environment in `config/runtime.exs`, with the actual
@@ -31,7 +31,7 @@ defmodule OpsCenter.Site do
   @doc "ACME (Let's Encrypt) contact email."
   @spec acme_email() :: String.t()
   def acme_email do
-    Application.get_env(:ops_center, :acme_email, "admin@example.org")
+    Application.get_env(:ops_center, :acme_email, "admin@example.com")
   end
 
   @doc "`{name, address}` From for transactional mail (Swoosh)."
