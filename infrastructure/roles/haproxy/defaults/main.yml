@@ -169,7 +169,8 @@ haproxy_domains_wildcard_map: /etc/haproxy/domains-wildcard.map
 # e.g. /agents). Runtime-populated by ops_center; empty means no mounts.
 haproxy_paths_map: /etc/haproxy/paths.map
 # Core's session cookie. Removed from every request to a mount, so an add-on
-# never receives core's session.
+# never receives core's session; a mount's response that sets it is refused
+# with 502 (B-5064), so an add-on cannot replace the user's core session.
 haproxy_core_session_cookie: _ops_center_key
 # Paths under a mount that never pass the edge (machine APIs stay on the
 # add-on's own host).

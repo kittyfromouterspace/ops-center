@@ -91,6 +91,10 @@ On a mount, the edge:
   (`haproxy_mount_denied_paths`);
 - removes ops center's session cookie (`haproxy_core_session_cookie`), so
   the add-on never receives it;
+- refuses (502) any add-on response that sets ops center's session cookie.
+  The mount shares ops center's origin, so such a cookie would replace the
+  user's ops center session. An add-on sets only its own cookies, scoped to
+  its mount path;
 - removes client-sent `X-Forwarded-*` and identity headers, then sets its
   own;
 - sends WebSocket upgrades to the same backend.

@@ -36,7 +36,28 @@ defmodule OpsCenter.Infrastructure.HAProxyMountEdgeTest do
 
     def init(name), do: name
 
-    def call(conn, name) do
+    # B-5064: `.../set-cookie/<variant>` answers with the Set-Cookie lines
+    # below, so the edge's response rules can be tested.
+    @cookies %{
+      "own" => ["_agents_key=mine; Path=/agents; HttpOnly"],
+      "core" => ["_ops_center_key=FIXED; Path=/; HttpOnly"],
+      "both" => ["_agents_key=mine; Path=/agents", "_ops_center_key=FIXED; Path=/"],
+      "case" => [" _OPS_CENTER_KEY=FIXED; Path=/"]
+    }
+
+    def call(%{path_info: path} = conn, name) do
+      case Enum.take(path, -2) do
+        ["set-cookie", variant] when is_map_key(@cookies, variant) ->
+          conn
+          |> Plug.Conn.prepend_resp_headers(Enum.map(@cookies[variant], &{"set-cookie", &1}))
+          |> send_resp(200, name)
+
+        _ ->
+          route(conn, name)
+      end
+    end
+
+    defp route(conn, name) do
       if String.ends_with?(conn.request_path, "/live/websocket") do
         conn
         |> WebSockAdapter.upgrade(OpsCenter.Infrastructure.HAProxyMountEdgeTest.Echo, [], [])
@@ -360,6 +381,30 @@ defmodule OpsCenter.Infrastructure.HAProxyMountEdgeTest do
       for k <-
             ~w(x-forwarded-host x-forwarded-prefix x-real-ip x-remote-user x-auth-request-email x-ops-center-user),
           do: refute(Map.has_key?(h, k), k)
+    end
+  end
+
+  describe "what the browser receives from the add-on (B-5064)" do
+    test "a response setting core's session cookie is refused", ctx do
+      for variant <- ["core", "both", "case"] do
+        resp = get(ctx, "/agents/set-cookie/#{variant}")
+        assert resp.status == 502, variant
+        refute Enum.any?(resp.headers["set-cookie"] || [], &(&1 =~ ~r/ops_center_key/i)), variant
+      end
+    end
+
+    test "the add-on's own cookie passes", ctx do
+      resp = get(ctx, "/agents/set-cookie/own")
+      assert resp.status == 200
+      assert [cookie] = resp.headers["set-cookie"]
+      assert cookie =~ "_agents_key=mine"
+    end
+
+    test "core still sets its own session cookie", ctx do
+      resp = get(ctx, "/set-cookie/core")
+      assert resp.status == 200
+      assert resp.body == "core"
+      assert Enum.any?(resp.headers["set-cookie"], &(&1 =~ "_ops_center_key=FIXED"))
     end
   end
 
