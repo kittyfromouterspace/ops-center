@@ -298,6 +298,12 @@
   become: true
   tags:
     - redis
+  pre_tasks:
+    # B-5085: the role needs vault_redis_admin_password / _replication_password.
+    - name: Load secrets
+      ansible.builtin.include_vars:
+        file: "{{ ops_vars_dir | default(inventory_dir ~ '/group_vars') }}/vault.yml"
+      tags: [always]
   roles:
     - redis
 
