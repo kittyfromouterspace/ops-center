@@ -409,6 +409,10 @@ defmodule OpsCenter.Domain do
       description:
         "B-4874. Admin: resume a release channel that paused after a failed, refused or rolled-back release. Read `release_channel_status` first: the pause reason says what went wrong."
 
+    tool :check_release_channel, ReleaseChannel, :check_now,
+      description:
+        "B-5134. Admin: look for a new signed platform release now instead of waiting for the next automatic check (every 10 minutes). Returns `check` (outcome found/nothing_new/off/paused/rolling_out/error, `version` when found, `detail`, `next_check_at`) and the full `status` as `release_channel_status` gives it. A found release still builds, verifies and, in approve mode, waits on /approvals."
+
     tool :reboot_wave_status, RebootWave, :status,
       description:
         "B-3041. The current or most recent reboot wave: id, status (active / completed / aborted), dry_run, per-host state (pending / awaiting_approval / verifying / done / excluded / passed / refused / aborted) with each host's reason, the abort reason, and the event log. READ-ONLY — read it to REPORT status; never act on intermediate state."

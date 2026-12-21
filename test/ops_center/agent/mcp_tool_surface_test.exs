@@ -63,6 +63,7 @@ defmodule OpsCenter.Agent.McpToolSurfaceTest do
     start_reboot_wave: "reboot_wave_status",
     set_release_channel: "release_channel_status",
     resume_release_channel: "release_channel_status",
+    check_release_channel: "release_channel_status",
     dispatch_approved_action: "list_action_proposals",
     approve_action_proposal: "list_action_proposals",
     reject_action_proposal: "list_action_proposals",

@@ -44,6 +44,12 @@ No database migrations. The Elixir libraries stay at v1.1.0.
   It needs a builder from v1.1.10 or later: an older builder ignores
   `verify_tag`, and the channel refuses its builds as unverified.
 
+## Unreleased
+
+- **Release channel checks every 10 minutes (B-5134):** new tags were looked
+  for at most once an hour. New admin MCP tool `check_release_channel` looks
+  at once and reports what it found. No migration, nothing to set.
+
 ## v1.1.20
 
 - **Declare the fleet in `FLEET_SEED_JSON` (B-2):** set it on the `ops_center`

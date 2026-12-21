@@ -31,6 +31,7 @@ defmodule OpsCenter.Domain.ReleaseChannel do
 
   alias OpsCenter.Access.Checks.FleetOperator
   alias OpsCenter.ReleaseChannel.Signers
+  alias OpsCenter.ReleaseChannel.Status
 
   postgres do
     table "release_channels"
@@ -51,7 +52,7 @@ defmodule OpsCenter.Domain.ReleaseChannel do
 
     action :status, :string do
       description "The release channel, its signers' fingerprints and recent releases, as JSON."
-      run fn _input, _context -> {:ok, OpsCenter.ReleaseChannel.Status.render()} end
+      run fn _input, _context -> {:ok, Status.render()} end
     end
 
     action :set_channel, :string do
@@ -103,6 +104,20 @@ defmodule OpsCenter.Domain.ReleaseChannel do
           {:error, e} ->
             {:error, Exception.message(e)}
         end
+      end
+    end
+
+    # B-5134: no waiting for the next automatic check after a release is tagged.
+    action :check_now, :string do
+      description "Look for a new signed platform release now."
+
+      run fn _input, _context ->
+        check = OpsCenter.ReleaseChannel.Poller.check_now()
+
+        {:ok,
+         Jason.encode!(%{check: check, status: Status.data()},
+           pretty: true
+         )}
       end
     end
 
@@ -162,7 +177,7 @@ defmodule OpsCenter.Domain.ReleaseChannel do
       authorize_if FleetOperator
     end
 
-    policy action([:set_channel, :resume_channel]) do
+    policy action([:set_channel, :resume_channel, :check_now]) do
       authorize_if actor_attribute_equals(:platform_role, :admin)
     end
 
