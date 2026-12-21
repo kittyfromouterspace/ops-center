@@ -558,6 +558,8 @@ defmodule OpsCenter.Domain do
     resource Database
     resource Deployment
     resource OpsCenter.Domain.Release
+    resource OpsCenter.Domain.ReleaseChannel
+    resource OpsCenter.Domain.ReleaseCandidate
     resource HealthCheck
     resource Metric
     resource HostFact

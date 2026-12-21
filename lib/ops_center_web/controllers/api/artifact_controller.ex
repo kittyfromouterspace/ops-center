@@ -44,6 +44,9 @@ defmodule OpsCenterWeb.Api.ArtifactController do
         changed_paths: parse_changed_paths(params["changed_paths"]),
         # B-2021: same nil-vs-empty contract as changed_paths.
         tickets: parse_changed_paths(params["tickets"]),
+        # B-4874: set by the builder only for a verified signed tag.
+        release_tag: params["release_tag"],
+        release_tag_signer: params["release_tag_signer"],
         size_bytes: params["size_bytes"],
         present_on_servers: List.wrap(params["present_on_servers"] || []),
         status: parse_status(params["status"], :pending),

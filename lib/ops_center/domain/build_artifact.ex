@@ -55,6 +55,8 @@ defmodule OpsCenter.Domain.BuildArtifact do
         :commit_count,
         :changed_paths,
         :tickets,
+        :release_tag,
+        :release_tag_signer,
         :size_bytes,
         :present_on_servers,
         :status,
@@ -222,6 +224,22 @@ defmodule OpsCenter.Domain.BuildArtifact do
       """
 
       public? true
+    end
+
+    attribute :release_tag, :string do
+      public? true
+
+      description """
+      B-4874: the signed release tag this artifact was built from. Set by the
+      builder only after `git verify-tag` accepted the tag against the
+      installation's allowed signers and the tag named `source_ref`. Nil for
+      every other build.
+      """
+    end
+
+    attribute :release_tag_signer, :string do
+      public? true
+      description "B-4874: SHA256 fingerprint of the key that signed `release_tag`."
     end
 
     attribute :tickets, {:array, :string} do

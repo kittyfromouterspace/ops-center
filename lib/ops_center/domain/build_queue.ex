@@ -46,7 +46,7 @@ defmodule OpsCenter.Domain.BuildQueue do
 
     create :enqueue do
       description "Idempotent on (project_id, source_ref) while in :queued/:building."
-      accept [:project_id, :source_ref, :source_branch]
+      accept [:project_id, :source_ref, :source_branch, :verify_tag]
 
       change set_attribute(:status, :queued)
 
@@ -219,6 +219,16 @@ defmodule OpsCenter.Domain.BuildQueue do
       description "Git SHA to build."
       allow_nil? false
       public? true
+    end
+
+    attribute :verify_tag, :string do
+      public? true
+
+      description """
+      B-4874: build only if this tag is signed by a key in the release
+      channel's allowed signers and names `source_ref`. The claim payload
+      carries the tag and the signers; the builder refuses otherwise.
+      """
     end
 
     attribute :source_branch, :string do
