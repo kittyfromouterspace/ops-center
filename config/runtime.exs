@@ -1022,6 +1022,18 @@ if config_env() == :prod do
          :public_url,
          System.get_env("OPS_CENTER_PUBLIC_URL") || "https://ops-center.example.org"
 
+  # Runtime certificates: certbot runs through a sudo rule that pins --email
+  # and --http-01-port to the inventory's haproxy_acme_* values, so the control
+  # plane must pass exactly those (OpsCenter.Site / CertIssuer defaults match
+  # the role's placeholders).
+  if acme_email = System.get_env("ACME_EMAIL") do
+    config :ops_center, :acme_email, acme_email
+  end
+
+  if acme_port = System.get_env("ACME_HTTP01_PORT") do
+    config :ops_center, :acme_http01_port, String.to_integer(acme_port)
+  end
+
   # RebootCampaign (2026-10-03): raises rolling kernel-reboot proposals one host
   # at a time. REBOOT_CAMPAIGN_MODE = off (default) | propose (a human approves
   # each real reboot) | authoritative (starts/dispatches only inside
