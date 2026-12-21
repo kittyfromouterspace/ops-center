@@ -98,3 +98,28 @@ On a mount, the edge:
 The rules are tested against a real HAProxy:
 `mix test --only external_containers test/ops_center/infrastructure/haproxy_mount_edge_test.exs`
 (needs podman and python3).
+
+## Sign-in for a mounted add-on
+
+A mounted add-on signs its users in with ops center's OAuth server (the
+Agents add-on does this in mount mode: no password of its own). Register
+its OAuth client as **first-party**, so users go straight through with no
+consent screen (B-5092). Either add it to `OPSCENTER_OAUTH_STATIC_CLIENTS`:
+
+```json
+[{"client_name": "agents",
+  "redirect_uris": ["https://ops.example.com/agents/auth/ops_center/callback"],
+  "scope": "api",
+  "skip_consent": true}]
+```
+
+or run `mix ops_center.oauth.register_client agents --redirect-uri <uri>
+--skip-consent` where mix is available. The printed `client_id` goes into
+the add-on's own config.
+
+Only static registration can set the flag, and only a literal `true` does.
+Config is the source of truth: removing the key turns the skip off at the
+next boot. Ops center still validates the request in full (client,
+redirect URI, PKCE, scope) and the user must be signed in, with the second
+factor done, before consent is recorded. Mark only clients that run on
+your own infrastructure and are served under ops center's origin.

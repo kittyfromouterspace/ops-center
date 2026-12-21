@@ -9,6 +9,8 @@ defmodule OpsCenterWeb.Oauth2ServerTest do
 
   alias OpsCenter.Accounts.OauthClient
 
+  require Ash.Query
+
   @redirect_uri "https://forge.example.org/auth/ops_center/callback"
 
   defp register_client!(attrs \\ %{}) do
@@ -306,6 +308,110 @@ defmodule OpsCenterWeb.Oauth2ServerTest do
         })
 
       assert json_response(conn, 400)["error"] in ["invalid_grant", "invalid_request"]
+    end
+  end
+
+  describe "first-party clients skip the consent screen (B-5092)" do
+    setup do
+      user = OpsCenter.Factory.create!(:user)
+      {:ok, user: user}
+    end
+
+    defp consents(user) do
+      OpsCenter.Accounts.OauthConsent
+      |> Ash.Query.filter(user_id == ^user.id)
+      |> Ash.read!(authorize?: false)
+    end
+
+    test "a skip_consent client gets its code with no consent page", %{conn: conn, user: user} do
+      client = register_client!(%{client_name: "agents", skip_consent: true})
+      {verifier, challenge} = pkce()
+
+      conn =
+        conn |> log_in_user(user) |> get("/oauth/authorize", authorize_params(client, challenge))
+
+      assert conn.status == 302
+      query = conn |> redirected_to() |> URI.parse() |> Map.get(:query) |> URI.decode_query()
+      assert query["state"] == "test-state-123"
+      assert is_binary(query["code"])
+      assert [%{client_id: client_id, scope: "api"}] = consents(user)
+      assert client_id == client.id
+
+      conn = exchange_code!(build_conn(), client, query["code"], verifier)
+      assert is_binary(json_response(conn, 200)["access_token"])
+    end
+
+    test "a client without the flag still shows the consent page", %{conn: conn, user: user} do
+      client = register_client!()
+      {_v, challenge} = pkce()
+
+      conn =
+        conn |> log_in_user(user) |> get("/oauth/authorize", authorize_params(client, challenge))
+
+      assert html_response(conn, 200) =~ "consent_request"
+      assert consents(user) == []
+    end
+
+    test "an invalid request on a skip_consent client grants nothing", %{conn: conn, user: user} do
+      client = register_client!(%{client_name: "agents", skip_consent: true})
+      {_v, challenge} = pkce()
+
+      bad_redirect =
+        conn
+        |> log_in_user(user)
+        |> get(
+          "/oauth/authorize",
+          authorize_params(client, challenge, %{"redirect_uri" => "https://evil.example/cb"})
+        )
+
+      refute bad_redirect.status == 302 and redirected_to(bad_redirect) =~ "code="
+
+      bad_scope =
+        build_conn()
+        |> log_in_user(user)
+        |> get("/oauth/authorize", authorize_params(client, challenge, %{"scope" => "api admin"}))
+
+      refute bad_scope.status == 302 and redirected_to(bad_scope) =~ "code="
+
+      no_pkce =
+        build_conn()
+        |> log_in_user(user)
+        |> get(
+          "/oauth/authorize",
+          Map.delete(authorize_params(client, challenge), "code_challenge")
+        )
+
+      refute no_pkce.status == 302 and redirected_to(no_pkce) =~ "code="
+      assert consents(user) == []
+    end
+
+    test "without a session it is the sign-in redirect, nothing granted", %{
+      conn: conn,
+      user: user
+    } do
+      client = register_client!(%{client_name: "agents", skip_consent: true})
+      {_v, challenge} = pkce()
+
+      conn = get(conn, "/oauth/authorize", authorize_params(client, challenge))
+
+      assert redirected_to(conn) =~ "/sign-in"
+      assert consents(user) == []
+    end
+
+    test "a POST to the consent endpoint is not affected", %{conn: conn, user: user} do
+      client = register_client!(%{client_name: "agents", skip_consent: true})
+      {_v, challenge} = pkce()
+
+      conn =
+        conn
+        |> log_in_user(user)
+        |> post(
+          "/oauth/authorize",
+          Map.put(authorize_params(client, challenge), "action", "approve")
+        )
+
+      assert conn.status == 400
+      assert consents(user) == []
     end
   end
 end
