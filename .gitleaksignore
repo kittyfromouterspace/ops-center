@@ -13,3 +13,5 @@ test/ops_center/domain/fleet_control_test.exs:private-key:408
 test/ops_center/planning/backlog_write_gate_test.exs:generic-api-key:43
 test/ops_center/planning/backlog_write_gate_test.exs:private-key:49
 test/ops_center/review_probes_test.exs:generic-api-key:84
+# RFC 6455 sample Sec-WebSocket-Key ("the sample nonce"), WebSocket upgrade fixture (B-5061)
+test/ops_center/infrastructure/haproxy_mount_edge_test.exs:generic-api-key:314
