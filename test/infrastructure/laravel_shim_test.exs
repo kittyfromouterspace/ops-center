@@ -13,7 +13,8 @@ defmodule OpsCenter.Infrastructure.LaravelShimTest do
 
   test "the shim and its helper files are valid sh" do
     for file <- [@shim, @prestart, @migrate] do
-      assert {_, 0} = System.cmd("sh", ["-n", file], stderr_to_stdout: true), "#{file} does not parse"
+      assert {_, 0} = System.cmd("sh", ["-n", file], stderr_to_stdout: true),
+             "#{file} does not parse"
     end
   end
 
@@ -49,7 +50,7 @@ defmodule OpsCenter.Infrastructure.LaravelShimTest do
 
   test "stop ends every loop the shim starts" do
     body = File.read!(@shim)
-    started = Regex.scan(~r/keep_running (\/run\/[\w.-]+\.pid)/, body) |> Enum.map(&List.last/1)
+    started = ~r/keep_running (\/run\/[\w.-]+\.pid)/ |> Regex.scan(body) |> Enum.map(&List.last/1)
     assert length(started) >= 4
 
     [_, stop] = String.split(body, ~r/^  stop\)$/m, parts: 2)
