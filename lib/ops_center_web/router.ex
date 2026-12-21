@@ -369,6 +369,10 @@ defmodule OpsCenterWeb.Router do
     # membership, so there is no sync step to drift.
     get "/host-admins", InternalController, :host_admins
 
+    # B-5113: Ansible's victorialogs role hands the store's select password
+    # to ops center (checked against the store, stored encrypted, bound).
+    post "/victorialogs/select-password", VictoriaLogsController, :select_password
+
     # B-2829 (H9-P2): short-lived ops-agent host-SSH certificates for agent
     # sessions (coding_agent mints per coder run).
     post "/ssh-cert", InternalController, :ssh_cert

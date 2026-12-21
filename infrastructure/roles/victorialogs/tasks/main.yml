@@ -259,3 +259,51 @@
     mode: "0644"
   notify: Restart rsyslog
   when: victorialogs_remote_host != ""
+
+# B-5113: ops center reads logs only through the store's authenticated
+# listener, with the same password. Hand it over here so no one pastes it.
+# Handlers first: ops center checks the value against the running store, so
+# the store must already run with it.
+- name: Apply pending VictoriaLogs restarts before handing over the password
+  ansible.builtin.meta: flush_handlers
+
+- name: Hand the select password to ops center
+  ansible.builtin.uri:
+    url: "{{ victorialogs_select_password_api_url }}"
+    method: POST
+    headers:
+      Authorization: "Bearer {{ vault_internal_api_token }}"
+    body_format: json
+    body:
+      password: "{{ victorialogs_auth_password }}"
+    status_code: [200, 400, 409, 422, 503]
+  register: victorialogs_delivery
+  no_log: true
+  run_once: true
+  delegate_to: localhost
+  become: false
+  when:
+    - victorialogs_deliver_select_password | bool
+    - not (ops_center_bootstrap | default(false) | bool)
+    - not ansible_check_mode
+
+- name: Report what ops center did with the select password
+  ansible.builtin.debug:
+    msg: "ops center: select password {{ victorialogs_delivery.json.result }}"
+  run_once: true
+  when:
+    - victorialogs_delivery is defined
+    - victorialogs_delivery.status | default(0) == 200
+
+- name: Stop when ops center refused the select password
+  ansible.builtin.fail:
+    msg: >-
+      ops center refused the VictoriaLogs select password
+      (HTTP {{ victorialogs_delivery.status }}: {{ victorialogs_delivery.json.error | default('no detail') }}).
+      rejected_by_store: the store runs with a different password than the
+      vault holds (re-run this role); store_unavailable: retry once the store is up.
+  run_once: true
+  when:
+    - victorialogs_delivery is defined
+    - victorialogs_delivery.status is defined
+    - victorialogs_delivery.status != 200

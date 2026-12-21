@@ -29,6 +29,7 @@ defmodule OpsCenter.Monitoring.Registry do
   alias OpsCenter.Monitoring.Rules.DuplicateObservedIp
   alias OpsCenter.Monitoring.Rules.HAProxyStale
   alias OpsCenter.Monitoring.Rules.LogShippingSilent
+  alias OpsCenter.Monitoring.Rules.LogsUnreadable
   alias OpsCenter.Monitoring.Rules.PgBouncerQueueing
   alias OpsCenter.Monitoring.Rules.PgWriterDegraded
   alias OpsCenter.Monitoring.Rules.VictoriaLogsDown
@@ -49,6 +50,7 @@ defmodule OpsCenter.Monitoring.Registry do
     VictoriaLogsDown,
     # B-1740: a log source that shipped all day went quiet (the watcher's watcher).
     LogShippingSilent,
+    LogsUnreadable,
     BuildStepFailures,
     # B-082: build pipeline liveness — fusebox-cluster membership +
     # build_queue claim recency. Cross-project; ships in shadow.

@@ -471,6 +471,35 @@ defmodule OpsCenter.VictoriaLogs.Client do
   end
 
   @doc """
+  B-5113: does the store accept `password` for select? One authenticated,
+  bounded query on the store's select listener (`select_url/2` of this node's
+  VictoriaLogs). `:ok`, `{:error, :rejected}` on 401/403, or
+  `{:error, {:store_unavailable, reason}}`. The value is never logged.
+  """
+  @spec verify_select_password(String.t()) ::
+          :ok | {:error, :rejected | {:store_unavailable, term()}}
+  def verify_select_password(password) when is_binary(password) do
+    {port, _} = select_config()
+    target = select_url(base_url(), port || 9429)
+    params = URI.encode_query(%{"query" => "*", "limit" => 1, "start" => "1m"})
+
+    case Req.get(
+           target <> "/select/logsql/query?" <> params,
+           [auth: {:basic, "#{@select_user}:#{password}"}, retry: false, receive_timeout: 5_000] ++
+             http_opts()
+         ) do
+      {:ok, %{status: 200}} -> :ok
+      {:ok, %{status: status}} when status in [401, 403] -> {:error, :rejected}
+      {:ok, %{status: status}} -> {:error, {:store_unavailable, status}}
+      {:error, %{reason: reason}} -> {:error, {:store_unavailable, reason}}
+      {:error, other} -> {:error, {:store_unavailable, other}}
+    end
+  end
+
+  # Test seam (Req.Test): extra Req options for calls to VictoriaLogs.
+  defp http_opts, do: Application.get_env(:ops_center, :victorialogs_http_opts, [])
+
+  @doc """
   Check if VictoriaLogs is reachable.
   """
   def healthy? do

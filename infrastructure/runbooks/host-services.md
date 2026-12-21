@@ -1236,11 +1236,19 @@ VM could read every project's and every host's logs.
 The basic-auth user is `ops_center`; the password is vault
 `vault_victorialogs_select_password`, installed at
 `/etc/victoria-logs/store.password` (root:victorialogs 0640). ops_center holds
-the same value as its secret `VICTORIALOGS_SELECT_PASSWORD` and is the only
-reader. Agents (the coding_agent SRE/ops agents included) read logs only through
-ops_center's `get_logs` / `list_log_sources` MCP tools. Rotate both copies
-together: vault + `ansible-playbook playbooks/site.yml --tags victorialogs`,
-then `set_secret` on ops_center (ops_center's reads fail with 401 in between).
+the same value as secret `ops_center/victorialogs_select_password`, bound to
+`VICTORIALOGS_SELECT_PASSWORD`, and is the only reader. Agents (the coding_agent
+SRE/ops agents included) read logs only through ops_center's `get_logs` /
+`list_log_sources` MCP tools.
+
+The role hands the password to ops_center itself (B-5113): its last task posts
+the vault value to `/api/internal/victorialogs/select-password` with the shared
+internal token. ops_center checks it against the store, stores it encrypted,
+binds it, and restarts once when it changed. To rotate, change the vault value
+and run `ansible-playbook playbooks/site.yml --tags victorialogs`: the store and
+ops_center change in the same run, with a short window of 401s while the
+control plane restarts. A missing or wrong password raises `LogsUnreadable`
+(runbook `logs-unreadable.md`).
 
 **Log flow:**
 1. Host syslog → rsyslog → store TCP `{wg_ip}:5140` (conf: `50-victorialogs.conf`).

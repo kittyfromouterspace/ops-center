@@ -351,6 +351,8 @@ defmodule OpsCenter.Release.Bootstrap do
     {"GITHUB_CLIENT_SECRET", "ops_center", "github_client_secret"},
     {"HOST_DAEMON_TOKEN", "ops_center", "host_daemon_token"},
     {"UPGRADE_AUTH_TOKEN", "system", "upgrade_auth_token"},
+    # B-5113: the log store's select password (OpsCenter.VictoriaLogs.SelectPassword).
+    {"VICTORIALOGS_SELECT_PASSWORD", "ops_center", "victorialogs_select_password"},
     {"POSTMARK_SERVER_TOKEN", "postmark", "server_token"},
     {"DISCORD_WEBHOOK_URL", "discord", "DISCORD_WEBHOOK_OPS"}
   ]

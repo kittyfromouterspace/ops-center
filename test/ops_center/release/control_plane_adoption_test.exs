@@ -39,6 +39,7 @@ defmodule OpsCenter.Release.ControlPlaneAdoptionTest do
     "INFRASTRUCTURE_PATH" => "/opt/app/infrastructure",
     "ACME_EMAIL" => "certs@example.net",
     "ACME_HTTP01_PORT" => "8888",
+    "VICTORIALOGS_SELECT_PASSWORD" => "vls-test-value",
     "FC_HOST_SERVER1" => "172.20.1.1",
     "FUSEBOX_MGMT_IP_SERVER1" => "10.80.1.1",
     "PEER_SERVER_IP" => "10.80.2.1",
@@ -149,13 +150,16 @@ defmodule OpsCenter.Release.ControlPlaneAdoptionTest do
 
       for key <-
             ~w(SECRET_KEY_BASE TOKEN_SIGNING_SECRET OAUTH2_SIGNING_SECRET CLOAK_KEYS DB_PASSWORD
-                    GITHUB_WEBHOOK_SECRET HOST_DAEMON_TOKEN UPGRADE_AUTH_TOKEN) do
+                    GITHUB_WEBHOOK_SECRET HOST_DAEMON_TOKEN UPGRADE_AUTH_TOKEN
+                    VICTORIALOGS_SELECT_PASSWORD) do
         assert %{via: :env_file, project_slug: "ops_center"} = bindings[key], "#{key} not bound"
       end
 
       refute Map.has_key?(bindings, "GITHUB_CLIENT_ID")
       assert stored("ops_center", "db_password") == "p/w+d="
       assert stored("ops_center", "cloak_keys") == "cloak-test-value"
+      # B-5113: the log store's select password, where SelectPassword keeps it.
+      assert stored("ops_center", "victorialogs_select_password") == "vls-test-value"
 
       # Names only, never a value, in the report or in plaintext config.
       for value <- Map.values(@env), String.length(value) > 12, value =~ "test-value" do

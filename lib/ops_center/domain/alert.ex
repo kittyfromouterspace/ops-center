@@ -488,6 +488,8 @@ defmodule OpsCenter.Domain.Alert do
                     :artifact_gc_stalled,
                     # B-114: VictoriaLogs not listening on a host (log gap)
                     :victoria_logs_down,
+                    # B-5113: logs collected but unreadable (select password).
+                    :logs_unreadable,
                     # B-1740
                     :log_shipping_silent,
                     # Build pipeline
