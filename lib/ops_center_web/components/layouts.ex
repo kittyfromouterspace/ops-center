@@ -46,185 +46,75 @@ defmodule OpsCenterWeb.Layouts do
       </:sidebar_header>
 
       <:sidebar_nav>
+        <%!-- B-5063: the sidebar is data (OpsCenterWeb.Nav); GET /nav serves
+             the same sections as JSON to add-on pages under this origin. --%>
         <ul class="menu flex-1 p-2 overflow-y-auto">
-          <%!-- God-view entries (admin/user only) --%>
-          <li :if={!mission_user?(assigns)}>
-            <.link navigate="/" class={nav_active(assigns, :dashboard)}>
-              <.icon name="hero-command-line" class="size-4" />
-              <span>Mission Control</span>
-            </.link>
-          </li>
-          <li :if={!mission_user?(assigns)}>
-            <.link navigate="/atlas" class={nav_active(assigns, :atlas)}>
-              <.icon name="hero-globe-alt" class="size-4" />
-              <span>Infrastructure Atlas</span>
-            </.link>
-          </li>
-          <li :if={!mission_user?(assigns)}>
-            <.link navigate="/drift" class={nav_active(assigns, :drift)}>
-              <.icon name="hero-arrows-right-left" class="size-4" /> Drift
-            </.link>
-          </li>
-          <li :if={!mission_user?(assigns)}>
-            <.link navigate="/cost-allocation" class={nav_active(assigns, :cost_allocation)}>
-              <.icon name="hero-banknotes" class="size-4" /> Cost
-            </.link>
-          </li>
-          <li :if={!mission_user?(assigns)}>
-            <.link navigate="/backlog" class={nav_active(assigns, :backlog)}>
-              <.icon name="hero-queue-list" class="size-4" /> Backlog
-            </.link>
-          </li>
-          <li :if={!mission_user?(assigns)}>
-            <.link navigate="/documents" class={nav_active(assigns, :documents)}>
-              <.icon name="hero-document-text" class="size-4" /> Documents
-            </.link>
-          </li>
-
-          <%!-- Missions: enumerate projects the user has access to --%>
-          <li class="menu-title mt-4">
-            <span class="flex items-center gap-1">
-              <span class="w-2 h-px bg-secondary/50"></span>
-              Missions <span class="flex-1 h-px bg-secondary/20"></span>
-            </span>
-          </li>
-          <li :for={project <- assigns[:sidebar_projects] || []}>
-            <.link
-              navigate={"/missions/#{project.slug}"}
-              class={nav_active_project(assigns, project)}
-            >
-              <span
-                class={[
-                  "cyber-status-dot",
-                  project_dot_class(assigns, project)
-                ]}
-                role="img"
-                aria-label={project_status_label(assigns, project)}
-                title={project_status_label(assigns, project)}
-              ></span>
-              <span class="truncate">{project.name}</span>
-            </.link>
-          </li>
-          <li :if={(assigns[:sidebar_projects] || []) == []} class="menu-disabled">
-            <span class="text-xs text-base-content/40 italic">
-              No missions assigned
-            </span>
-          </li>
-
-          <%!-- Admin: cross-cutting infrastructure --%>
-          <li :if={!mission_user?(assigns)} class="menu-title mt-4">
-            <span class="flex items-center gap-1">
-              <span class="w-2 h-px bg-secondary/50"></span>
-              Infrastructure <span class="flex-1 h-px bg-secondary/20"></span>
-            </span>
-          </li>
-          <li :if={!mission_user?(assigns)}>
-            <.link navigate="/servers" class={nav_active(assigns, :servers)}>
-              <.icon name="hero-server" class="size-4" /> Nodes
-            </.link>
-          </li>
-          <li :if={!mission_user?(assigns)}>
-            <.link navigate="/databases" class={nav_active(assigns, :databases)}>
-              <.icon name="hero-circle-stack" class="size-4" /> Datastores
-            </.link>
-          </li>
-          <li :if={!mission_user?(assigns)}>
-            <.link navigate="/logs" class={nav_active(assigns, :logs)}>
-              <.icon name="hero-signal" class="size-4" /> Signal Intel
-            </.link>
-          </li>
-          <li :if={!mission_user?(assigns)}>
-            <.link navigate="/backups" class={nav_active(assigns, :backups)}>
-              <.icon name="hero-archive-box" class="size-4" /> Data Vaults
-            </.link>
-          </li>
-          <li :if={!mission_user?(assigns)}>
-            <.link navigate="/secrets" class={nav_active(assigns, :secrets)}>
-              <.icon name="hero-key" class="size-4" /> Crypto Keys
-            </.link>
-          </li>
-          <li :if={!mission_user?(assigns)}>
-            <.link navigate="/host-security" class={nav_active(assigns, :host_security)}>
-              <.icon name="hero-bug-ant" class="size-4" /> Threat Detection
-            </.link>
-          </li>
-
-          <%!-- B-5059: one section per healthy add-on with a UI ("Agents").
-               Its pages are another application under ops center's edge,
-               so these are plain links (full page loads). --%>
-          <li :for={addon <- assigns[:sidebar_addons] || []} id={"nav-addon-#{addon.slug}"}>
-            <h2 class="menu-title mt-4">
-              <span class="flex items-center gap-1">
-                <span class="w-2 h-px bg-secondary/50"></span>
-                {addon.name} <span class="flex-1 h-px bg-secondary/20"></span>
-              </span>
-            </h2>
-            <ul>
-              <li :for={item <- addon.items}>
-                <a href={item.href}>
-                  <.icon name={item.icon || "hero-puzzle-piece"} class="size-4" /> {item.label}
-                </a>
-              </li>
-            </ul>
-          </li>
-
-          <%!-- Admin tools --%>
-          <li :if={!mission_user?(assigns)} class="menu-title mt-4">
-            <span class="flex items-center gap-1">
-              <span class="w-2 h-px bg-secondary/50"></span>
-              Admin <span class="flex-1 h-px bg-secondary/20"></span>
-            </span>
-          </li>
-          <li :if={admin?(assigns)}>
-            <.link navigate="/approvals" class={nav_active(assigns, :approvals)}>
-              <.icon name="hero-hand-raised" class="size-4" /> Approvals
-              <span
-                :if={(assigns[:sidebar_approvals_count] || 0) > 0}
-                id="nav-approvals-count"
-                class="badge badge-xs badge-warning"
-              >
-                {assigns[:sidebar_approvals_count]}
-              </span>
-            </.link>
-          </li>
-          <li :if={admin?(assigns)}>
-            <.link navigate="/dispatch-audit" class={nav_active(assigns, :dispatch_audit)}>
-              <.icon name="hero-shield-check" class="size-4" /> Dispatch Audit
-            </.link>
-          </li>
-          <li :if={admin?(assigns)}>
-            <.link navigate="/reboot-waves" class={nav_active(assigns, :reboot_waves)}>
-              <.icon name="hero-arrow-path" class="size-4" /> Reboot Waves
-            </.link>
-          </li>
-          <li :if={!mission_user?(assigns)}>
-            <.link navigate="/users" class={nav_active(assigns, :users)}>
-              <.icon name="hero-user-group" class="size-4" /> Operators
-            </.link>
-          </li>
-          <li :if={!mission_user?(assigns)}>
-            <.link navigate="/settings" class={nav_active(assigns, :settings)}>
-              <.icon name="hero-adjustments-horizontal" class="size-4" /> Sys Config
-            </.link>
-          </li>
-
-          <%!-- Personal --%>
-          <li class="menu-title mt-4">
-            <span class="flex items-center gap-1">
-              <span class="w-2 h-px bg-secondary/50"></span>
-              Personal <span class="flex-1 h-px bg-secondary/20"></span>
-            </span>
-          </li>
-          <li>
-            <.link navigate="/notifications" class={nav_active(assigns, :notifications)}>
-              <.icon name="hero-bell" class="size-4" /> Notifications
-            </.link>
-          </li>
-          <li>
-            <.link navigate="/security" class={nav_active(assigns, :security)}>
-              <.icon name="hero-shield-check" class="size-4" /> Security
-            </.link>
-          </li>
+          <%= for section <- nav_sections(assigns) do %>
+            <%= cond do %>
+              <% section[:addon] -> %>
+                <%!-- B-5059: an add-on's pages are another application under
+                     ops center's edge, so these are plain links. --%>
+                <li id={"nav-addon-#{section.addon}"}>
+                  <h2 class="menu-title mt-4">
+                    <span class="flex items-center gap-1">
+                      <span class="w-2 h-px bg-secondary/50"></span>
+                      {section.title} <span class="flex-1 h-px bg-secondary/20"></span>
+                    </span>
+                  </h2>
+                  <ul>
+                    <li :for={item <- section.items}>
+                      <a href={item.href}>
+                        <.icon name={item.icon} class="size-4" /> {item.label}
+                      </a>
+                    </li>
+                  </ul>
+                </li>
+              <% true -> %>
+                <li :if={section.title} class="menu-title mt-4">
+                  <span class="flex items-center gap-1">
+                    <span class="w-2 h-px bg-secondary/50"></span>
+                    {section.title} <span class="flex-1 h-px bg-secondary/20"></span>
+                  </span>
+                </li>
+                <li :for={item <- section.items}>
+                  <.link
+                    :if={section.id == :missions}
+                    navigate={item.href}
+                    class={nav_active_project(assigns, item.project)}
+                  >
+                    <span
+                      class={["cyber-status-dot", project_dot_class(assigns, item.project)]}
+                      role="img"
+                      aria-label={project_status_label(assigns, item.project)}
+                      title={project_status_label(assigns, item.project)}
+                    ></span>
+                    <span class="truncate">{item.label}</span>
+                  </.link>
+                  <.link
+                    :if={section.id != :missions}
+                    navigate={item.href}
+                    class={nav_active(assigns, item.id)}
+                  >
+                    <.icon name={item.icon} class="size-4" /> {item.label}
+                    <span
+                      :if={(item[:badge] || 0) > 0}
+                      id={"nav-#{item.id}-count"}
+                      class="badge badge-xs badge-warning"
+                    >
+                      {item.badge}
+                    </span>
+                  </.link>
+                </li>
+                <li
+                  :if={section.id == :missions and section.items == []}
+                  class="menu-disabled"
+                >
+                  <span class="text-xs text-base-content/40 italic">
+                    No missions assigned
+                  </span>
+                </li>
+            <% end %>
+          <% end %>
         </ul>
       </:sidebar_nav>
 
@@ -262,12 +152,17 @@ defmodule OpsCenterWeb.Layouts do
     """
   end
 
-  defp mission_user?(assigns) do
-    assigns[:current_user] != nil and assigns.current_user.platform_role == :mission_user
+  defp nav_sections(assigns) do
+    OpsCenterWeb.Nav.sections(assigns[:current_user], %{
+      projects: assigns[:sidebar_projects] || [],
+      statuses: assigns[:sidebar_project_statuses] || %{},
+      approvals_count: assigns[:sidebar_approvals_count] || 0,
+      addons: assigns[:sidebar_addons] || []
+    })
   end
 
-  defp admin?(assigns) do
-    assigns[:current_user] != nil and assigns.current_user.platform_role == :admin
+  defp mission_user?(assigns) do
+    assigns[:current_user] != nil and assigns.current_user.platform_role == :mission_user
   end
 
   @nav_paths %{

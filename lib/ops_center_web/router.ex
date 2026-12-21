@@ -167,6 +167,10 @@ defmodule OpsCenterWeb.Router do
     # a bare `?verified=true` here used to be a 2FA bypass.
     get "/totp-callback", TotpController, :callback
 
+    # B-5063: the signed-in user's sidebar as JSON, for add-on pages mounted
+    # under this origin (Agents at /agents).
+    get "/nav", NavController, :show
+
     # Legacy /projects redirects (keep indefinitely for external links)
     get "/projects", PageController, :redirect_projects_index
     get "/projects/:id", PageController, :redirect_project_by_id
