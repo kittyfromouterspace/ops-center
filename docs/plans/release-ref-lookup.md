@@ -19,7 +19,10 @@ Moving the pin by hand after every release is toil that gets forgotten.
    optional pin (`ops_center_release_pin`, or a legacy `ops_center_release_ref`
    from the inventory) and sets `ops_center_release_ref` for the run:
    - live only → live;
-   - pin only (no OpsCenter yet, unreachable, or no release rolled out) → pin;
+   - pin only (no URL/API key configured, or 404: nothing rolled out yet) → pin;
+   - URL and key configured but no answer → **fail**, unless
+     `ops_center_release_offline=true` (then the pin): an outage must not
+     quietly bring the stale pin back;
    - pin older than live → **fail** (downgrade), unless `ops_center_allow_downgrade=true`;
    - pin newer than live → pin (an explicit upgrade ahead of the channel);
    - neither → fail.
