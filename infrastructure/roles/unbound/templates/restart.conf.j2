@@ -1,0 +1,7 @@
+# Managed by Ansible — unbound role.
+# Restart=always (the Ubuntu package unit ships on-failure): the failure this
+# replaces was a resolver that silently stopped answering. A crash-looping
+# unbound shows up in host facts (failed units) instead.
+[Service]
+Restart=always
+RestartSec=5

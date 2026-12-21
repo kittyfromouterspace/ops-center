@@ -76,6 +76,12 @@
     - name: Apply victorialogs (needs fc-bridge, hence post_tasks)
       ansible.builtin.include_role:
         name: victorialogs
+    # The guest resolver binds the fc-bridge gateway that guest resolv.conf
+    # points at: the bridge must exist first, hence post_tasks. Without it a
+    # fresh host's guests have no resolver until site.yml runs.
+    - name: Apply the unbound guest resolver (needs fc-bridge, hence post_tasks)
+      ansible.builtin.include_role:
+        name: unbound
     # B-174: pgbouncer (bringup-new-server-services.yml) is configured to
     # listen on the fc-bridge IP, but on a fresh box it starts BEFORE the
     # bridge exists, so only the loopback bind takes — VM→DB connections
