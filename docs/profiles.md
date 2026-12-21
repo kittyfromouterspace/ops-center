@@ -61,9 +61,13 @@ fc-bridge gateway, peer routing over WireGuard.
   the primary. Failover = fence + promote + frontend follows.
 - **Redis**: single logical master (never active/active — queues),
   async replica, `volatile-lru` (queue keys are non-volatile and are
-  never evicted), AOF persistence. Per-project ACL users + prefixes
-  are provisioned by ops-center (next step, with the provisioning
-  client); PVC-free fleets get `:6379` frontend with auth via bindings.
+  never evicted), AOF persistence. Every client logs in (B-5085):
+  - The role creates `opscenter-admin` (ops-center's admin calls) and `opscenter-repl` (replica to primary), and turns `default` off.
+  - ops-center adds one ACL user per project on every host, then runs `ACL SAVE` into `/data/users.acl`.
+  - Guests get `REDIS_USERNAME` (the project slug) and `REDIS_PASSWORD` and dial the local `:6379` frontend.
+  - `REDIS_HOSTS_JSON` names each host's **direct** port (6380), because the replica's frontend forwards to the primary.
+  - `REDIS_ADMIN_PASSWORD` must equal the vault's `vault_redis_admin_password`.
+  - Users have `~* allcommands`, so isolation means "logged in as yourself". Use a key prefix per project; hard isolation is a Redis per project.
 
 Provisioning is implemented (`DatabaseProvisioner` + `MariaDBAdmin`/
 `RedisAdmin`, monitored by `DatabaseMonitor`'s MariaDB sweep), and the

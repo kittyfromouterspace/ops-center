@@ -49,5 +49,9 @@ vault_ssh_user_ca_public_key: "CHANGEME"
 vault_ssh_user_ca_private_key: "CHANGEME"
 vault_victorialogs_select_password: "CHANGEME"
 vault_mariadb_root_password: "CHANGEME"
+# Redis (B-5085): letters and digits only. REDIS_ADMIN_PASSWORD on the
+# control plane must equal vault_redis_admin_password.
+vault_redis_admin_password: "CHANGEME"
+vault_redis_replication_password: "CHANGEME"
 vault_github_client_id: "CHANGEME"
 vault_github_client_secret: "CHANGEME"

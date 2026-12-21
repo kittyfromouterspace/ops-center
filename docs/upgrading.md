@@ -44,6 +44,29 @@ No database migrations. The Elixir libraries stay at v1.1.0.
   It needs a builder from v1.1.10 or later: an older builder ignores
   `verify_tag`, and the channel refuses its builds as unverified.
 
+## v1.1.11
+
+Redis users are now enforced (B-5085). Until now, any guest could read every project's Redis keys without a password.
+
+1. **Deploy the release.**
+2. **Configure the control plane.**
+   - Bind `REDIS_ADMIN_PASSWORD` on the platform project.
+   - Point `REDIS_HOSTS_JSON` at each host's direct container port (6380), not the `:6379` frontend.
+3. **Add two vault values.** Both letters and digits only.
+   - `vault_redis_admin_password`, the same value as `REDIS_ADMIN_PASSWORD`
+   - `vault_redis_replication_password`
+4. **Re-provision every project that uses Redis.**
+   - Affected stacks: laravel, php_plain, nextjs and flask.
+   - Each project gets `REDIS_USERNAME`, and a user saved on both hosts.
+   - Redeploy it so the guest picks up the new env.
+5. **Run the role:** `site.yml -t redis`.
+   - It writes `redis.conf` with an `aclfile` and restarts Redis once.
+   - It creates the service users and turns `default` off.
+
+**Can't re-provision yet?** Run step 5 with `-e redis_acl_enforce=false`. That keeps `default` open; run it again without the flag later.
+
+**Rotating the admin password:** the script logs in with the vault's admin password. Change the password in Redis first (`ACL SETUSER opscenter-admin resetpass >NEW` as the current admin), then update the vault and the binding.
+
 ## v1.1.9
 
 - Host agent: the smoke test before a self-update no longer inherits the
