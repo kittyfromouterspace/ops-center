@@ -357,7 +357,8 @@ defmodule OpsCenter.Release.Bootstrap do
 
   # Plain settings carried over as project config.
   @control_plane_config ~w(FLEET_SERVERS FC_HOST_SSH_KEY FC_HOST_SSH_USER FC_SSH_KEY
-                           INFRASTRUCTURE_PATH OPS_CENTER_PUBLIC_URL)
+                           INFRASTRUCTURE_PATH OPS_CENTER_PUBLIC_URL ACME_EMAIL
+                           ACME_HTTP01_PORT)
 
   # Not carried over: per-host pins that only repeat the address plan
   # (OpsCenter.Topology derives them), or that only legacy code reads.

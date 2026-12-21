@@ -57,6 +57,14 @@ No database migrations. The Elixir libraries stay at v1.1.0.
     encrypts it, then re-run.
   - A re-run keeps existing secrets instead of rotating them.
 
+## v1.1.14
+
+- **Runtime certificates use the installation's ACME email.** Before, a domain added at runtime failed with `{:sudo_denied, ""}` on every install that set `haproxy_acme_email`. The control plane passed the placeholder email, and the fusebox sudo rule pins `--email`.
+  - The control plane now reads `ACME_EMAIL` and `ACME_HTTP01_PORT`.
+  - `ops-center.env.j2` writes both from `haproxy_acme_email` and `haproxy_acme_http01_port`, and `Bootstrap` carries them into the `ops_center` project config.
+  - The placeholder default is now `admin@example.com` everywhere.
+  - **Existing installs:** set `ACME_EMAIL` on the `ops_center` project to the inventory's `haproxy_acme_email`, and `ACME_HTTP01_PORT` if it is not 8888. Then apply the config, which restarts the control plane. Re-save or re-enqueue any domain whose certificate failed.
+
 ## v1.1.13
 
 - **Datastores per engine:**
