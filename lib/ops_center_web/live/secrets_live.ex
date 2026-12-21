@@ -114,23 +114,13 @@ defmodule OpsCenterWeb.SecretsLive do
   end
 
   def handle_event("save_secret", %{"secret" => params}, socket) do
-    case Secret.set_secret(
-           params["service"],
-           params["key"],
-           params["value"],
-           params["description"],
-           actor: socket.assigns.current_user
-         ) do
-      # The generic action returns :ok (B-5106 found the page crashing on it).
-      ok when ok == :ok or (is_tuple(ok) and elem(ok, 0) == :ok) ->
-        {:noreply,
-         socket
-         |> reload_secrets()
-         |> assign(show_secret_form: false, editing_secret: nil)
-         |> put_flash(:info, "CRYPTO KEY STORED // Reconciler will converge")}
+    # B-5116: a PEM key keeps its line breaks (LF), or is refused.
+    case OpsCenter.SecretValue.normalize(params["value"] || "") do
+      {:ok, value} ->
+        store_secret(socket, params, value)
 
-      {:error, _} ->
-        {:noreply, put_flash(socket, :error, "FAILED TO STORE CRYPTO KEY")}
+      {:error, reason} ->
+        {:noreply, put_flash(socket, :error, OpsCenter.SecretValue.error_message(reason))}
     end
   end
 
@@ -299,6 +289,27 @@ defmodule OpsCenterWeb.SecretsLive do
     |> Enum.filter(&(&1.project_slug == project_slug))
   end
 
+  defp store_secret(socket, params, value) do
+    case Secret.set_secret(
+           params["service"],
+           params["key"],
+           value,
+           params["description"],
+           actor: socket.assigns.current_user
+         ) do
+      # The generic action returns :ok (B-5106 found the page crashing on it).
+      ok when ok == :ok or (is_tuple(ok) and elem(ok, 0) == :ok) ->
+        {:noreply,
+         socket
+         |> reload_secrets()
+         |> assign(show_secret_form: false, editing_secret: nil)
+         |> put_flash(:info, "CRYPTO KEY STORED // Reconciler will converge")}
+
+      {:error, _} ->
+        {:noreply, put_flash(socket, :error, "FAILED TO STORE CRYPTO KEY")}
+    end
+  end
+
   defp reload_secrets(socket) do
     secrets = Secret.list_secrets!(actor: socket.assigns.current_user)
     secrets_by_service = Enum.group_by(secrets, & &1.service)
@@ -386,14 +397,21 @@ defmodule OpsCenterWeb.SecretsLive do
                 <label class="label">
                   <span class="label-text uppercase text-xs tracking-wider">Value</span>
                 </label>
-                <input
-                  type="password"
+                <%!-- B-5116: multi-line, so a pasted key keeps its line breaks
+                     (a single-line input drops them). Masked like a password
+                     field; no spellcheck or autocomplete, so the browser keeps
+                     the value to itself. --%>
+                <textarea
                   name="secret[value]"
-                  value={@secret_form["value"]}
+                  rows="3"
                   placeholder={if @editing_secret, do: "Enter new value", else: "Secret value"}
-                  class="input input-bordered font-mono"
+                  class="textarea textarea-bordered font-mono secret-value-masked"
+                  style="-webkit-text-security: disc;"
+                  autocomplete="off"
+                  spellcheck="false"
+                  autocapitalize="off"
                   required
-                />
+                >{@secret_form["value"]}</textarea>
               </div>
               <div class="form-control">
                 <label class="label">

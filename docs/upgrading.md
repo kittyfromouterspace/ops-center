@@ -44,6 +44,15 @@ No database migrations. The Elixir libraries stay at v1.1.0.
   It needs a builder from v1.1.10 or later: an older builder ignores
   `verify_tag`, and the channel refuses its builds as unverified.
 
+## Unreleased
+
+- **Multi-line secrets (B-5116):** the secret value field in Settings →
+  Secrets is now a masked multi-line field, so a pasted SSH deploy key or TLS
+  key keeps its line breaks. Before, they were stripped and builds failed to
+  clone with `error in libcrypto`. A key that has lost its line breaks is now
+  refused with a message. The build agent repairs keys stored before this
+  release, so they don't need to be entered again.
+
 ## v1.1.17
 
 - **Ansible takes the platform release from the installation:**
