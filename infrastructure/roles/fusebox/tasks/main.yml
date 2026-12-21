@@ -1,4 +1,11 @@
 ---
+- name: Resolve the platform release (installation, pin, downgrade guard)
+  ansible.builtin.include_role:
+    name: release_ref
+    apply:
+      tags: [always]
+  tags: [always]
+
 - name: Check the host-agent source is the pinned release
   ansible.builtin.import_tasks: source_check.yml
   tags: [sudoers, provision, fusebox_priv, fusebox_source]

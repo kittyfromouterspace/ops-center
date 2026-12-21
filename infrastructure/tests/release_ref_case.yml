@@ -1,0 +1,39 @@
+---
+# One release_ref case on every host of the play; checks the result or the failure.
+- name: "{{ case }}: reset"
+  ansible.builtin.set_fact:
+    ops_center_release_resolved: false
+    ops_center_release_ref: "{{ legacy_pin | default('') }}"
+
+- name: "{{ case }}: run the role"
+  block:
+    - name: "{{ case }}: resolve"
+      ansible.builtin.include_role:
+        name: release_ref
+      vars:
+        ops_center_release_url: "{{ url }}"
+        ops_center_release_pin: "{{ pin }}"
+        ops_center_allow_downgrade: "{{ allow | default(false) }}"
+        ops_center_release_offline: "{{ offline | default(false) }}"
+
+    - name: "{{ case }}: expected a failure"
+      ansible.builtin.assert:
+        that: want_fail is not defined
+        fail_msg: "{{ case }}: should have failed with '{{ want_fail | default('') }}' but resolved {{ ops_center_release_ref }}"
+
+    - name: "{{ case }}: every host got the same release"
+      ansible.builtin.assert:
+        that:
+          - hostvars[item].ops_center_release_ref == want
+          - hostvars[item].ops_center_release_resolved | bool
+          - want_source is not defined or hostvars[item].ops_center_release_source == want_source
+        fail_msg: "{{ case }} on {{ item }}: got {{ hostvars[item].ops_center_release_ref }} from {{ hostvars[item].ops_center_release_source | default('?') }}, want {{ want }}"
+      loop: "{{ ansible_play_hosts_all }}"
+      run_once: true
+  rescue:
+    - name: "{{ case }}: the failure was the expected one"
+      ansible.builtin.assert:
+        that:
+          - want_fail is defined
+          - want_fail in ((ansible_failed_result | default({})).msg | default(''))
+        fail_msg: "{{ case }}: unexpected failure: {{ (ansible_failed_result | default({})).msg | default('none') }}"

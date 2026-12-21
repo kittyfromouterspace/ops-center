@@ -44,6 +44,20 @@ No database migrations. The Elixir libraries stay at v1.1.0.
   It needs a builder from v1.1.10 or later: an older builder ignores
   `verify_tag`, and the channel refuses its builds as unverified.
 
+## Unreleased
+
+- **Ansible takes the platform release from the installation:**
+  - New `GET /api/v1/release` (fleet operators): the release the channel last finished rolling out.
+  - New role `release_ref` runs first in every role and play that reads `ops_center_release_ref`.
+    It asks that endpoint, compares the answer with an optional pin and sets the ref for the run.
+    A pin older than the rolled-out release stops the run (`-e ops_center_allow_downgrade=true`
+    overrides). If OpsCenter is configured but does not answer, the run stops too
+    (`-e ops_center_release_offline=true` falls back to the pin).
+  - **To use it:** put a fleet operator's API key into the Ansible vault as
+    `vault_ops_center_release_api_token` and make sure `ops_center_url` is set. Then drop the pin, or
+    rename it to `ops_center_release_pin` and keep it only for a first install.
+    Until then nothing changes: without a key, the role uses the pin as before.
+
 ## v1.1.16
 
 - **Runtime certificates, second half (ops-center-host#19):** the host agent's sudo probe now checks the email and port it actually issues with. Before, it probed the placeholders, so on installs with a real `haproxy_acme_email` it failed with `{:sudo_denied, ""}` even after v1.1.14 passed the right email. No action needed beyond the v1.1.14 step (`ACME_EMAIL` on `ops_center`). Re-enqueue domains whose certificate failed.

@@ -298,6 +298,8 @@ defmodule OpsCenterWeb.Router do
     get "/campaigns", CampaignsController, :index
     get "/campaigns/:slug", CampaignsController, :show
     get "/me", MeController, :index
+    # The release the channel last finished rolling out (Ansible's release_ref).
+    get "/release", ReleaseController, :show
 
     # B-159 mobile write API: alert triage + the deploy pause lever. Plain-JSON
     # action endpoints over the existing Alert/ProjectIntent actions; declared

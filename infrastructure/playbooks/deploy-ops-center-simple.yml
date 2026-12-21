@@ -11,6 +11,13 @@
         file: "{{ ops_vars_dir | default(inventory_dir ~ '/group_vars') }}/vault.yml"
       tags: [always]
 
+    - name: Resolve the platform release (installation, pin, downgrade guard)
+      ansible.builtin.include_role:
+        name: release_ref
+        apply:
+          tags: [always]
+      tags: [always]
+
   vars:
     asdf_path: "/home/ops_center/.asdf/shims:/home/ops_center/.asdf/bin"
     git_repo: "{{ ops_center_repo_url }}"

@@ -1,0 +1,44 @@
+---
+# Resolve ops_center_release_ref for this run: the release the installation's
+# channel last finished rolling out, checked against an optional pin. Runs once
+# per play (consumers include it first); later includes see the resolved fact.
+
+- name: Resolve the platform release once per play
+  when: not (ops_center_release_resolved | default(false) | bool)
+  block:
+    - name: Remember the pin and find the API token
+      ansible.builtin.set_fact:
+        _rr_pin: "{{ ops_center_release_pin if (ops_center_release_pin | length > 0) else (ops_center_release_ref | default('')) }}"
+        _rr_token: >-
+          {{ lookup('ansible.builtin.vars', ops_center_release_api_token_var, default='')
+             or (((lookup('ansible.builtin.unvault', _rr_vault_file) | from_yaml)
+                  .get(ops_center_release_api_token_var, '')) if (_rr_vault_file is file) else '') }}
+      vars:
+        _rr_vault_file: "{{ ops_vars_dir | default(inventory_dir ~ '/group_vars') }}/vault.yml"
+      run_once: true
+      no_log: true
+
+    - name: Ask the installation which release it runs
+      ansible.builtin.uri:
+        url: "{{ ops_center_release_url }}/api/v1/release"
+        headers:
+          Authorization: "Bearer {{ _rr_token }}"
+          Accept: application/json
+        status_code: [200, 404]
+        timeout: 15
+      register: _rr_resp
+      failed_when: false
+      no_log: true
+      delegate_to: localhost
+      become: false
+      run_once: true
+      when:
+        - ops_center_release_url | length > 0
+        - _rr_token | length > 0
+
+    - name: Decide
+      ansible.builtin.include_tasks: decide.yml
+      vars:
+        _rr_configured: "{{ (ops_center_release_url | length > 0) and (_rr_token | length > 0) }}"
+        _rr_status: "{{ _rr_resp.status | default(-1) if (_rr_resp is not skipped) else -1 }}"
+        _rr_live: "{{ (_rr_resp.json.release | default('', true)) if ((_rr_resp.status | default(0)) == 200) else '' }}"

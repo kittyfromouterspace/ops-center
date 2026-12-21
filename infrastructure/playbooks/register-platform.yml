@@ -46,6 +46,13 @@
       {% endif %}
       IO.puts("REGISTERED")
   tasks:
+    - name: Resolve the platform release (installation, pin, downgrade guard)
+      ansible.builtin.include_role:
+        name: release_ref
+        apply:
+          tags: [always]
+      tags: [always]
+
     - name: Check the release and repo settings
       ansible.builtin.assert:
         that:

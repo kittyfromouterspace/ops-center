@@ -100,6 +100,13 @@
       ansible.builtin.include_vars:
         file: "{{ ops_vars_dir | default(inventory_dir ~ '/group_vars') }}/vault.yml"
       tags: [always]
+
+    - name: Resolve the platform release (installation, pin, downgrade guard)
+      ansible.builtin.include_role:
+        name: release_ref
+        apply:
+          tags: [always]
+      tags: [always]
   vars:
     fc_ssh_key: /var/lib/firecracker/ssh/exec_key
     deploy_version: "{{ lookup('pipe', 'date +%Y%m%d%H%M%S') }}"

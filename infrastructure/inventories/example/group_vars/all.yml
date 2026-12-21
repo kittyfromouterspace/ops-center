@@ -178,7 +178,15 @@ github_org: "your-github-org"
 # Where the platform itself is built from. Installations build from source at
 # a release tag (no prebuilt artifacts). Point these at your fork if you run
 # one; HTTPS needs no deploy key for a public repository.
-ops_center_release_ref: "v1.1.1"
+#
+# Which release: Ansible asks the installation (GET {{ ops_center_url }}/api/v1/release,
+# the release the channel last finished rolling out) with a fleet operator's
+# API key in the vault as vault_ops_center_release_api_token. The pin below is
+# only needed for a first install (no OpsCenter yet) or an explicit upgrade
+# ahead of the channel; a pin OLDER than the rolled-out release stops the run
+# (-e ops_center_allow_downgrade=true to override). An inventory that still sets
+# ops_center_release_ref gets the same treatment: it counts as the pin.
+ops_center_release_pin: "v1.1.1"
 ops_center_repo_url: "https://github.com/kittyfromouterspace/ops-center.git"
 ops_center_host_repo_url: "https://github.com/kittyfromouterspace/ops-center-host.git"
 ops_center_builder_repo_url: "https://github.com/kittyfromouterspace/ops-center-builder.git"

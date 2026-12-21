@@ -29,6 +29,13 @@
     builder_artifacts: /var/lib/firecracker/artifacts/build_agent
     builder_cache_device: /dev/zvol/rpool/build/cache
   tasks:
+    - name: Resolve the platform release (installation, pin, downgrade guard)
+      ansible.builtin.include_role:
+        name: release_ref
+        apply:
+          tags: [always]
+      tags: [always]
+
     - name: Check the settings
       ansible.builtin.assert:
         that:
