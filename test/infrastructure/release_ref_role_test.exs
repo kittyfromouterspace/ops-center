@@ -67,5 +67,15 @@ defmodule OpsCenter.Infrastructure.ReleaseRefRoleTest do
     end
   end
 
+  # A dry run (--check) is exactly when an operator wants to see which release
+  # a run would use; Ansible skips modules in check mode unless told not to,
+  # and the role then read "no answer" and refused.
+  test "the lookup also runs in check mode (it only reads)" do
+    tasks = File.read!(Path.join(@infra, "roles/release_ref/tasks/main.yml"))
+    [lookup] = Regex.run(~r/- name: Ask the installation.*?(?=\n    - name:)/s, tasks)
+    assert lookup =~ "ansible.builtin.uri:"
+    assert lookup =~ ~r/^\s+check_mode: false$/m
+  end
+
   defp reads_ref?(path), do: File.regular?(path) and File.read!(path) =~ "ops_center_release_ref"
 end
