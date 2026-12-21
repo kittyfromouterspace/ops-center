@@ -112,7 +112,12 @@ defmodule OpsCenterWeb.NavTest do
     )
 
     hrefs =
-      for s <- conn |> log_in_user(user) |> get("/nav") |> json_response(200) |> Access.get("sections"),
+      for s <-
+            conn
+            |> log_in_user(user)
+            |> get("/nav")
+            |> json_response(200)
+            |> Access.get("sections"),
           i <- s["items"],
           do: i["href"]
 
