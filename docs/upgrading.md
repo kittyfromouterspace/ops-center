@@ -34,6 +34,11 @@ No database migrations. The Elixir libraries stay at v1.1.0.
   on your hosts, rotate the WireGuard keys.
 - Outgoing mail can read its key and sender from the secret store.
 
+## v1.1.8
+
+- No code change. v1.1.7 of the host agent and the builder was tagged without
+  a version bump and reports itself as 1.1.6. Pin v1.1.8 instead of v1.1.7.
+
 ## v1.1.7
 
 - Control-plane adoption: `Bootstrap.prepare_control_plane/1` moves the
