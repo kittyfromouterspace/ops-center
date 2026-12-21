@@ -44,7 +44,7 @@ No database migrations. The Elixir libraries stay at v1.1.0.
   It needs a builder from v1.1.10 or later: an older builder ignores
   `verify_tag`, and the channel refuses its builds as unverified.
 
-## Unreleased
+## v1.1.18
 
 - **Laravel apps (first tenant onboarding):**
   - **Logs reach VictoriaLogs.** The laravel profile now sets
