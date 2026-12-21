@@ -44,6 +44,21 @@ No database migrations. The Elixir libraries stay at v1.1.0.
   It needs a builder from v1.1.10 or later: an older builder ignores
   `verify_tag`, and the channel refuses its builds as unverified.
 
+## v1.1.13
+
+- **Datastores per engine:**
+  - `Database.engine` adds `:mysql` and `:redis`.
+  - The unique index moves from `name` to `(engine, name)` (migration `datastores_engines`). Its `down` fails if two engines already hold the same name.
+  - The SQL sweep reads writable hosts only and tags rows with the host's engine; rows from MySQL hosts previously labelled `mariadb` are replaced on the first sweep.
+  - Redis shows one row per project ACL user.
+- **SQL DDL goes to writable hosts only:**
+  - `MariaDBAdmin.writable_hosts/0` lists hosts that are not replicating and have `read_only` off.
+  - A project placed on a replica host now gets its database on the primary.
+  - With no writable host, provisioning returns `{:error, :no_writable_sql_host}`.
+- **MySQL replicas are read-only:**
+  - The role persists `super_read_only=ON`; `configure_replica` sets it too, and `promote_replica` lifts it persistently.
+  - After a failover, name the new primary in the inventory before the next `site.yml -t mariadb` run, or the role makes it read-only again.
+
 ## v1.1.12
 
 - MySQL 8.4 host service (B-5086): set `mariadb_engine: mysql` before the first

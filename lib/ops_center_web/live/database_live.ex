@@ -68,6 +68,12 @@ defmodule OpsCenterWeb.DatabaseLive do
   def handle_info(_, socket), do: {:noreply, socket}
 
   @impl true
+  # PostgreSQL-only tabs: ignore a crafted event for another engine's row.
+  def handle_event("change_tab", %{"tab" => tab}, %{assigns: %{database: %{engine: engine}}} = socket)
+      when engine != :postgresql and tab != "overview" do
+    {:noreply, socket}
+  end
+
   def handle_event("change_tab", %{"tab" => "connections"}, socket) do
     connections = fetch_connections(socket.assigns.database.name)
     {:noreply, assign(socket, active_tab: :connections, connections: connections)}
@@ -131,30 +137,53 @@ defmodule OpsCenterWeb.DatabaseLive do
   defp truncate(str, _) when is_binary(str), do: str
   defp truncate(_, _), do: "---"
 
+  @engine_labels %{postgresql: "PostgreSQL", mysql: "MySQL", mariadb: "MariaDB", redis: "Redis"}
+
+  defp subtitle(%{engine: :postgresql} = db), do: "PostgreSQL // Owner: #{db.owner || "UNASSIGNED"}"
+
+  defp subtitle(db) do
+    host = (db.metadata || %{})["host"]
+    "#{@engine_labels[db.engine] || db.engine} // Host: #{host || "unknown"}"
+  end
+
+  # Connections, replication and tables query the PostgreSQL cluster; for
+  # the host-service engines only the overview (from the monitor's row) applies.
+  defp tabs(%{engine: :postgresql}) do
+    [
+      {"OVERVIEW", :overview},
+      {"CONNECTIONS", :connections},
+      {"REPLICATION", :replication},
+      {"TABLES", :tables},
+      {"DATA VAULTS", :backups}
+    ]
+  end
+
+  defp tabs(_db), do: [{"OVERVIEW", :overview}]
+
   @impl true
   def render(assigns) do
+    assigns = assign(assigns, :engine_labels, @engine_labels)
+
     ~H"""
-    <.page_header title={@database.name} subtitle={"Owner: #{@database.owner || "UNASSIGNED"}"}>
+    <.page_header title={@database.name} subtitle={subtitle(@database)}>
       <:actions>
         <.status_badge status={@database.status} class="badge-lg" />
       </:actions>
     </.page_header>
 
-    <.tab_nav
-      tabs={[
-        {"OVERVIEW", :overview},
-        {"CONNECTIONS", :connections},
-        {"REPLICATION", :replication},
-        {"TABLES", :tables},
-        {"DATA VAULTS", :backups}
-      ]}
-      active_tab={@active_tab}
-    />
+    <.tab_nav tabs={tabs(@database)} active_tab={@active_tab} />
 
     <div :if={@active_tab == :overview}>
       <div class="grid grid-cols-1 md:grid-cols-2 gap-4">
         <.dossier_card title="Datastore Profile" subtitle="core configuration">
           <:field label="Designation">{@database.name}</:field>
+          <:field label="Engine">{@engine_labels[@database.engine] || @database.engine}</:field>
+          <:field :if={@database.engine != :postgresql} label="Host">
+            {(@database.metadata || %{})["host"] || "---"}
+          </:field>
+          <:field :if={@database.engine in [:mysql, :mariadb]} label="Replication">
+            {(@database.metadata || %{})["replication"] || "---"}
+          </:field>
           <:field label="Owner">{@database.owner || "---"}</:field>
           <:field label="Status">{@database.status}</:field>
           <:field label="Size">{(@database.size_mb && "#{@database.size_mb} MB") || "---"}</:field>
