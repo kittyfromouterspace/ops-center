@@ -106,6 +106,18 @@ defmodule OpsCenter.Domain.ReleaseChannel do
       end
     end
 
+    # B-5134: no waiting for the next automatic check after a release is tagged.
+    action :check_now, :string do
+      description "Look for a new signed platform release now."
+
+      run fn _input, _context ->
+        check = OpsCenter.ReleaseChannel.Poller.check_now()
+
+        {:ok,
+         Jason.encode!(%{check: check, status: OpsCenter.ReleaseChannel.Status.data()}, pretty: true)}
+      end
+    end
+
     create :ensure do
       description "Create the platform channel row if it does not exist (off, approve)."
       upsert? true
@@ -162,7 +174,7 @@ defmodule OpsCenter.Domain.ReleaseChannel do
       authorize_if FleetOperator
     end
 
-    policy action([:set_channel, :resume_channel]) do
+    policy action([:set_channel, :resume_channel, :check_now]) do
       authorize_if actor_attribute_equals(:platform_role, :admin)
     end
 

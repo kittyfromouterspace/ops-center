@@ -211,6 +211,76 @@ defmodule OpsCenter.ReleaseChannel.RolloutTest do
     end
   end
 
+  # B-5134: a new tag shows up within 10 minutes, or at once on request.
+  describe "check interval and check now" do
+    defp check_now(actor) do
+      ReleaseChannel
+      |> Ash.ActionInput.for_action(:check_now, %{}, actor: actor)
+      |> Ash.run_action()
+    end
+
+    defp check_now!(actor) do
+      {:ok, json} = check_now(actor)
+      Jason.decode!(json)
+    end
+
+    test "the automatic check runs every 10 minutes, not hourly" do
+      configure!(%{channel: :stable})
+      :ok = Poller.check(@now)
+      publish!("v1.2.0")
+      checked = ReleaseChannel.get().last_checked_at
+
+      assert :ok = Poller.maybe_check(DateTime.add(checked, 9 * 60))
+      assert {:ok, []} = Ash.read(ReleaseCandidate, authorize?: false)
+
+      assert :ok = Poller.maybe_check(DateTime.add(checked, 10 * 60))
+      assert candidate().version == "v1.2.0"
+    end
+
+    test "check now finds a new tag at once and says when the next check is due" do
+      configure!(%{channel: :stable})
+      :ok = Poller.check(@now)
+      publish!("v1.2.0")
+
+      result = check_now!(Factory.create!(:admin, %{}))
+
+      assert result["check"]["outcome"] == "found"
+      assert result["check"]["version"] == "v1.2.0"
+      assert result["check"]["next_check_at"]
+      assert candidate().version == "v1.2.0"
+      assert result["status"]["channel"] == "stable"
+
+      assert check_now!(Factory.create!(:admin, %{}))["check"]["outcome"] == "nothing_new"
+    end
+
+    test "check now on an off, paused or busy channel says why nothing was found" do
+      admin = Factory.create!(:admin, %{})
+      publish!("v1.2.0")
+
+      assert check_now!(admin)["check"]["outcome"] == "off"
+
+      channel = configure!(%{channel: :stable})
+      ReleaseChannel.pause!(channel, "test", authorize?: false)
+      paused = check_now!(admin)["check"]
+      assert paused["outcome"] == "paused"
+      assert paused["detail"] =~ "test"
+      assert {:ok, []} = Ash.read(ReleaseCandidate, authorize?: false)
+    end
+
+    test "check now reports a failed check" do
+      configure!(%{channel: :stable})
+      Application.put_env(:ops_center, :release_stub_raise, true)
+
+      check = check_now!(Factory.create!(:admin, %{}))["check"]
+      assert check["outcome"] == "error"
+      assert check["detail"] =~ "tag source down"
+    end
+
+    test "only an admin may check now" do
+      assert {:error, %Ash.Error.Forbidden{}} = check_now(Factory.create!(:user, %{}))
+    end
+  end
+
   describe "builds" do
     test "a discovered release enqueues one verified build per project and touches no intent",
          %{projects: projects} do

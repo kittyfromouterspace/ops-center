@@ -141,6 +141,8 @@ defmodule OpsCenter.Agent.Policy do
     # from the operator's install playbook (Release.Bootstrap.set_release_signers).
     :set_release_channel,
     :resume_release_channel,
+    # B-5134: look for a new release now (admin-gated by the ReleaseChannel policy).
+    :check_release_channel,
     # B-2829 (H9-P2) — mint a short-lived ops-agent host credential. A
     # deliberate, audited, admin-gated credential action (principal locked to
     # ops-agent, TTL <= 4h): never ambient, never read-only.

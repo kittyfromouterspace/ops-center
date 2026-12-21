@@ -20,10 +20,73 @@ defmodule OpsCenter.ReleaseChannel.Poller do
   require Logger
 
   @platform ["fusebox", "build_agent", "ops_center"]
-  @interval_s 3600
+  # B-5134: 10 minutes (was an hour). A check is one tag listing per platform
+  # repo, so this stays far below GitHub's unauthenticated rate limit.
+  @interval_s 600
 
   @doc "The platform projects, in rollout order."
   def platform, do: @platform
+
+  @doc "Seconds between automatic checks."
+  def interval_s, do: @interval_s
+
+  @doc """
+  B-5134: look for a new release now and say what happened: `outcome` is
+  `found` (with `version`), `nothing_new`, `off`, `paused`, `rolling_out` or
+  `error`; `detail` says why; `next_check_at` is the next automatic check.
+  """
+  @spec check_now(DateTime.t()) :: map()
+  def check_now(now \\ DateTime.utc_now()) do
+    channel = ReleaseChannel.get()
+    rolling = rolling_out_version()
+    before = candidate_versions()
+
+    :ok = check(now)
+    checked = ReleaseChannel.get()
+    new = Enum.reject(candidate_versions(), &MapSet.member?(before, &1))
+
+    result =
+      cond do
+        channel.channel == :off ->
+          %{outcome: "off", detail: "the release channel is off: nothing is checked"}
+
+        channel.paused_at ->
+          %{outcome: "paused", detail: "paused: #{channel.paused_reason}"}
+
+        rolling ->
+          %{outcome: "rolling_out", detail: "#{rolling} is rolling out; newer releases wait until it is done"}
+
+        checked.last_error ->
+          %{outcome: "error", detail: checked.last_error}
+
+        # a check records at most one release
+        new != [] ->
+          [version | _] = new
+          %{outcome: "found", version: version, detail: "found #{version}"}
+
+        true ->
+          %{outcome: "nothing_new", detail: "no newer signed release on every platform repo"}
+      end
+
+    Logger.info("ReleaseChannel: check now: #{result.detail}")
+    Map.put(result, :next_check_at, DateTime.add(checked.last_checked_at, @interval_s))
+  end
+
+  defp candidate_versions do
+    ReleaseCandidate
+    |> Ash.read!(authorize?: false)
+    |> MapSet.new(& &1.version)
+  end
+
+  defp rolling_out_version do
+    ReleaseCandidate
+    |> Ash.Query.filter(state == :rolling_out)
+    |> Ash.read!(authorize?: false)
+    |> case do
+      [c | _] -> c.version
+      [] -> nil
+    end
+  end
 
   @doc "Check when the last check is older than the poll interval."
   def maybe_check(now \\ DateTime.utc_now()) do

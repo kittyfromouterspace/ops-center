@@ -1,7 +1,7 @@
 defmodule OpsCenter.ReleaseChannel.Worker do
   @moduledoc """
   B-4874: every 2 minutes, looks for a new signed platform release (at most
-  hourly, `Poller.maybe_check/1`) and moves the open one a step
+  every 10 minutes, `Poller.maybe_check/1`) and moves the open one a step
   (`Rollout.tick/1`). Idle when the channel is off: one row read.
   """
 

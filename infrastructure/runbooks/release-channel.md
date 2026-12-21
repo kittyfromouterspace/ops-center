@@ -29,8 +29,10 @@ Read it with `release_channel_status` (MCP). Change it with
 
 ## What happens
 
-Every 2 minutes `ReleaseChannel.Worker` runs. At most once an hour it lists
-the tags of the three platform repos. A version counts only when every repo
+Every 2 minutes `ReleaseChannel.Worker` runs. At most every 10 minutes it lists
+the tags of the three platform repos. Right after a release is tagged,
+`check_release_channel` (admin) looks at once and says what it found and when
+the next automatic check is due. A version counts only when every repo
 has it and it is newer than the tag the `ops_center` project tracks. `stable`
 takes `vX.Y.Z`; `candidate` also takes `vX.Y.Z-rc.N`.
 
