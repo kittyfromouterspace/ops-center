@@ -59,6 +59,13 @@ defmodule OpsCenter.Infrastructure.SshProvisioner do
          :ok <- log_step(project_id, "==> PostgreSQL user ready"),
          :ok <- create_postgres_database(host, project.database_name, project.slug, project_id),
          :ok <- log_step(project_id, "==> PostgreSQL database ready"),
+         :ok <-
+           create_postgres_extensions(
+             host,
+             project.database_name,
+             Keyword.get(opts, :pg_extensions, []),
+             project_id
+           ),
          :ok <- update_pgbouncer(host, project.slug, project.database_name, project_id),
          :ok <- log_step(project_id, "==> PgBouncer updated"),
          :ok <- setup_cluster_networks(project, network_id, project_id),
@@ -151,6 +158,41 @@ defmodule OpsCenter.Infrastructure.SshProvisioner do
     """
 
     run_ssh(host, script, project_id)
+  end
+
+  # B-5108: extensions an app's migrations need but its own role may not
+  # create (it is not a superuser). Fixed allowlist: the names go into a root
+  # shell and SQL, and some extensions (untrusted languages) would hand the
+  # app superuser-equivalent power.
+  @allowed_extensions ~w(vector pg_trgm citext pgcrypto hstore uuid-ossp)
+
+  @doc "The Postgres extensions provisioning may create."
+  def allowed_extensions, do: @allowed_extensions
+
+  @doc "`:ok` when every name is on the allowlist, otherwise an error naming the others."
+  def check_extensions(names) when is_list(names) do
+    case Enum.reject(names, &(&1 in @allowed_extensions)) do
+      [] ->
+        :ok
+
+      other ->
+        {:error, "extension(s) not allowed: #{Enum.join(other, ", ")}; allowed: #{Enum.join(@allowed_extensions, ", ")}"}
+    end
+  end
+
+  defp create_postgres_extensions(_host, _db_name, [], _project_id), do: :ok
+
+  defp create_postgres_extensions(host, db_name, extensions, project_id) do
+    with :ok <- check_extensions(extensions) do
+      script =
+        Enum.map_join(extensions, "\n", fn ext ->
+          ~s(sudo -u postgres psql -v ON_ERROR_STOP=1 -d #{db_name} -c 'CREATE EXTENSION IF NOT EXISTS "#{ext}"')
+        end)
+
+      with :ok <- run_ssh(host, "set -e\n" <> script, project_id) do
+        log_step(project_id, "==> PostgreSQL extensions ready: #{Enum.join(extensions, ", ")}")
+      end
+    end
   end
 
   # ── PgBouncer ───────────────────────────────────────────────────────

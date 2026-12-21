@@ -530,9 +530,31 @@ Events:       Just the push event
 
 ## Phase 5 — OpsCenter registration
 
-Two paths:
+### Over MCP (preferred, B-5108)
 
-### Automated (preferred)
+An admin API key does this without a shell on the control plane:
+
+1. `add_project`: slug, name, repo (git URL), stack, target_servers.
+   Optional: branch or tag (default `main`), port (default 4000), memory_mb,
+   cpu_units, domain (default `<slug>.internal`).
+2. Open a break-glass window: `PROVISIONING_BREAK_GLASS_UNTIL` in the control
+   plane's env. Then run `provision_project`, with `pg_extensions` if the
+   app's migrations need one: `vector`, `pg_trgm`, `citext`, `pgcrypto`,
+   `hstore` or `uuid-ossp`. It creates:
+   - the database role and the database;
+   - the PgBouncer entry and the cluster network;
+   - the encrypted app secrets (`DB_PASSWORD`, `SECRET_KEY_BASE`,
+     `TOKEN_SIGNING_SECRET`, `CLOAK_KEY`, `RELEASE_COOKIE`) with their
+     bindings.
+
+   A re-run keeps the existing secrets. Outside the window the tool is
+   refused and logged.
+3. Without a GitHub connection, add the deploy key yourself (phase 4, manual
+   fallback). Then queue the first build with `build_project`: project, full
+   40-hex sha, and the branch or tag it belongs to. With GitHub connected, the
+   webhook does this on push.
+
+### From an rpc shell
 
 If the new project should be provisioned in one step, enqueue the worker. From an `ops_center` rpc shell:
 
@@ -544,7 +566,7 @@ If the new project should be provisioned in one step, enqueue the worker. From a
 
 This handles secret generation (`DB_PASSWORD`, `SECRET_KEY_BASE`, `UPGRADE_AUTH_TOKEN`), `ContainerBinding` rows, and the SSH + GitHub side-effects.
 
-### Manual (if automated path doesn't fit)
+### Manual (if neither path fits)
 
 ```elixir
 alias OpsCenter.Domain.Project

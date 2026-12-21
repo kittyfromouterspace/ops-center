@@ -44,6 +44,19 @@ No database migrations. The Elixir libraries stay at v1.1.0.
   It needs a builder from v1.1.10 or later: an older builder ignores
   `verify_tag`, and the channel refuses its builds as unverified.
 
+## Unreleased
+
+- **Add a project over MCP (B-5108):** `add_project`, `provision_project`
+  (only inside a break-glass window) and `build_project`. They are admin only.
+  See playbook 07, phase 5.
+- **`ProvisionWorker` secrets are now encrypted (B-5108, repairs B-1448):**
+  - Before, it stored the generated app secrets unencrypted in
+    `encrypted_value`, and those rows cannot be decrypted.
+  - A project provisioned that way now fails provisioning with
+    `{:undecryptable_secret, key}`. Set the secret again under Secrets, which
+    encrypts it, then re-run.
+  - A re-run keeps existing secrets instead of rotating them.
+
 ## v1.1.14
 
 - **Runtime certificates use the installation's ACME email.** Before, a domain added at runtime failed with `{:sudo_denied, ""}` on every install that set `haproxy_acme_email`. The control plane passed the placeholder email, and the fusebox sudo rule pins `--email`.

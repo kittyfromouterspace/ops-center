@@ -35,6 +35,7 @@ defmodule OpsCenter.Domain.FleetControl do
     domain: OpsCenter.Domain,
     authorizers: [Ash.Policy.Authorizer]
 
+  alias OpsCenter.ControlPlane.BuildIntake
   alias OpsCenter.ControlPlane.Reconciler.Actuators.Fusebox, as: FuseboxActuator
   alias OpsCenter.ControlPlane.Reconciler.Loop
   alias OpsCenter.ControlPlane.SyncIntent
@@ -48,6 +49,9 @@ defmodule OpsCenter.Domain.FleetControl do
   alias OpsCenter.Domain.Server
   alias OpsCenter.Domain.SwapAttempt
   alias OpsCenter.Infrastructure.FirecrackerManager
+  alias OpsCenter.Infrastructure.ProvisioningGate
+  alias OpsCenter.Infrastructure.SshProvisioner
+  alias OpsCenter.Jobs.ProvisionWorker
 
   require Ash.Query
   require Logger
@@ -351,6 +355,70 @@ defmodule OpsCenter.Domain.FleetControl do
       run fn input, _context ->
         get_env(input.arguments.project, input.arguments[:server])
       end
+    end
+
+    # --- B-5108: add, provision and build a tenant project ------------------
+
+    action :add_project, :string do
+      description "Add a tenant project (B-5108): creates the Project row with a narrow set of fields. Internal fields (vm_ip, network_id, release_cookie) are set by provisioning, not here. Follow with provision_project (inside a break-glass window) and build_project."
+
+      argument :slug, :string,
+        allow_nil?: false,
+        description: "Lowercase identifier: letters, digits, - or _ (max 63). Also the database name."
+
+      argument :name, :string, allow_nil?: false, description: "Display name."
+
+      argument :repo, :string,
+        allow_nil?: false,
+        description: "Git URL the builder clones, e.g. git@github.com:org/app.git."
+
+      argument :stack, :string,
+        allow_nil?: false,
+        description: "Stack profile: phoenix, otp, laravel, php_plain, nextjs, flask or static (docs/profiles.md)."
+
+      argument :target_servers, {:array, :string},
+        allow_nil?: false,
+        description: "Registered server names to run on, e.g. [\"server1\"]."
+
+      argument :branch, :string,
+        default: "main",
+        description: "Branch or tag the project follows."
+
+      argument :port, :integer, default: 4000, description: "Port the app listens on in its VM."
+      argument :memory_mb, :integer, description: "VM memory in MB (stack default when omitted)."
+      argument :cpu_units, :integer, description: "VM vCPUs (stack default when omitted)."
+      argument :domain, :string, description: "Public domain, if any."
+
+      run fn input, _context -> add_project(input.arguments) end
+    end
+
+    action :provision_project, :string do
+      description "Provision a project added with add_project (B-5108): database role and database, PgBouncer, cluster network, encrypted app secrets and their bindings. Host-privileged, so it runs only while a break-glass window is open (PROVISIONING_BREAK_GLASS_UNTIL); otherwise it is refused and logged. Optional pg_extensions from an allowlist are created in the new database."
+
+      argument :project, :string, allow_nil?: false, description: "Project slug."
+
+      argument :pg_extensions, {:array, :string},
+        default: [],
+        description:
+          "Postgres extensions to create in the project's database. Allowed: vector, pg_trgm, citext, pgcrypto, hstore, uuid-ossp."
+
+      run fn input, context -> provision_project(input.arguments, context.actor) end
+    end
+
+    action :build_project, :string do
+      description "Queue a build of one commit (B-5108), through the same intake as the GitHub webhook. For installs without a GitHub connection, where nothing else starts a build. Args: project, sha (full 40-hex commit), ref (the branch or tag it belongs to). Watch it with active_builds."
+
+      argument :project, :string, allow_nil?: false, description: "Project slug."
+
+      argument :sha, :string,
+        allow_nil?: false,
+        description: "Full 40-character lowercase commit sha."
+
+      argument :ref, :string,
+        allow_nil?: false,
+        description: "Branch or tag the commit belongs to."
+
+      run fn input, _context -> build_project(input.arguments) end
     end
   end
 
@@ -967,6 +1035,123 @@ defmodule OpsCenter.Domain.FleetControl do
       {:ok, %{id: id, updated_at: ts}} -> "#{short(id)}@#{ts && DateTime.to_iso8601(ts)}"
       _ -> nil
     end
+  end
+
+  # --- B-5108: add / provision / build a tenant project ---------------------
+
+  @stacks ~w(phoenix otp laravel php_plain nextjs flask static)
+
+  defp add_project(args) do
+    with :ok <- check_stack(args.stack),
+         :ok <- check_servers(args.target_servers) do
+      # Required by Project; a project with no public site gets an
+      # internal name, as the platform projects do.
+      attrs =
+        Map.reject(
+          %{
+            slug: args.slug,
+            name: args.name,
+            repo: args.repo,
+            branch: args.branch,
+            stack: String.to_existing_atom(args.stack),
+            target_servers: args.target_servers,
+            port: args.port,
+            database_name: args.slug,
+            memory_mb: args[:memory_mb],
+            cpu_units: args[:cpu_units],
+            domain: args[:domain] || "#{String.replace(args.slug, "_", "-")}.internal"
+          },
+          fn {_k, v} -> is_nil(v) end
+        )
+
+      case Project.create(attrs, authorize?: false) do
+        {:ok, project} ->
+          Logger.info("FleetControl: added project #{project.slug} (#{project.repo} @ #{project.branch})")
+
+          {:ok,
+           "added project #{project.slug} (#{project.repo} @ #{project.branch}) on #{Enum.join(project.target_servers, ", ")}; next: provision_project inside a break-glass window, then build_project"}
+
+        {:error, error} ->
+          {:error, "could not add project #{inspect(args.slug)}: #{describe_errors(error)}"}
+      end
+    end
+  end
+
+  defp describe_errors(%{errors: [_ | _] = errors}) do
+    Enum.map_join(errors, "; ", fn
+      %{field: field, message: message} when not is_nil(field) -> "#{field} #{message}"
+      error -> error |> Exception.message() |> String.split("\n") |> hd()
+    end)
+  end
+
+  defp describe_errors(error), do: inspect(error)
+
+  defp check_stack(stack) when stack in @stacks, do: :ok
+
+  defp check_stack(stack), do: {:error, "unknown stack #{inspect(stack)}; one of: #{Enum.join(@stacks, ", ")}"}
+
+  defp check_servers([]), do: {:error, "target_servers must name at least one registered server"}
+
+  defp check_servers(names) do
+    known = Server |> Ash.read!(authorize?: false) |> MapSet.new(& &1.name)
+
+    case Enum.reject(names, &MapSet.member?(known, &1)) do
+      [] -> :ok
+      unknown -> {:error, "unknown server(s): #{Enum.join(unknown, ", ")}"}
+    end
+  end
+
+  defp provision_project(args, actor) do
+    extensions = args[:pg_extensions] || []
+
+    with {:ok, project} <- fetch_project(args.project),
+         :ok <- SshProvisioner.check_extensions(extensions) do
+      if ProvisioningGate.active?() do
+        %{"project_id" => project.id, "pg_extensions" => extensions}
+        |> ProvisionWorker.new()
+        |> Oban.insert()
+        |> case do
+          {:ok, job} ->
+            Logger.info("FleetControl: provisioning #{project.slug} (job #{job.id}) by #{actor && actor.email}")
+
+            {:ok,
+             "provisioning #{project.slug} (job #{job.id}); watch deployment_status. GitHub is skipped when it is not connected"}
+
+          {:error, reason} ->
+            {:error, "could not enqueue provisioning for #{project.slug}: #{inspect(reason)}"}
+        end
+      else
+        ProvisioningGate.refuse!("mcp_provision_project",
+          project: project.slug,
+          user_id: actor && actor.id,
+          reason: "no_break_glass_window"
+        )
+
+        {:error,
+         "provisioning is closed: open a break-glass window (PROVISIONING_BREAK_GLASS_UNTIL) on the control plane first"}
+      end
+    end
+  end
+
+  defp build_project(args) do
+    with {:ok, project} <- fetch_project(args.project),
+         :ok <- check_sha(args.sha) do
+      case BuildIntake.record_push(project, args.sha, args.ref) do
+        :ok ->
+          Logger.info("FleetControl: build queued for #{project.slug} at #{short(args.sha)} (#{args.ref})")
+
+          {:ok, "build queued for #{project.slug} at #{short(args.sha)} (#{args.ref}); watch active_builds"}
+
+        :error ->
+          {:error, "could not queue a build for #{project.slug}; see the control plane log"}
+      end
+    end
+  end
+
+  defp check_sha(sha) do
+    if sha =~ ~r/\A[0-9a-f]{40}\z/,
+      do: :ok,
+      else: {:error, "sha must be a full 40-character lowercase commit sha, got #{inspect(sha)}"}
   end
 
   defp to_ash_error(%{__exception__: true} = e), do: e

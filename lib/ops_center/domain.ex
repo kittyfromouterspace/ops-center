@@ -185,6 +185,21 @@ defmodule OpsCenter.Domain do
       description:
         ~s{Pin or unpin ONE role of a project so long-running work on that VM survives deploys while the other roles keep tracking main. `repin_project` is project-WIDE and would freeze customer-facing roles too; this is the surgical version. Args: project, role (the composition entry NAME — e.g. "compute", "ingest", "build" — not the role field), pinned (bool). Confirm with `deployment_status`; unpinning resumes convergence on the next reconcile.}
 
+    # B-5108: add, provision and build a tenant project without an rpc shell.
+    # Narrow on purpose: the raw create_project / update_project below stay
+    # forbidden, because they accept internal fields (vm_ip, release_cookie).
+    tool :add_project, FleetControl, :add_project,
+      description:
+        "Add a tenant project (admin): slug, name, repo (git URL), stack (phoenix|otp|laravel|php_plain|nextjs|flask|static), target_servers (registered names), optional branch (branch or tag, default main), port (default 4000), memory_mb, cpu_units, domain. Then provision_project inside a break-glass window, then build_project. Verify with get_project_by_slug."
+
+    tool :provision_project, FleetControl, :provision_project,
+      description:
+        "Provision a project added with add_project (admin): database role + database, PgBouncer, cluster network, encrypted app secrets and bindings. Refused unless a break-glass window is open (PROVISIONING_BREAK_GLASS_UNTIL). Optional pg_extensions from an allowlist: vector, pg_trgm, citext, pgcrypto, hstore, uuid-ossp. Args: project, pg_extensions. Verify with get_project_by_slug (provisioned, vm_ip, network_id)."
+
+    tool :build_project, FleetControl, :build_project,
+      description:
+        "Queue a build of one commit through the webhook's intake (admin), for installs without a GitHub connection. Args: project, sha (full 40-hex), ref (branch or tag). Watch with active_builds, then repin_project/deployment_status."
+
     tool :pause_project, FleetControl, :pause_project,
       description:
         "Pause the reconciler for a project (no swaps / self-heal until resumed). Args: project. Confirm with `deployment_status` (`paused`)."

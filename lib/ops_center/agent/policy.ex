@@ -151,6 +151,11 @@ defmodule OpsCenter.Agent.Policy do
     :pin_role,
     :pause_project,
     :resume_project,
+    # B-5108: add / provision / build a tenant project (FleetControl, admin).
+    # provision_project also needs an open break-glass window.
+    :add_project,
+    :provision_project,
+    :build_project,
     :reevaluate,
     :recycle_vm,
     # B-389 env/config/secret-binding surface (admin-gated by FleetControl policy)
