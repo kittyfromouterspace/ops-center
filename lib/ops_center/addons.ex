@@ -106,6 +106,7 @@ defmodule OpsCenter.Addons do
       base_url: String.trim_trailing(a.base_url, "/"),
       token: token(a.credential_key),
       enabled: a.enabled,
+      edge_project: a.edge_project,
       source: :registry
     }
   end
@@ -127,6 +128,7 @@ defmodule OpsCenter.Addons do
             base_url: String.trim_trailing(url, "/"),
             token: token,
             enabled: true,
+            edge_project: string(Application.get_env(:ops_center, :coding_agent_edge_project)),
             source: :env
           }
         ]
@@ -137,8 +139,6 @@ defmodule OpsCenter.Addons do
   end
 
   defp token(nil), do: nil
-
-  # --- changes (admin) ------------------------------------------------------------
 
   defp token(key) do
     case Secret.get_by_service_and_key(@secret_service, key,
@@ -172,7 +172,8 @@ defmodule OpsCenter.Addons do
       name: attrs["name"],
       base_url: attrs["base_url"],
       enabled: attrs["enabled"] in [true, "true", nil],
-      credential_key: if(present?(token), do: key)
+      credential_key: if(present?(token), do: key),
+      edge_project: string(attrs["edge_project"])
     }
 
     with {:ok, addon} <-
@@ -204,11 +205,14 @@ defmodule OpsCenter.Addons do
   @doc "Enable or disable a registered add-on."
   @spec set_enabled(String.t(), boolean(), map()) :: {:ok, Addon.t()} | {:error, String.t()}
   def set_enabled(id, enabled, actor) do
-    with {:ok, addon} <- fetch(id, actor) do
-      addon
-      |> Ash.Changeset.for_update(:update, %{enabled: enabled}, actor: actor)
-      |> Ash.update()
-      |> plain()
+    with {:ok, addon} <- fetch(id, actor),
+         {:ok, addon} <-
+           addon
+           |> Ash.Changeset.for_update(:update, %{enabled: enabled}, actor: actor)
+           |> Ash.update()
+           |> plain() do
+      sync_edge()
+      {:ok, addon}
     end
   end
 
@@ -228,10 +232,66 @@ defmodule OpsCenter.Addons do
       end
 
       forget(addon.slug)
+      sync_edge()
       :ok
     end
+  end
 
-    # --- manifest -------------------------------------------------------------------
+  # --- edge path mounts (B-5061) ----------------------------------------------------
+
+  @doc """
+  `paths.map` entries for the edge: `{"<core host><mount>/", "be_<project>"}`
+  for every enabled, healthy add-on that names its `edge_project` and whose
+  manifest mount is a single path segment that no core route uses. The
+  trailing `/` makes the edge's prefix match segment-exact (the template
+  appends `/` to the request before the lookup). Empty unless
+  `:addon_edge_mounts` is on (B-5064 security review).
+  """
+  @spec edge_entries() :: [{String.t(), String.t()}]
+  def edge_entries do
+    if Application.get_env(:ops_center, :addon_edge_mounts, false) do
+      status = status()
+
+      for entry <- list(),
+          project = entry[:edge_project],
+          is_binary(project),
+          %{status: :healthy, manifest: %{mount_path: mount}} <- [status[entry.slug]],
+          mountable?(mount),
+          host <- mount_hosts(),
+          do: {host <> mount <> "/", "be_" <> project}
+    else
+      []
+    end
+  end
+
+  defp mountable?("/" <> segment) do
+    segment =~ ~r/^[a-z0-9][a-z0-9_-]*$/ and segment not in core_segments()
+  end
+
+  defp mountable?(_), do: false
+
+  # First path segments core's router serves: a mount there would shadow it.
+  defp core_segments do
+    OpsCenterWeb.Router
+    |> Phoenix.Router.routes()
+    |> Enum.map(fn %{path: path} -> path |> String.split("/", trim: true) |> List.first() end)
+    |> Enum.reject(&(is_nil(&1) or String.starts_with?(&1, ":")))
+    |> Enum.uniq()
+  end
+
+  defp mount_hosts do
+    hosts =
+      Application.get_env(:ops_center, :addon_mount_hosts) ||
+        [OpsCenterWeb.Endpoint.config(:url)[:host]]
+
+    hosts |> Enum.filter(&is_binary/1) |> Enum.map(&String.downcase/1) |> Enum.uniq()
+  end
+
+  # Reconcile the edge maps now rather than at the next deriver tick (a no-op
+  # unless the static edge is on).
+  defp sync_edge do
+    Task.start(fn -> OpsCenter.Infrastructure.HAProxyConfigSync.sync_domain_maps() end)
+    :ok
   end
 
   defp fetch(id, actor) do
@@ -283,8 +343,6 @@ defmodule OpsCenter.Addons do
   defp contract(v), do: {:error, "unsupported contract version #{inspect(v)} (supported: #{inspect(@contract_versions)})"}
 
   defp same_slug(slug, slug), do: :ok
-
-  # --- health ---------------------------------------------------------------------
 
   defp same_slug(other, slug), do: {:error, "the manifest's slug #{inspect(other)} is not #{inspect(slug)}"}
 
@@ -341,8 +399,6 @@ defmodule OpsCenter.Addons do
       nil -> forget(slug)
       entry -> :persistent_term.put(@cache, Map.put(status(), slug, check(entry)))
     end
-
-    # --- navigation -----------------------------------------------------------------
 
     :ok
   end

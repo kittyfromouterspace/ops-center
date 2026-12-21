@@ -172,6 +172,32 @@ frontend ft_https
     # subdomains route like the file model's `-m end .x`. `use_backend` fires only
     # when a lookup resolved a backend; otherwise it falls through (certbot/ACME,
     # any fusebox-authored non-tenant backend).
+
+    # B-5061: add-on path mounts (e.g. https://<core>/agents → the add-on's
+    # backend), looked up BEFORE the host maps so the mount wins over core's
+    # own host route. Key `<host><path>/` against `<host><mount>/` entries:
+    # the appended `/` makes the prefix match whole segments only. WebSocket
+    # upgrades on the mount follow the same backend. On a mount:
+    #   - machine paths (<mount>/api, /mcp, /dashboard) never pass: 404;
+    #   - core's session cookie is removed, so the add-on never holds it;
+    #   - client-sent X-Forwarded-* and identity headers are removed, and the
+    #     edge's own Proto/Port are set again (option forwardfor adds the
+    #     real client address).
+    http-request set-var(txn.mount_be) base,lower,regsub($,/),map_beg({{ haproxy_paths_map }})
+    acl is_mount var(txn.mount_be) -m found
+    http-request deny deny_status 404 if is_mount { path_reg -i ^/[^/]+/({{ haproxy_mount_denied_paths | join('|') }})(/|$) }
+    # Keep what is around the cookie (`\1\2`); HAProxy has no empty
+    # replacement. Twice: a browser can send two (different cookie paths).
+    http-request replace-header Cookie '^(.*?)(?:^|;\s*){{ haproxy_core_session_cookie }}=[^;]*(.*)$' '\1\2' if is_mount
+    http-request replace-header Cookie '^(.*?)(?:^|;\s*){{ haproxy_core_session_cookie }}=[^;]*(.*)$' '\1\2' if is_mount
+    # Header names reach the rules lowercased (HTX): match case-insensitively.
+    http-request del-header (?i)^x-forwarded- -m reg if is_mount
+    http-request del-header X-Real-IP if is_mount
+    http-request del-header (?i)^x-(remote-user|user|email|auth-request-.*|ops-center-.*)$ -m reg if is_mount
+    http-request set-header X-Forwarded-Proto https if is_mount
+    http-request set-header X-Forwarded-Port 443 if is_mount
+    use_backend %[var(txn.mount_be)] if is_mount
+
     http-request set-var(txn.tenant_be) req.hdr(host),lower,map({{ haproxy_domains_map }})
     http-request set-var(txn.tenant_be) req.hdr(host),lower,map_end({{ haproxy_domains_wildcard_map }}) if !{ var(txn.tenant_be) -m found }
     use_backend %[var(txn.tenant_be)] if { var(txn.tenant_be) -m found }

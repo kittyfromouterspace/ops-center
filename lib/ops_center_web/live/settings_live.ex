@@ -316,7 +316,12 @@ defmodule OpsCenterWeb.SettingsLive do
                   from CODING_AGENT_URL / CODING_AGENT_TOKEN
                 </div>
               </td>
-              <td class="font-mono text-xs">{a.base_url}</td>
+              <td class="font-mono text-xs">
+                {a.base_url}
+                <div :if={a[:edge_project]} class="opacity-60" title="edge backend serving the mount">
+                  edge: be_{a.edge_project}
+                </div>
+              </td>
               <td>
                 <span class={["badge badge-sm", addon_state_class(addon_state(a, @addon_status))]}>
                   {addon_state(a, @addon_status)}
@@ -385,6 +390,11 @@ defmodule OpsCenterWeb.SettingsLive do
               label="Base URL"
               placeholder="https://agents.internal:4000"
               required
+            />
+            <.input
+              field={@addon_form[:edge_project]}
+              label="Edge project (optional: its backend serves the mount on this host)"
+              placeholder="agents_addon"
             />
             <.input
               field={@addon_form[:token]}

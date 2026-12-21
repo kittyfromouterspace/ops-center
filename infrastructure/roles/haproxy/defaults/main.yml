@@ -165,3 +165,12 @@ haproxy_domains_map: /etc/haproxy/domains.map
 # `*.llf.sh` / `*.other.example.org` subdomains. Runtime-populated by ops_center
 # (B-604) alongside the exact map.
 haproxy_domains_wildcard_map: /etc/haproxy/domains-wildcard.map
+# B-5061: add-on path mounts on core's host (`<host><mount>/ be_<project>`,
+# e.g. /agents). Runtime-populated by ops_center; empty means no mounts.
+haproxy_paths_map: /etc/haproxy/paths.map
+# Core's session cookie. Removed from every request to a mount, so an add-on
+# never receives core's session.
+haproxy_core_session_cookie: _ops_center_key
+# Paths under a mount that never pass the edge (machine APIs stay on the
+# add-on's own host).
+haproxy_mount_denied_paths: [api, mcp, dashboard]

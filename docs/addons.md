@@ -44,7 +44,7 @@ Core fetches `GET <base URL>/api/addon/manifest` with
 | --- | --- |
 | `contract_version` | Must be one core supports (currently `1`). Otherwise the add-on is marked unhealthy. |
 | `slug` | Must equal the registry entry's slug. |
-| `mount_path` | The path ops center's edge serves the add-on's pages under. It starts with `/` and has no `..`. |
+| `mount_path` | The path ops center's edge serves the add-on's pages under. It starts with `/` and has no `..`. Only a single segment that no ops center route uses can be mounted at the edge (see below). |
 | `capabilities` | `ui`: has pages, so gets a sidebar section. `approvals`: contributes cards to `/approvals`. `pulse`: serves an activity pulse. Unknown values are ignored. |
 | `nav` | Sidebar entries. `path` is relative to `mount_path`. `min_role` is `admin`, `user` or `mission_user` (default `admin`). `icon` is optional and must be one of: `hero-home`, `hero-play`, `hero-folder`, `hero-user-group`, `hero-chart-bar`, `hero-cpu-chip`, `hero-sparkles`, `hero-bolt`, `hero-cog-6-tooth`, `hero-puzzle-piece`. |
 
@@ -56,3 +56,45 @@ pages belong to the add-on.
 
 The `agents` entry, from the registry or the environment, is also where
 the approvals screen and the phone API reach the coding-agent service.
+
+## Path mounts at the edge
+
+An add-on's pages can be served under a path of ops center's own host, for
+example `https://ops.example.com/agents`. The user then has one origin and
+one sidebar. The edge routes the mount to the add-on's backend; everything
+else on the host still goes to ops center.
+
+A mount is published only when all of these hold:
+
+- `ADDON_EDGE_MOUNTS=true`. It is off by default; turn it on only after the
+  mount security review (B-5064).
+- The add-on is enabled and its last check succeeded.
+- The entry names its **edge project**: the project whose edge backend
+  (`be_<slug>`) serves the add-on. Set it in Settings → Add-ons, or with
+  `CODING_AGENT_EDGE_PROJECT` for the environment entry.
+- The manifest's `mount_path` is one path segment (`/agents`) that no ops
+  center route uses.
+
+The mount is served on every host in `ADDON_MOUNT_HOSTS` (comma-separated).
+By default that is the endpoint's own host.
+
+Ops center keeps `/etc/haproxy/paths.map` current on every edge over the
+stats socket, with no reload. Disabling or deleting an add-on removes its
+entry. This needs the static edge (`haproxy_static_edge`).
+
+On a mount, the edge:
+
+- matches whole path segments only: `/agents` and `/agents/x` are mounted,
+  `/agentsx` is not;
+- answers 404 for `<mount>/api`, `<mount>/mcp` and `<mount>/dashboard`,
+  because machine APIs stay on the add-on's own host
+  (`haproxy_mount_denied_paths`);
+- removes ops center's session cookie (`haproxy_core_session_cookie`), so
+  the add-on never receives it;
+- removes client-sent `X-Forwarded-*` and identity headers, then sets its
+  own;
+- sends WebSocket upgrades to the same backend.
+
+The rules are tested against a real HAProxy:
+`mix test --only external_containers test/ops_center/infrastructure/haproxy_mount_edge_test.exs`
+(needs podman and python3).
