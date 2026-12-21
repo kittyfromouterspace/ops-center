@@ -4213,6 +4213,7 @@ defmodule OpsCenterWeb.MissionLive do
   # already read plus the open release. authz: project access checked in mount;
   # the release adds only this project's own step.
   defp pending_update(project, intent, replicas, decisions, github_state) do
+    # authz: project access checked in mount; reads only this project's own release step
     read = &safe_list(SafeRead.read(&1, authorize?: false))
 
     %{
