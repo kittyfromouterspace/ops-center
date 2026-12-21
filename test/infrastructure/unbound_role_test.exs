@@ -92,4 +92,40 @@ defmodule OpsCenter.Infrastructure.UnboundRoleTest do
       role -> role
     end)
   end
+
+  # B-5131: in --check, apt only simulates the install, so on a fresh host
+  # the unbound unit does not exist and every systemd task on it fails.
+  describe "check mode on a host without unbound" do
+    @handlers Path.join(@role, "handlers/main.yml")
+    @guard "not (unbound_install_simulated | default(false))"
+
+    defp tasks, do: YamlElixir.read_from_file!(@tasks)
+    defp task(name), do: Enum.find(tasks(), &(&1["name"] =~ name)) || flunk("no task #{name}")
+    defp whens(task), do: List.wrap(task["when"])
+
+    test "the install is registered and the simulated install is named" do
+      assert task("Install unbound")["register"] == "unbound_pkg"
+
+      fact = task("Note whether the install is only simulated")
+      assert fact["ansible.builtin.set_fact"]["unbound_install_simulated"] =~ "ansible_check_mode"
+      assert fact["ansible.builtin.set_fact"]["unbound_install_simulated"] =~ "unbound_pkg is changed"
+    end
+
+    test "systemd tasks on unbound are skipped while the install is only simulated" do
+      assert @guard in whens(task("Enable and start unbound"))
+
+      [handler] = YamlElixir.read_from_file!(@handlers)
+      assert @guard in whens(handler)
+    end
+
+    test "check mode says what a real run would do instead" do
+      notice = task("Check mode: unbound is not installed yet")
+      assert notice["ansible.builtin.debug"]
+      assert "unbound_install_simulated | default(false)" in whens(notice)
+    end
+
+    test "the read-only config probe reports the real state in check mode" do
+      assert task("Check whether our unbound config is already in place")["check_mode"] == false
+    end
+  end
 end
