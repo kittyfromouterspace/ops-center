@@ -99,6 +99,9 @@ On a mount, the edge:
   own;
 - sends WebSocket upgrades to the same backend.
 
+What a mount does and does not protect, and the trust an add-on needs before
+it is mounted: [addon-mounts-security.md](addon-mounts-security.md).
+
 The rules are tested against a real HAProxy:
 `mix test --only external_containers test/ops_center/infrastructure/haproxy_mount_edge_test.exs`
 (needs podman and python3).
