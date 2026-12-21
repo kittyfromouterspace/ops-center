@@ -158,6 +158,7 @@ defmodule OpsCenterWeb.MissionLive do
               |> assign(:log_findings, [])
               |> assign(:app_health, nil)
               |> assign(:github_state, nil)
+              |> assign(:pending_update, nil)
               |> assign(:dependency_snapshot, nil)
               |> assign(:activity_timeline, [])
 
@@ -1143,9 +1144,12 @@ defmodule OpsCenterWeb.MissionLive do
     deployments = load_deployments(project.id)
     log_findings = load_log_findings(project.slug)
 
+    github_state = load_github_state(project.id)
+
     %{
       app_health: load_app_health(project.id),
-      github_state: load_github_state(project.id),
+      github_state: github_state,
+      pending_update: pending_update(project, intent, replicas, decisions, github_state),
       intent: intent,
       replicas: replicas,
       replica_rows: rows,
@@ -1545,6 +1549,7 @@ defmodule OpsCenterWeb.MissionLive do
         deployments={@deployments}
         app_health={@app_health}
         github_state={@github_state}
+        pending_update={@pending_update}
       />
     </div>
 
@@ -2157,6 +2162,7 @@ defmodule OpsCenterWeb.MissionLive do
   attr :deployments, :list, default: []
   attr :app_health, :any, default: nil
   attr :github_state, :any, default: nil
+  attr :pending_update, :any, default: nil
 
   defp overview_panel(assigns) do
     ~H"""
@@ -2211,6 +2217,9 @@ defmodule OpsCenterWeb.MissionLive do
           <span :if={!@intent || !@intent.desired_source_ref} class="font-mono">
             {short_hash(@github_state.github_sha)}
           </span>
+        </:field>
+        <:field :if={@pending_update} label="Pending update">
+          <span class="text-info">{@pending_update.label}</span>
         </:field>
         <:field label="Config hash">
           <span :if={@intent && @intent.desired_config_hash} class="font-mono">
@@ -4199,6 +4208,28 @@ defmodule OpsCenterWeb.MissionLive do
 
     # ── Team / config helpers ──────────────────────────────────────────
   end
+
+  # B-5112: what is on its way to this project, from what build_mission_data
+  # already read plus the open release. authz: project access checked in mount;
+  # the release adds only this project's own step.
+  defp pending_update(project, intent, replicas, decisions, github_state) do
+    # authz: project access checked in mount; reads only this project's own release step
+    read = &safe_list(SafeRead.read(&1, authorize?: false))
+
+    %{
+      projects: [project],
+      intents: List.wrap(intent),
+      replicas: replicas,
+      decisions: decisions,
+      release: OpsCenter.PendingUpdates.open_release(read),
+      git_states: List.wrap(github_state)
+    }
+    |> OpsCenter.PendingUpdates.compute(DateTime.utc_now())
+    |> Map.get(project.id)
+  end
+
+  defp safe_list({:ok, list}), do: list
+  defp safe_list(_), do: []
 
   defp load_github_state(project_id) do
     # authz: project access checked in mount (require_project_access); data is this project only

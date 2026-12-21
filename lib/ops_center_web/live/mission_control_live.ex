@@ -114,6 +114,7 @@ defmodule OpsCenterWeb.MissionControlLive do
     |> assign(:changes, data.changes)
     |> assign(:fleet, data.fleet)
     |> assign(:agreement, data.agreement)
+    |> assign(:release_line, data.release_line)
   end
 
   defp load_traffic(socket) do
@@ -142,6 +143,7 @@ defmodule OpsCenterWeb.MissionControlLive do
 
     <%!-- B-2495 phase (a): is anything broken, what needs me, who is on it --%>
     <.status_strip status={@status} />
+    <.release_strip :if={@release_line} release={@release_line} />
 
     <.band
       title="Top situations"
@@ -540,6 +542,23 @@ defmodule OpsCenterWeb.MissionControlLive do
       <span :if={@status.projects_down != []} class="badge badge-sm badge-error">
         DOWN: {Enum.join(@status.projects_down, ", ")}
       </span>
+    </div>
+    """
+  end
+
+  attr :release, :map, required: true
+
+  # B-5112: an open platform release, one step per project in rollout order.
+  defp release_strip(assigns) do
+    ~H"""
+    <div
+      class="cyber-card p-3 -mt-4 mb-6 flex flex-wrap items-center gap-3 text-xs font-mono"
+      id="release-strip"
+    >
+      <span class="badge badge-sm badge-info">RELEASE {@release.version}</span>
+      <span class="text-base-content/60">{String.replace(to_string(@release.state), "_", " ")}</span>
+      <span :for={step <- @release.steps}>{step.slug} {step.text}</span>
+      <.link navigate="/approvals" class="link link-primary ml-auto">approvals</.link>
     </div>
     """
   end

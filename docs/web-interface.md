@@ -81,6 +81,24 @@ Sign-in counts as a confirmation. Step-up guards against code acting as the user
 - Overall system status indicator
 - Auto-refreshes every 5 seconds via PubSub
 
+**Pending updates (B-5112).** A project with an update on its way shows an
+`UPDATING` pill instead of green, with the reason as its title, on the
+sidebar, the Missions page and the project page ("Pending update" in the
+Desired State card). The reasons come from `OpsCenter.PendingUpdates`:
+
+- an open release (awaiting approval, waiting for an earlier platform step,
+  starting or rolling out);
+- a newer GitHub head than the deployed source, unless the intent is
+  version-pinned;
+- a reconciler hold that lifts by itself (`:await_swap_ratelimit`,
+  `:await_deploy_settle`, `:await_build_quiesce`, `:await_peer_serving`), with
+  its end time where the reconciler's rule gives one.
+
+Drift with such a reason reads `UPDATING`; drift without one stays `DRIFT`,
+and down, paused and degraded are never hidden. While a release is open,
+Mission Control shows a release line under the status strip with each
+platform step: done (✓), rolling out (with its hold), or waiting.
+
 ### Hardware Ops
 
 **Servers** (`/servers`) — Grid of server cards showing status, IP, specs, metric gauges.

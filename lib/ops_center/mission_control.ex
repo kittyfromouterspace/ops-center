@@ -21,12 +21,14 @@ defmodule OpsCenter.MissionControl do
   alias OpsCenter.Domain.BuildQueue
   alias OpsCenter.Domain.Deployment
   alias OpsCenter.Domain.Project
+  alias OpsCenter.Domain.ProjectGitState
   alias OpsCenter.Domain.ProjectIntent
   alias OpsCenter.Domain.ProjectMembership
   alias OpsCenter.Domain.ReconcilerDecision
   alias OpsCenter.Domain.ReplicaState
   alias OpsCenter.Domain.Server
   alias OpsCenter.MissionControl.Board
+  alias OpsCenter.PendingUpdates
 
   require Ash.Query
 
@@ -45,7 +47,8 @@ defmodule OpsCenter.MissionControl do
           automation: map(),
           changes: map(),
           fleet: [map()],
-          agreement: map()
+          agreement: map(),
+          release_line: map() | nil
         }
 
   @doc """
@@ -84,8 +87,12 @@ defmodule OpsCenter.MissionControl do
 
     project_by_id = Map.new(projects, &{&1.id, &1})
     rows = intent_rows(projects, intents, replicas, servers, artifacts, decisions)
+    {pending, release} = pending_updates(actor, projects, intents, replicas, decisions)
 
-    project_summaries = build_project_summaries(projects, intents, rows)
+    release_line =
+      PendingUpdates.release_line(release, pending, Map.new(projects, &{&1.slug, &1.id}))
+
+    project_summaries = build_project_summaries(projects, intents, rows, pending)
     now_band = build_now_band(rows, active_alerts)
 
     soon_band =
@@ -112,6 +119,8 @@ defmodule OpsCenter.MissionControl do
       changes: board.changes,
       fleet: board.fleet,
       agreement: board.agreement,
+      # B-5112: the open platform release, step by step (nil when none).
+      release_line: release_line,
       projects: projects,
       rows: rows,
       active_alerts: active_alerts,
@@ -141,8 +150,34 @@ defmodule OpsCenter.MissionControl do
     # `:missing` and its mission DOWN. Intents and replicas stay actor-scoped.
     servers = safe(SafeRead.read(Server, authorize?: false))
 
+    decisions = safe(SafeRead.read(PendingUpdates.recent_decisions_query(), actor: actor))
+
     rows = intent_rows(projects, intents, replicas, servers, [], [])
-    group_summaries(build_project_summaries(projects, intents, rows))
+    {pending, _release} = pending_updates(actor, projects, intents, replicas, decisions)
+    group_summaries(build_project_summaries(projects, intents, rows, pending))
+  end
+
+  # B-5112: what is on its way to each project (an open release, a newer
+  # GitHub head, a reconciler hold), from what the caller already read plus
+  # the open release and the GitHub heads.
+  defp pending_updates(actor, projects, intents, replicas, decisions) do
+    read = &safe(SafeRead.read(&1, actor: actor))
+    release = PendingUpdates.open_release(read)
+
+    pending =
+      PendingUpdates.compute(
+        %{
+          projects: projects,
+          intents: intents,
+          replicas: replicas,
+          decisions: decisions,
+          release: release,
+          git_states: read.(ProjectGitState)
+        },
+        DateTime.utc_now()
+      )
+
+    {pending, release}
   end
 
   # One row per (intent, replica server): the replica's state against its
@@ -287,7 +322,7 @@ defmodule OpsCenter.MissionControl do
   defp replica_state(_intent, %{health: :unknown}), do: :unknown
   defp replica_state(_intent, _), do: :unknown
 
-  defp build_project_summaries(projects, intents, rows) do
+  defp build_project_summaries(projects, intents, rows, pending) do
     intent_by_project = Map.new(intents, &{&1.project_id, &1})
     rows_by_project = Enum.group_by(rows, & &1.intent.project_id)
 
@@ -297,17 +332,8 @@ defmodule OpsCenter.MissionControl do
       project_rows = Map.get(rows_by_project, project.id, [])
 
       states = Enum.map(project_rows, & &1.state)
-
-      pill =
-        cond do
-          intent && intent.paused -> :paused
-          Enum.any?(states, &(&1 in [:down, :missing])) -> :down
-          Enum.any?(states, &(&1 == :drift)) -> :drift
-          Enum.any?(states, &(&1 in [:degraded, :unknown])) -> :warn
-          intent == nil -> :no_intent
-          states == [] -> :no_replicas
-          true -> :ok
-        end
+      project_pending = Map.get(pending, project.id)
+      pill = pill(intent, states, project_pending)
 
       most_recent = [project.updated_at] ++ if intent, do: [intent.updated_at], else: []
 
@@ -317,20 +343,64 @@ defmodule OpsCenter.MissionControl do
         replica_count: length(project_rows),
         states: states,
         pill: pill,
+        pending: project_pending,
         last_updated_at: Enum.max(most_recent)
       }
     end)
     |> Enum.sort_by(&pill_priority(&1.pill))
   end
 
+  @doc """
+  A project's roll-up pill from its intent, its replicas' states and what is
+  pending for it (`OpsCenter.PendingUpdates`).
+
+  B-5112: `:updating` replaces `:ok` when anything is on its way, and replaces
+  `:drift` when the drift has a known reason that lifts by itself (an applied
+  release step, a reconciler hold). Drift with no known reason stays `:drift`;
+  down, paused and degraded are never hidden.
+  """
+  @spec pill(map() | nil, [atom()], map() | nil) :: atom()
+  def pill(intent, states, pending) do
+    cond do
+      intent && intent.paused ->
+        :paused
+
+      Enum.any?(states, &(&1 in [:down, :missing])) ->
+        :down
+
+      Enum.any?(states, &(&1 == :drift)) ->
+        if known_rollout?(pending), do: :updating, else: :drift
+
+      Enum.any?(states, &(&1 in [:degraded, :unknown])) ->
+        :warn
+
+      intent == nil ->
+        :no_intent
+
+      states == [] ->
+        :no_replicas
+
+      pending != nil ->
+        :updating
+
+      true ->
+        :ok
+    end
+  end
+
+  defp known_rollout?(%{hold: hold}) when hold != nil, do: true
+  defp known_rollout?(%{kind: :release, step: :applied}), do: true
+  defp known_rollout?(_), do: false
+
   defp pill_priority(:down), do: 0
   defp pill_priority(:drift), do: 1
   defp pill_priority(:warn), do: 2
-  defp pill_priority(:paused), do: 3
-  defp pill_priority(:no_intent), do: 4
-  defp pill_priority(:no_replicas), do: 5
-  defp pill_priority(:ok), do: 6
-  defp pill_priority(_), do: 7
+  defp pill_priority(:updating), do: 3
+  defp pill_priority(:paused), do: 4
+  defp pill_priority(:no_intent), do: 5
+  defp pill_priority(:no_replicas), do: 6
+  defp pill_priority(:ok), do: 7
+  defp pill_priority(_), do: 8
 
   defp build_now_band(rows, alerts) do
     drift_rows = Enum.filter(rows, &(&1.state == :drift))
