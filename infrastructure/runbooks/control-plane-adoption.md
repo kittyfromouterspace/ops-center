@@ -71,8 +71,10 @@ While the two hosts run different versions the old and new nodes do not
 cluster (their node names differ); this lasts until the second host has
 swapped. The public endpoint stays up throughout.
 
-From now on the reconciler writes the env file; do not run
-`sync-ops-center-env.yml` again.
+From now on the reconciler writes the env file. Set
+`ops_center_reconciler_managed: true` in the inventory (compute group) and
+remove `ops_center_artifact_hash`: `sync-ops-center-env.yml` then refuses to
+run, so it cannot overwrite the reconciler's env file with the bootstrap one.
 
 ## Rollback
 
