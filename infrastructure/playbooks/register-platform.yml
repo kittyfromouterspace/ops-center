@@ -14,6 +14,8 @@
 # With release_signers_file set (the operator's own copy of release-signers,
 # docs/release-signing.md), it also sets the keys the release channel trusts
 # for release tags (B-4874). Public keys only; the web UI cannot change them.
+# Set it in the inventory (bootstrap-builder.yml reads the same variable), not
+# as a play var, so the inventory's value is used.
 
 - name: Register the fleet in OpsCenter
   hosts: compute[0]
@@ -21,7 +23,6 @@
   gather_facts: false
   vars:
     register_platform_repoint: false
-    release_signers_file: ""
     register_platform_servers: >-
       {{ (groups['compute'] | default([])) + (groups['build_hosts'] | default([]))
          + (groups['db_voters'] | default([])) }}
@@ -40,7 +41,7 @@
           "fusebox" => "{{ ops_center_host_repo_url }}"
         }
       )
-      {% if release_signers_file | length > 0 %}
+      {% if (release_signers_file | default('')) | length > 0 %}
       {:ok, _} = Bootstrap.set_release_signers(Base.decode64!("{{ lookup('file', release_signers_file) | b64encode }}"))
       {% endif %}
       IO.puts("REGISTERED")
