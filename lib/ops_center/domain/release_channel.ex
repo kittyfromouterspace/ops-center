@@ -31,6 +31,7 @@ defmodule OpsCenter.Domain.ReleaseChannel do
 
   alias OpsCenter.Access.Checks.FleetOperator
   alias OpsCenter.ReleaseChannel.Signers
+  alias OpsCenter.ReleaseChannel.Status
 
   postgres do
     table "release_channels"
@@ -51,7 +52,7 @@ defmodule OpsCenter.Domain.ReleaseChannel do
 
     action :status, :string do
       description "The release channel, its signers' fingerprints and recent releases, as JSON."
-      run fn _input, _context -> {:ok, OpsCenter.ReleaseChannel.Status.render()} end
+      run fn _input, _context -> {:ok, Status.render()} end
     end
 
     action :set_channel, :string do
@@ -114,7 +115,9 @@ defmodule OpsCenter.Domain.ReleaseChannel do
         check = OpsCenter.ReleaseChannel.Poller.check_now()
 
         {:ok,
-         Jason.encode!(%{check: check, status: OpsCenter.ReleaseChannel.Status.data()}, pretty: true)}
+         Jason.encode!(%{check: check, status: Status.data()},
+           pretty: true
+         )}
       end
     end
 

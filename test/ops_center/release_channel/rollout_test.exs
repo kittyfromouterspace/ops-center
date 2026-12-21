@@ -230,10 +230,10 @@ defmodule OpsCenter.ReleaseChannel.RolloutTest do
       publish!("v1.2.0")
       checked = ReleaseChannel.get().last_checked_at
 
-      assert :ok = Poller.maybe_check(DateTime.add(checked, 9 * 60))
+      assert :ok = Poller.maybe_check(DateTime.shift(checked, minute: 9))
       assert {:ok, []} = Ash.read(ReleaseCandidate, authorize?: false)
 
-      assert :ok = Poller.maybe_check(DateTime.add(checked, 10 * 60))
+      assert :ok = Poller.maybe_check(DateTime.shift(checked, minute: 10))
       assert candidate().version == "v1.2.0"
     end
 

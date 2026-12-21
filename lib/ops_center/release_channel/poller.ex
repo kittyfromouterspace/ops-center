@@ -54,7 +54,10 @@ defmodule OpsCenter.ReleaseChannel.Poller do
           %{outcome: "paused", detail: "paused: #{channel.paused_reason}"}
 
         rolling ->
-          %{outcome: "rolling_out", detail: "#{rolling} is rolling out; newer releases wait until it is done"}
+          %{
+            outcome: "rolling_out",
+            detail: "#{rolling} is rolling out; newer releases wait until it is done"
+          }
 
         checked.last_error ->
           %{outcome: "error", detail: checked.last_error}
@@ -69,7 +72,7 @@ defmodule OpsCenter.ReleaseChannel.Poller do
       end
 
     Logger.info("ReleaseChannel: check now: #{result.detail}")
-    Map.put(result, :next_check_at, DateTime.add(checked.last_checked_at, @interval_s))
+    Map.put(result, :next_check_at, DateTime.shift(checked.last_checked_at, second: @interval_s))
   end
 
   defp candidate_versions do
