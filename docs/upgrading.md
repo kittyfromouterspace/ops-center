@@ -68,6 +68,11 @@ No database migrations. The Elixir libraries stay at v1.1.0.
   - Order: run `site.yml --tags unbound` and the fusebox role, then roll out
     the host agent. Until then the host agent finds no control socket and
     does nothing.
+- **First build of a private project on a fresh build VM (B-5125,
+  ops-center-builder):** the deploy key, its ssh alias and the pinned host
+  keys were set up only after the clone URL was chosen, so the very first
+  build cloned the bare github.com URL and failed with `Host key
+  verification failed` (the retry then worked). They are now prepared first.
 
 ## v1.1.18
 
