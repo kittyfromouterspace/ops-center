@@ -44,6 +44,10 @@ No database migrations. The Elixir libraries stay at v1.1.0.
   It needs a builder from v1.1.10 or later: an older builder ignores
   `verify_tag`, and the channel refuses its builds as unverified.
 
+## v1.1.16
+
+- **Runtime certificates, second half (ops-center-host#19):** the host agent's sudo probe now checks the email and port it actually issues with. Before, it probed the placeholders, so on installs with a real `haproxy_acme_email` it failed with `{:sudo_denied, ""}` even after v1.1.14 passed the right email. No action needed beyond the v1.1.14 step (`ACME_EMAIL` on `ops_center`). Re-enqueue domains whose certificate failed.
+
 ## v1.1.15
 
 - **Add a project over MCP (B-5108):** `add_project`, `provision_project`
