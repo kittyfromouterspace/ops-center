@@ -58,7 +58,9 @@ answering "no" and `Patroni` polling only self-registered voters, so
 (`backup_hosts`, `zfs_replicate_hosts`, `meili_disabled_hosts`,
 `build_server_hosts`) are optional. An unknown key or a `host_type` other than
 `server`/`vm` fails the boot with the reason, so a typo cannot silently drop a
-role. The schema lives in `OpsCenter.FleetSeed`.
+role. The schema lives in `OpsCenter.FleetSeed`. The same check runs when the value is saved (config page or
+`set_config_key`), so an invalid declaration is refused there instead of
+failing the next boot of the control plane.
 
 ## Host Services
 
