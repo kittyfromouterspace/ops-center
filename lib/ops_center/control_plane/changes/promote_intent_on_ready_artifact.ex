@@ -93,8 +93,11 @@ defmodule OpsCenter.ControlPlane.Changes.PromoteIntentOnReadyArtifact do
 
   # B-387: true when the project's rollout strategy is `:drain_when_idle`, the
   # idle-gated rollout that makes auto-advancing a pinned project safe.
+  # B-4874: never for a platform (system) project — its version moves only by
+  # repin or the release channel's approved rollout (mirrors the DB trigger).
   defp drain_when_idle?(project_id) do
     case Ash.get(Project, project_id, authorize?: false) do
+      {:ok, %{system: true}} -> false
       {:ok, %{rollout_strategy: :drain_when_idle}} -> true
       _ -> false
     end

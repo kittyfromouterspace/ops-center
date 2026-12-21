@@ -110,3 +110,11 @@ than lockstep, threshold signing and transparency log (B-4873).
 2. ops-center: settings, poller, candidate resource, modes, rollout, rollback
    pause, MCP tools, docs (`docs/upgrading.md`, `docs/release-signing.md`).
 3. Install: the bootstrap step that loads the operator's signers file.
+
+## Follow-up found in acceptance (2026-12-21)
+
+The first automatic rollout (v1.1.11) showed that the builder went live on its verified release build **before** the approval.
+
+Cause: the platform builder project uses `rollout_strategy: :drain_when_idle`. For that strategy, `PromoteIntentOnReadyArtifact`, both the DB trigger and the Ash change, auto-promotes every ready artifact even on a pinned intent (B-387).
+
+Fix: that exception no longer applies to `system: true` projects. A platform project's version now moves only by repin or by the release channel's approved rollout.
