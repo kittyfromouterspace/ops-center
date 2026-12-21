@@ -40,6 +40,10 @@ defmodule OpsCenter.Agent.McpToolSurfaceTest do
     set_secret: "get_env",
     regen_env: "deployment_status",
     repin_project: "deployment_status",
+    # B-5108: the new row, then `provisioned`/`vm_ip`/`network_id` on it; the build.
+    add_project: "get_project_by_slug",
+    provision_project: "get_project_by_slug",
+    build_project: "active_builds",
     pin_role: "deployment_status",
     pause_project: "deployment_status",
     resume_project: "deployment_status",
