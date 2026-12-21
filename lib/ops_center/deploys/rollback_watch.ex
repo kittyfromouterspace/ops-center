@@ -154,6 +154,9 @@ defmodule OpsCenter.Deploys.RollbackWatch do
 
       file_finding(project, latest, previous, regressions)
 
+      # B-4874: a regressed platform release pauses the release channel.
+      OpsCenter.ReleaseChannel.Rollout.rolled_back(project, latest.version)
+
       %{
         project: project.slug,
         rolled_back_to: previous.artifact_hash,

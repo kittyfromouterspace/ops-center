@@ -34,8 +34,11 @@ defmodule OpsCenter.ReleaseChannel.Versions do
         end)
         |> Enum.max(&(compare(&1, &2) != :lt), fn -> nil end)
         |> case do
-          nil -> nil
-          tag -> {tag, Map.new(tags_by_repo, fn {slug, tags} -> {slug, Map.fetch!(tags, tag)} end)}
+          nil ->
+            nil
+
+          tag ->
+            {tag, Map.new(tags_by_repo, fn {slug, tags} -> {slug, Map.fetch!(tags, tag)} end)}
         end
 
       _ ->

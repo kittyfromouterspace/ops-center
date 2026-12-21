@@ -115,6 +115,27 @@ defmodule OpsCenterWeb.Api.ArtifactControllerTest do
       assert is_nil(without.tickets)
     end
 
+    test "B-4874: stores the verified release tag and its signer", %{conn: conn, project: project} do
+      body = %{
+        "project_slug" => project.slug,
+        "artifact_hash" => "b4874000000000a",
+        "source_ref" => String.duplicate("a", 40),
+        "status" => "building",
+        "release_tag" => "v1.2.0",
+        "release_tag_signer" => "SHA256:abc"
+      }
+
+      conn |> authed() |> post("/api/internal/artifacts", body)
+
+      {:ok, [artifact]} =
+        BuildArtifact
+        |> Ash.Query.filter(project_id == ^project.id)
+        |> Ash.read(authorize?: false)
+
+      assert artifact.release_tag == "v1.2.0"
+      assert artifact.release_tag_signer == "SHA256:abc"
+    end
+
     test "is idempotent on (project, hash)", %{conn: conn, project: project} do
       body = %{
         "project_slug" => project.slug,

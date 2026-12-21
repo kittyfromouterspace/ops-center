@@ -13,6 +13,7 @@ defmodule OpsCenter.Deploys.RollbackWatchTest do
   alias OpsCenter.Domain.BuildArtifact
   alias OpsCenter.Domain.Deployment
   alias OpsCenter.Domain.ProjectIntent
+  alias OpsCenter.Domain.ReleaseCandidate
   alias OpsCenter.Factory
   alias OpsCenter.Insight.Signal
   alias OpsCenter.Planning.BacklogItem
@@ -128,6 +129,25 @@ defmodule OpsCenter.Deploys.RollbackWatchTest do
              |> Ash.read(authorize?: false)
 
     assert finding.title =~ "rolled back automatically"
+  end
+
+  test "B-4874: rolling back a platform release pauses the release channel", %{
+    project: project,
+    new: new,
+    deploy: deploy
+  } do
+    %{version: "v1.2.0", tags: %{}}
+    |> ReleaseCandidate.discover!(authorize?: false)
+    |> ReleaseCandidate.record!(
+      %{state: :rolling_out, artifacts: %{project.slug => new.artifact_hash}},
+      authorize?: false
+    )
+
+    health_transition(project, DateTime.shift(deploy.completed_at, minute: 5))
+    assert [_] = RollbackWatch.run()
+
+    channel = OpsCenter.Domain.ReleaseChannel.get()
+    assert channel.paused_reason =~ "v1.2.0 rolled back on #{project.slug}"
   end
 
   test "a regression BEFORE the deploy window is not the deploy's fault — no rollback", %{
