@@ -27,7 +27,10 @@ defmodule OpsCenter.Infrastructure.MariaDBRoleTest do
           env: [{"ANSIBLE_NOCOLOR", "1"}, {"ANSIBLE_VAULT_PASSWORD_FILE", vault}]
         )
 
-      assert code == 0, "mariadb role cases failed:\n" <> (out |> String.split("\n") |> Enum.take(-40) |> Enum.join("\n"))
+      assert code == 0,
+             "mariadb role cases failed:\n" <>
+               (out |> String.split("\n") |> Enum.take(-40) |> Enum.join("\n"))
+
       assert out =~ "mariadb engine cases behaved as expected"
     end
   end
