@@ -53,4 +53,32 @@ defmodule OpsCenter.Infrastructure.MariaDBRoleTest do
     assert to_string(file["group"]) == "999"
     assert file["mode"] == "0750"
   end
+
+  # MySQL replicas are read-only for every client (direct writes become
+  # errant GTIDs). Not a server flag: the image's first-boot init runs the
+  # server with the same flags and super_read_only breaks it. The role sets
+  # it persistently once the real server answers over TCP (the entrypoint's
+  # temporary init server listens on the socket only).
+  test "MySQL replicas are made read-only after start, over TCP, replicas only" do
+    tasks = YamlElixir.read_from_file!(@tasks)
+    names = Enum.map(tasks, & &1["name"])
+
+    task = Enum.find(tasks, &(&1["name"] == "Keep MySQL replicas read-only"))
+    assert task, "task missing"
+    cmd = task["ansible.builtin.command"]
+    assert cmd =~ "SET PERSIST super_read_only = ON"
+    assert cmd =~ "--protocol=TCP"
+    assert task["when"] |> List.wrap() |> Enum.join(" ") =~ "mariadb_role == 'replica'"
+    assert task["when"] |> List.wrap() |> Enum.join(" ") =~ "mariadb_engine == 'mysql'"
+
+    flush = Enum.find_index(names, &(&1 == "Apply a pending mariadb restart first"))
+    assert flush && flush < Enum.find_index(names, &(&1 == "Keep MySQL replicas read-only"))
+
+    refute File.read!(
+             Path.expand(
+               "../../infrastructure/roles/mariadb/templates/mariadb.container.j2",
+               __DIR__
+             )
+           ) =~ "read-only"
+  end
 end
