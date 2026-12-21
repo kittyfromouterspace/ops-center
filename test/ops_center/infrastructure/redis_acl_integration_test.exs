@@ -121,7 +121,7 @@ defmodule OpsCenter.Infrastructure.RedisAclIntegrationTest do
     File.write!(Path.join(dir, "redis.conf"), """
     bind 127.0.0.1
     port #{port}
-    protected-mode yes
+    protected-mode no
     dir /data
     appendonly yes
     aclfile /data/users.acl

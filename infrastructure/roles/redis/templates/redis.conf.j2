@@ -2,7 +2,10 @@
 # Holds the replication password: mode 0640, root:redis.
 bind {{ fc_bridge_ip }}
 port {{ redis_container_port }}
-protected-mode yes
+# Off on purpose: with `default` still passwordless (upgrade window) it
+# would refuse every non-loopback client, and Redis binds the fc-bridge
+# address. Access control is the ACL users + nftables (B-5085).
+protected-mode no
 dir /data
 appendonly yes
 appendfilename appendonly.aof

@@ -18,7 +18,7 @@ The Redis host service (B-4732) gives one ACL user per project, but:
 
 **`redis.conf` template**, mounted read-only:
 - mode 0640, owner root, group 1000 (the image's `redis` group);
-- `bind`, `port`, `protected-mode yes`, `aclfile /data/users.acl`, AOF settings, `maxmemory`;
+- `bind`, `port`, `protected-mode no` (protected mode would refuse every non-loopback client while `default` is open), `aclfile /data/users.acl`, AOF settings, `maxmemory`;
 - on the replica: `replicaof`, `masteruser opscenter-repl` and `masterauth`.
 
 The container no longer gets its settings as command-line flags. That keeps the replication password out of the process list.
