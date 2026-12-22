@@ -44,8 +44,13 @@ No database migrations. The Elixir libraries stay at v1.1.0.
   It needs a builder from v1.1.10 or later: an older builder ignores
   `verify_tag`, and the channel refuses its builds as unverified.
 
-## Unreleased
+## v1.1.21
 
+No migration. Builder and host agent carry only the version change.
+
+- **The unbound role survives `--check` on a host without unbound (B-5131):**
+  a dry run on a fresh host no longer fails with "Could not find the
+  requested service unbound"; it says what a real run would do.
 - **Release channel checks every 10 minutes (B-5134):** new tags were looked
   for at most once an hour. New admin MCP tool `check_release_channel` looks
   at once and reports what it found. No migration, nothing to set.
