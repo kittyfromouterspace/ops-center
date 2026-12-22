@@ -423,16 +423,7 @@ defmodule OpsCenter.ControlPlane.Reconciler.Actuators.Fusebox do
     boot = issue_boot_token(project, server, intent, vm_name)
 
     base
-    |> maybe_put(:cluster_bridge, Project.cluster_bridge(project))
-    # B-178: the overlay IP comes from OpsCenter.Topology — the SAME
-    # function EnvBuilder uses for CLUSTER_IP/RELEASE_NODE — so the guest's
-    # eth1 address and the BEAM's dist bind can never disagree again (the
-    # 2026-06-12 ops_center a compute host wedge: actuator said .165, env said .215).
-    # B-409: keyed by placement too, so co-located VMs get distinct dist IPs.
-    |> maybe_put(
-      :cluster_ip,
-      Topology.project_cluster_ip(project.network_id, server.name, artifact_hash, placement_name)
-    )
+    |> Keyword.merge(cluster_opts(project, server.name, artifact_hash, placement_name))
     |> maybe_put(:boot_token, boot && boot.token)
     # B-2849: the RESOLVED bundle rides the RPC so fusebox can write a one-shot
     # fallback file into the VM's rootfs — a VM started while ops_center is
@@ -674,6 +665,34 @@ defmodule OpsCenter.ControlPlane.Reconciler.Actuators.Fusebox do
   defp maybe_put(opts, _key, nil), do: opts
   defp maybe_put(opts, _key, ""), do: opts
   defp maybe_put(opts, key, value), do: Keyword.put(opts, key, value)
+
+  @doc false
+  # B-5167: the VM's cluster NIC. Only a project that uses the overlay
+  # (Project.cluster_overlay?/1) gets a bridge, and the cluster IP only with
+  # one: fusebox attaches the tap to the bridge, and a bridge the
+  # installation never created stops the VM.
+  # B-178: the overlay IP comes from OpsCenter.Topology, the SAME function
+  # EnvBuilder uses for CLUSTER_IP/RELEASE_NODE, so the guest's eth1 address
+  # and the BEAM's dist bind can never disagree.
+  # B-409: keyed by placement too, so co-located VMs get distinct dist IPs.
+  def cluster_opts(project, server_name, artifact_hash, placement_name) do
+    case Project.cluster_bridge(project) do
+      nil ->
+        []
+
+      bridge ->
+        maybe_put(
+          [cluster_bridge: bridge],
+          :cluster_ip,
+          Topology.project_cluster_ip(
+            project.network_id,
+            server_name,
+            artifact_hash,
+            placement_name
+          )
+        )
+    end
+  end
 
   @doc """
   B-120: a `:tarball` artifact lives at `<hash>.tar.gz`; tell Fusebox the
