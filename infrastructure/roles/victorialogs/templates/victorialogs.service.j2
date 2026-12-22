@@ -20,6 +20,10 @@ ExecStart={{ victorialogs_binary_path }} \
   -storageDataPath={{ victorialogs_data_dir }} \
   -retentionPeriod={{ victorialogs_retention }} \
   -retention.maxDiskSpaceUsageBytes={{ victorialogs_max_disk }} \
+{% if victorialogs_delete_enable | bool %}
+  -delete.enable \
+  -deleteAuthKey=file://{{ victorialogs_auth_dir }}/delete.key \
+{% endif %}
   -syslog.listenAddr.tcp={{ victorialogs_syslog_listen }}
 Restart=always
 RestartSec=5

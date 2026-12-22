@@ -1,0 +1,26 @@
+---
+# Delete log entries that should never have been shipped (a leaked secret,
+# personal data) from every host's VictoriaLogs store (B-5166 follow-up).
+#
+# Needs victorialogs_delete_enable: true in the inventory, applied once with
+# refresh-victorialogs.yml (it creates the delete key on each host and turns
+# the store's delete API on).
+#
+# Dry run first: it prints how many entries match per host, never content.
+#   ansible-playbook -i <inventory> playbooks/victorialogs-delete.yml \
+#     -e 'vl_delete_filter="_time:[2026-12-22T20:15:00Z, 2026-12-22T20:18:00Z] bundle_map"'
+# Then delete:
+#   ... -e vl_delete_confirm=true
+# A filter must carry a _time: bound; more than vl_delete_max (100) matches on a
+# host is refused. Deletion is irreversible: it rewrites the stored data.
+
+- name: Delete matching VictoriaLogs entries
+  hosts: core
+  become: true
+  gather_facts: false
+  tasks:
+    - name: Hosts with a local store
+      when: victorialogs_local | default(true) | bool
+      ansible.builtin.include_role:
+        name: victorialogs
+        tasks_from: delete

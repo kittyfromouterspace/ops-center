@@ -1,0 +1,19 @@
+---
+# Count matches straight from the stub (not through the role under test).
+- name: Count {{ filter }}
+  ansible.builtin.uri:
+    url: "http://127.0.0.1:18766/select/logsql/query"
+    method: POST
+    body_format: form-urlencoded
+    body: {query: "{{ filter }} | stats count() n"}
+    url_username: ops_center
+    url_password: pw-5166
+    force_basic_auth: true
+    return_content: true
+  register: counted
+  no_log: true
+
+- name: Expect {{ want }}
+  ansible.builtin.assert:
+    that: counted.json.n == want
+    fail_msg: "{{ filter }}: want {{ want }}, got {{ counted.json.n }}"
