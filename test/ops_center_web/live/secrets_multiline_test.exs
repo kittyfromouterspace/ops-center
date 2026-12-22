@@ -49,9 +49,9 @@ defmodule OpsCenterWeb.SecretsMultilineTest do
     {:ok, view, _} = live(admin_conn(conn), "/secrets")
     key = FakePem.openssh_key()
     save(view, "DEPLOY_KEY", String.replace(key, "\n", "\r\n"))
-    # The secret's string argument trims the final newline; the build agent
-    # adds it back when it writes the key file.
-    assert stored("DEPLOY_KEY") == String.trim_trailing(key)
+    # B-5143: set_secret stores a private key in the form OpenSSH reads,
+    # final newline included.
+    assert stored("DEPLOY_KEY") == key
   end
 
   test "a key that lost its line breaks is refused, with the reason, and not stored", %{

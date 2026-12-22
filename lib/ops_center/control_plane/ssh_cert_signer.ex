@@ -25,6 +25,8 @@ defmodule OpsCenter.ControlPlane.SshCertSigner do
     * fail-closed: no CA configured → `{:error, :ca_not_configured}`.
   """
 
+  alias OpsCenter.Runtime.SshKey
+
   require Logger
 
   @principal "ops-agent"
@@ -96,24 +98,17 @@ defmodule OpsCenter.ControlPlane.SshCertSigner do
 
   # sobelow_skip ["Traversal.FileModule"]
   #
-  # The File operations below touch ONLY a PrivateTmp directory this function
-  # itself generates (`/tmp/ssh-cert-<unique>`, 0700): the CA material exists
-  # there for the duration of one ssh-keygen call and is unlinked in the
-  # after-block. No component of the path arrives from outside the process.
-  # The minting tests (principal/validity pinned via ssh-keygen -L) and the
-  # fail-closed tests fail if this contract stops holding.
+  # B-5143: the CA key goes through the shared SshKey handling: repaired,
+  # 0600 before it holds the key, in a private 0700 dir that is removed
+  # whatever happens. The pubkey sits beside it; no component of either path
+  # arrives from outside the process. The minting tests (principal/validity
+  # pinned via ssh-keygen -L) and the fail-closed tests fail if this contract
+  # stops holding.
   defp do_sign(ca_key, pubkey, opts, identity) do
     ttl = Keyword.get(opts, :ttl_seconds, @default_ttl_seconds)
-    dir = Path.join(System.tmp_dir!(), "ssh-cert-#{:erlang.unique_integer([:positive])}")
-    File.mkdir_p!(dir)
-    File.chmod!(dir, 0o700)
 
-    # The CA material must not outlive the call, whatever happens above.
-    try do
-      ca_path = Path.join(dir, "user_ca")
-      pub_path = Path.join(dir, "agent.pub")
-      File.write!(ca_path, ca_key <> "\n")
-      File.chmod!(ca_path, 0o600)
+    SshKey.with_key_file(ca_key, fn ca_path ->
+      pub_path = Path.join(Path.dirname(ca_path), "agent.pub")
       File.write!(pub_path, normalize_pubkey(pubkey))
 
       with :ok <- validate_pubkey_file(pub_path) do
@@ -157,9 +152,7 @@ defmodule OpsCenter.ControlPlane.SshCertSigner do
             {:error, {:sign_failed, out}}
         end
       end
-    after
-      File.rm_rf(dir)
-    end
+    end)
   end
 
   # Accept with or without a trailing newline; ssh-keygen wants one line.

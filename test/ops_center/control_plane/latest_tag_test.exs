@@ -228,4 +228,21 @@ defmodule OpsCenter.ControlPlane.LatestTagTest do
       assert length(queued(project)) == 1
     end
   end
+
+  describe "GitLsRemote.with_key/2 (B-5143)" do
+    test "git gets the repaired key and the pinned hosts; both are gone afterwards" do
+      key = OpsCenter.Test.FakePem.openssh_key()
+      pasted = String.replace(key, "\n", " ")
+
+      {key_file, seen} =
+        LatestTag.GitLsRemote.with_key(pasted, fn [{"GIT_SSH_COMMAND", cmd}] ->
+          [_, key_file] = Regex.run(~r/-i (\S+)/, cmd)
+          [_, hosts] = Regex.run(~r/UserKnownHostsFile=(\S+)/, cmd)
+          {key_file, {File.read!(key_file), File.read!(hosts) =~ "github.com ssh-ed25519"}}
+        end)
+
+      assert seen == {key, true}
+      refute File.exists?(Path.dirname(key_file))
+    end
+  end
 end

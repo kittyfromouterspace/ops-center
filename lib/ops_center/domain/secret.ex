@@ -9,6 +9,7 @@ defmodule OpsCenter.Domain.Secret do
   alias OpsCenter.ControlPlane.Changes.SyncIntentAfterSecret
   alias OpsCenter.Domain.Secret
   alias OpsCenter.Insight.Changes.EmitChange
+  alias OpsCenter.Runtime.SshKey
 
   postgres do
     table "secrets"
@@ -59,7 +60,11 @@ defmodule OpsCenter.Domain.Secret do
       argument :description, :string
 
       run fn input, _context ->
-        encrypted = OpsCenter.Vault.encrypt!(input.arguments.value)
+        # B-5143: a private key pasted through a single-line field (or with
+        # CRLF) is stored in the form OpenSSH reads; other values as given.
+        value = input.arguments.value
+        value = if SshKey.private_key?(value), do: SshKey.normalize(value), else: value
+        encrypted = OpsCenter.Vault.encrypt!(value)
 
         result =
           case Secret.get_by_service_and_key(

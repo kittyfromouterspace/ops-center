@@ -312,6 +312,7 @@ defmodule OpsCenter.ControlPlane.LatestTag do
     alias OpsCenter.Domain.ContainerBinding
     alias OpsCenter.Domain.Secret
     alias OpsCenter.Infrastructure.GitHubProvisioner
+    alias OpsCenter.Runtime.SshKey
 
     require Ash.Query
 
@@ -351,21 +352,14 @@ defmodule OpsCenter.ControlPlane.LatestTag do
       end
     end
 
-    # The key and pinned host keys live in a private temp dir for the one
-    # call; the key file is 0600 before it holds the key. Every path is
-    # System.tmp_dir!/0 plus a generated name: nothing from outside reaches it.
+    # B-5143: the key goes through the shared SshKey handling (repaired,
+    # 0600, private dir removed afterwards); the pinned host keys sit beside it.
+    # The hosts path is SshKey's generated private dir: nothing from outside.
     # sobelow_skip ["Traversal.FileModule"]
-    defp with_key(key, fun) do
-      dir = Path.join(System.tmp_dir!(), "latest-tag-#{System.unique_integer([:positive])}")
-      File.mkdir_p!(dir)
-      File.chmod!(dir, 0o700)
-      key_file = Path.join(dir, "key")
-      hosts = Path.join(dir, "known_hosts")
-
-      try do
-        File.write!(key_file, "")
-        File.chmod!(key_file, 0o600)
-        File.write!(key_file, String.trim_trailing(key) <> "\n")
+    @doc false
+    def with_key(key, fun) do
+      SshKey.with_key_file(key, fn key_file ->
+        hosts = Path.join(Path.dirname(key_file), "known_hosts")
         File.write!(hosts, @known_hosts)
 
         fun.([
@@ -373,9 +367,7 @@ defmodule OpsCenter.ControlPlane.LatestTag do
            "ssh -i #{key_file} -o IdentitiesOnly=yes -o BatchMode=yes " <>
              "-o StrictHostKeyChecking=yes -o UserKnownHostsFile=#{hosts}"}
         ])
-      after
-        File.rm_rf(dir)
-      end
+      end)
     end
 
     defp ls_remote(url, env) do
