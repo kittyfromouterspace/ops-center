@@ -125,6 +125,42 @@ defmodule OpsCenter.Domain.ProjectTest do
     end
   end
 
+  describe "cluster_overlay?/1 (B-5167)" do
+    test "BEAM stacks use the overlay" do
+      assert Project.cluster_overlay?(%{stack: :phoenix, use_cluster_ip: false})
+      assert Project.cluster_overlay?(%{stack: :otp, use_cluster_ip: nil})
+    end
+
+    test "other stacks do not, unless HAProxy routes to the cluster IP" do
+      for stack <- [:laravel, :php_plain, :nextjs, :flask, :static, :custom] do
+        refute Project.cluster_overlay?(%{stack: stack, use_cluster_ip: false}), "#{stack}"
+        assert Project.cluster_overlay?(%{stack: stack, use_cluster_ip: true}), "#{stack}"
+      end
+    end
+
+    test "a map without a stack keeps the old answer" do
+      assert Project.cluster_overlay?(%{network_id: 1, slug: "x"})
+    end
+
+    test "cluster_bridge/1 is nil for a project that does not use the overlay" do
+      assert Project.cluster_bridge(%{
+               network_id: 2,
+               slug: "space",
+               cluster_bridge_name: nil,
+               stack: :laravel,
+               use_cluster_ip: false
+             }) == nil
+
+      assert Project.cluster_bridge(%{
+               network_id: 2,
+               slug: "space",
+               cluster_bridge_name: nil,
+               stack: :phoenix,
+               use_cluster_ip: false
+             }) == "br-space"
+    end
+  end
+
   describe "cluster_bridge/1" do
     test "returns nil when no network_id" do
       assert Project.cluster_bridge(%{
