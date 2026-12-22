@@ -103,7 +103,9 @@ defmodule OpsCenter.Infrastructure.LaravelShimTest do
           File.mkdir_p!(tmp)
 
           conf =
-            @nginx |> File.read!() |> String.replace("/run/nginx.pid", Path.join(tmp, "nginx.pid"))
+            @nginx
+            |> File.read!()
+            |> String.replace("/run/nginx.pid", Path.join(tmp, "nginx.pid"))
 
           path = Path.join(tmp, "nginx.conf")
           File.write!(path, conf)
