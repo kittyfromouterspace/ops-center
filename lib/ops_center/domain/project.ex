@@ -25,11 +25,32 @@ defmodule OpsCenter.Domain.Project do
   """
   @spec cluster_bridge(map()) :: String.t() | nil
   def cluster_bridge(%{network_id: nil}), do: nil
-  def cluster_bridge(%{cluster_bridge_name: name}) when is_binary(name) and name != "", do: name
 
-  def cluster_bridge(%{slug: slug}) when is_binary(slug), do: "br-" <> String.replace(slug, "_", "-")
+  def cluster_bridge(project) when is_map(project) do
+    if cluster_overlay?(project), do: derive_cluster_bridge(project)
+  end
 
   def cluster_bridge(_), do: nil
+
+  defp derive_cluster_bridge(%{cluster_bridge_name: name}) when is_binary(name) and name != "", do: name
+
+  defp derive_cluster_bridge(%{slug: slug}) when is_binary(slug), do: "br-" <> String.replace(slug, "_", "-")
+
+  defp derive_cluster_bridge(_), do: nil
+
+  @overlay_stacks [:phoenix, :otp]
+
+  @doc """
+  B-5167: does the project use its per-project VXLAN overlay? The overlay
+  carries BEAM distribution (EnvBuilder builds cluster settings for
+  `:phoenix` and `:otp` only) and, with `use_cluster_ip`, HAProxy's route to
+  the overlay address. Any other stack gets nothing from it, so it gets no
+  bridge and no network_id. A map without `:stack` keeps the old answer.
+  """
+  @spec cluster_overlay?(map()) :: boolean()
+  def cluster_overlay?(%{use_cluster_ip: true}), do: true
+  def cluster_overlay?(%{stack: stack}) when not is_nil(stack), do: stack in @overlay_stacks
+  def cluster_overlay?(_), do: true
 
   postgres do
     table "projects"

@@ -151,6 +151,37 @@ defmodule OpsCenter.Jobs.ProvisionAnsibleModeTest do
     end
   end
 
+  describe "cluster overlay (B-5167)" do
+    test "a stack that does not use the overlay gets no network_id, and loses one it had" do
+      p =
+        Factory.create!(:project, %{slug: "lamp_app", database_name: nil, stack: :static})
+
+      {:ok, p} =
+        p |> Ash.Changeset.for_update(:update, %{network_id: 7}) |> Ash.update(authorize?: false)
+
+      assert p.network_id == 7
+
+      StubDatabaseCatalog.put([], %{})
+      assert :ok = perform_job(ProvisionWorker, %{"project_id" => p.id})
+
+      p = Project |> Ash.Query.filter(slug == "lamp_app") |> Ash.read_one!(authorize?: false)
+      assert p.provisioned
+      assert p.network_id == nil
+    end
+
+    test "a BEAM project keeps the network_id it already has", %{project: project} do
+      {:ok, _} =
+        project
+        |> Ash.Changeset.for_update(:update, %{network_id: 9})
+        |> Ash.update(authorize?: false)
+
+      StubDatabaseCatalog.put([@slug], %{@slug => @slug})
+      set_db_password()
+      assert :ok = perform_job(ProvisionWorker, %{"project_id" => project.id})
+      assert reload().network_id == 9
+    end
+  end
+
   describe "a stack without Postgres" do
     test "needs no database check", %{admin: admin} do
       Factory.create!(:project, %{slug: "static_site", database_name: nil, stack: :static})
