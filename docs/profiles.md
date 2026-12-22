@@ -10,12 +10,20 @@ everything stack-shaped lives in three places: builder pipeline
 |---|---|---|---|---|
 | `:phoenix` | elixir | 4000 | postgresql | OTP release (unchanged) |
 | `:otp` | elixir | 4000 | postgresql | headless BEAM, heartbeat health |
-| `:laravel` | php | 8080 | mariadb | php84 image (fpm+nginx or FrankenPHP) |
-| `:php_plain` | php | 8080 | mariadb | php84 image (no framework) |
+| `:laravel` | php | 8080 | mariadb | Alpine phpNN for the PHP pin (fpm+nginx or FrankenPHP) |
+| `:php_plain` | php | 8080 | mariadb | Alpine phpNN for the PHP pin (no framework) |
 | `:flask` | python | 8000 | postgresql | python image, gunicorn |
 | `:nextjs` | node | 3000 | mariadb | node22 musl, `next start` standalone |
 | `:static` | — | 8080 | none | static file server in guest |
 | `:custom` | — | 4000 | by `config["db_engine"]` | BYO builder + contract |
+
+**PHP version.** Pin it in the project's `.tool-versions`, like Erlang,
+Elixir and Node: `php 8.3` or `php 8.3.36`. The major.minor version picks
+Alpine's `phpNN` package set (8.2, 8.3 and 8.4 on Alpine 3.21/3.22) for the
+build and the guest; Alpine sets the patch level. Without a pin, 8.4. The
+build agent stages the pin under asdf, so `php` and Composer scripts run the
+pinned version; in the guest, `php` and `php-fpm` point at it, so start
+scripts call `php` and `php-fpm` without a version suffix.
 
 `:phoenix` is the default every pre-profile project already is; its env
 output is byte-identical to the pre-profile core map.

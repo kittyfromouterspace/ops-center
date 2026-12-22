@@ -35,7 +35,13 @@ defmodule OpsCenter.Infrastructure.LaravelShimTest do
   end
 
   test "fpm uses the project's pool config (clear_env = no lives there)" do
-    assert File.read!(@shim) =~ "php-fpm84 --nodaemonize --fpm-config /opt/app/php-fpm.conf"
+    assert File.read!(@shim) =~ "php-fpm --nodaemonize --fpm-config /opt/app/php-fpm.conf"
+  end
+
+  # B-5158: the guest's PHP follows the project's .tool-versions pin; fusebox
+  # links php-fpm to the installed php-fpmNN.
+  test "fpm is started without a version suffix" do
+    refute File.read!(@shim) =~ ~r/php-fpm\d/
   end
 
   test "heartbeat and metrics run next to the workers" do
