@@ -23,6 +23,7 @@ defmodule OpsCenter.Domain do
   alias OpsCenter.Domain.Incident
   alias OpsCenter.Domain.IncidentReview
   alias OpsCenter.Domain.IndexReplicaState
+  alias OpsCenter.Domain.LakehouseQuery
   alias OpsCenter.Domain.LogFinding
   alias OpsCenter.Domain.MaintenancePlan
   alias OpsCenter.Domain.MaintenanceWindow
@@ -441,6 +442,13 @@ defmodule OpsCenter.Domain do
       description:
         "Run a READ-ONLY SQL query (SELECT / WITH…SELECT / EXPLAIN) against a project's own database, addressed by slug. Only projects an operator has enabled are reachable; ops_center's DB is never queryable. Runs as a restricted read-only role in a read-only transaction with a 5s timeout; result capped (default 100 rows, max 1000). Returns {columns, rows, row_count, truncated} or {error}. For ad-hoc inspection of a project's data — writes are rejected by the database. Args: project, sql, params (optional), limit (optional)."
 
+    # B-5133: bounded read-only SQL over a project's lakehouse corpus,
+    # brokered to the project's own admin MCP lakehouse_query tool.
+    # Same DbQueryAccess gate as run_project_query; mark_mesh only today.
+    tool :lakehouse_query, LakehouseQuery, :lakehouse_query,
+      description:
+        "Run ONE bounded read-only SELECT against a project's lakehouse corpus (mark_mesh only today), addressed by slug + ISO-2 jurisdiction. Write SQL against {silver} / {gold} placeholders (live Silver / current committed Gold, resolved server-side): single SELECT/WITH, no comments, no direct file access; mark_mesh enforces a clamped timeout (default 120s, max 600s) and row cap (default 1000, max 5000) on a duckdb-capable node. Returns {rows, row_count, truncated, executed_on, jurisdiction} or {error}. Every call is audit-logged. Args: project, jurisdiction, sql, timeout_ms (optional), max_rows (optional)."
+
     tool :project_node_status, ProjectNodeStatus, :latest,
       description:
         "Health of off-mesh project NODES that can't ride the heartbeat, reported by their owning project. Per node: needs_login, last_success_at, last_run_at, consecutive_failures, last_error, reported_at (stale = the reporter/scraper went dark). Answers 'is a node stuck / needing re-login' without SSH. Returns at most `limit` rows (default 25, AshAi's cap) — pass `limit`/`offset` to page; a full page may mean there is more."
@@ -710,6 +718,11 @@ defmodule OpsCenter.Domain do
     # Read-only tenant-DB query surface (B-528; no data layer; admin-gated;
     # delegates to OpsCenter.Infrastructure.ProjectQuery / the <slug>_ro role)
     resource ProjectQuery
+
+    # Bounded lakehouse-corpus query surface (B-5133; no data layer;
+    # DbQueryAccess-gated like ProjectQuery; delegates to the project's
+    # own admin MCP lakehouse_query tool via Infrastructure.LakehouseQuery)
+    resource LakehouseQuery
 
     # Append-only audit of read-only project-DB queries (B-529)
     resource OpsCenter.Domain.QueryAudit
