@@ -103,7 +103,10 @@ defmodule OpsCenter.ControlPlane.LatestTagTest do
       #{commit(2)}\trefs/tags/v1.1.0-rc.1
       """
 
-      assert LatestTag.parse_ls_remote(out) == %{"v1.0.0" => commit(1), "v1.1.0-rc.1" => commit(2)}
+      assert LatestTag.parse_ls_remote(out) == %{
+               "v1.0.0" => commit(1),
+               "v1.1.0-rc.1" => commit(2)
+             }
     end
 
     test "a deploy-key alias host is read as github.com" do

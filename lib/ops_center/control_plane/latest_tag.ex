@@ -48,8 +48,7 @@ defmodule OpsCenter.ControlPlane.LatestTag do
 
   defp refusal(%{system: true}), do: "a platform project moves only by the release channel"
 
-  defp refusal(%{rollout_strategy: :drain_when_idle}),
-    do: "a drain_when_idle project auto-advances to every ready build"
+  defp refusal(%{rollout_strategy: :drain_when_idle}), do: "a drain_when_idle project auto-advances to every ready build"
 
   defp refusal(_), do: nil
 
@@ -101,6 +100,7 @@ defmodule OpsCenter.ControlPlane.LatestTag do
          :ok <- pin(project.id),
          :ok <- BuildIntake.enqueue_build(project, commit, tag) do
       Logger.info("LatestTag: #{project.slug} → #{tag} (#{String.slice(commit, 0, 12)}): build queued")
+
       {:queued, tag}
     else
       _ -> {:error, "could not queue #{tag} for #{project.slug}"}
@@ -197,34 +197,35 @@ defmodule OpsCenter.ControlPlane.LatestTag do
       |> Ash.Query.filter(trigger_type == @trigger_type and trigger_id == ^trigger_id)
       |> Ash.read_one!(authorize?: false)
 
-    unless existing do
+    if !existing do
       supersede_pending(project, tag)
 
-      Proposals.author(
-        %{
-          trigger_type: @trigger_type,
-          trigger_id: trigger_id,
-          scope_key: scope(project),
-          tool_name: @tool,
-          proposed_action:
-            "Deploy #{project.slug} #{tag} (artifact #{String.slice(artifact.artifact_hash, 0, 12)}, " <>
-              "commit #{String.slice(artifact.source_ref || "", 0, 12)}).",
-          diagnosis:
-            "#{project.slug} follows the newest release tag. #{tag} is built and ready; " <>
-              "it goes live once a person approves this.",
-          tool_args: %{
-            "project" => project.slug,
-            "tag" => tag,
-            "version" => artifact.artifact_hash,
-            "commit" => artifact.source_ref
-          },
-          memory_refs: []
+      %{
+        trigger_type: @trigger_type,
+        trigger_id: trigger_id,
+        scope_key: scope(project),
+        tool_name: @tool,
+        proposed_action:
+          "Deploy #{project.slug} #{tag} (artifact #{String.slice(artifact.artifact_hash, 0, 12)}, " <>
+            "commit #{String.slice(artifact.source_ref || "", 0, 12)}).",
+        diagnosis:
+          "#{project.slug} follows the newest release tag. #{tag} is built and ready; " <>
+            "it goes live once a person approves this.",
+        tool_args: %{
+          "project" => project.slug,
+          "tag" => tag,
+          "version" => artifact.artifact_hash,
+          "commit" => artifact.source_ref
         },
-        nil
-      )
+        memory_refs: []
+      }
+      |> Proposals.author(nil)
       |> case do
-        {:ok, _} -> Logger.info("LatestTag: #{project.slug} #{tag} ready, approval requested")
-        error -> Logger.warning("LatestTag: #{project.slug}: approval not raised: #{inspect(error)}")
+        {:ok, _} ->
+          Logger.info("LatestTag: #{project.slug} #{tag} ready, approval requested")
+
+        error ->
+          Logger.warning("LatestTag: #{project.slug}: approval not raised: #{inspect(error)}")
       end
     end
 
@@ -259,7 +260,8 @@ defmodule OpsCenter.ControlPlane.LatestTag do
   end
 
   defp repin(%{tool_args: %{"project" => slug, "version" => hash, "tag" => tag}} = proposal) do
-    with %Project{} = project <- Ash.read_one!(Ash.Query.filter(Project, slug == ^slug), authorize?: false),
+    with %Project{} = project <-
+           Ash.read_one!(Ash.Query.filter(Project, slug == ^slug), authorize?: false),
          %ProjectIntent{} = intent <- fetch_intent(project.id),
          %BuildArtifact{} = artifact <- ready_artifact(project.id, hash),
          {:ok, _} <-
@@ -275,6 +277,7 @@ defmodule OpsCenter.ControlPlane.LatestTag do
            )
            |> Ash.update() do
       Logger.info("LatestTag: #{slug} repinned to #{tag} (#{String.slice(hash, 0, 12)}) after approval")
+
       mark(proposal, "deployed #{slug} #{tag} (#{String.slice(hash, 0, 12)})")
     else
       other ->
@@ -338,7 +341,10 @@ defmodule OpsCenter.ControlPlane.LatestTag do
              |> Ash.read!(authorize?: false)
              |> List.first(),
            {:ok, %{encrypted_value: enc}} when not is_nil(enc) <-
-             Secret.get_by_service_and_key(service, key, authorize?: false, not_found_error?: false) do
+             Secret.get_by_service_and_key(service, key,
+               authorize?: false,
+               not_found_error?: false
+             ) do
         {:ok, OpsCenter.Vault.decrypt!(enc)}
       else
         _ -> {:error, "no deploy key (#{env}) for #{project.slug}"}
@@ -346,7 +352,9 @@ defmodule OpsCenter.ControlPlane.LatestTag do
     end
 
     # The key and pinned host keys live in a private temp dir for the one
-    # call; the key file is 0600 before it holds the key.
+    # call; the key file is 0600 before it holds the key. Every path is
+    # System.tmp_dir!/0 plus a generated name: nothing from outside reaches it.
+    # sobelow_skip ["Traversal.FileModule"]
     defp with_key(key, fun) do
       dir = Path.join(System.tmp_dir!(), "latest-tag-#{System.unique_integer([:positive])}")
       File.mkdir_p!(dir)
@@ -380,9 +388,14 @@ defmodule OpsCenter.ControlPlane.LatestTag do
         end)
 
       case Task.yield(task, @timeout) || Task.shutdown(task, :brutal_kill) do
-        {:ok, {out, 0}} -> {:ok, LatestTag.parse_ls_remote(out)}
-        {:ok, {out, code}} -> {:error, "git ls-remote exited #{code}: #{String.slice(out, 0, 300)}"}
-        nil -> {:error, "git ls-remote timed out"}
+        {:ok, {out, 0}} ->
+          {:ok, LatestTag.parse_ls_remote(out)}
+
+        {:ok, {out, code}} ->
+          {:error, "git ls-remote exited #{code}: #{String.slice(out, 0, 300)}"}
+
+        nil ->
+          {:error, "git ls-remote timed out"}
       end
     rescue
       e -> {:error, Exception.message(e)}

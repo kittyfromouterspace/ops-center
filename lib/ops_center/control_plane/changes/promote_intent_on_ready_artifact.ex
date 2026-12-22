@@ -17,6 +17,7 @@ defmodule OpsCenter.ControlPlane.Changes.PromoteIntentOnReadyArtifact do
 
   use Ash.Resource.Change
 
+  alias OpsCenter.ControlPlane.LatestTag
   alias OpsCenter.Domain.Project
   alias OpsCenter.Domain.ProjectIntent
 
@@ -47,7 +48,7 @@ defmodule OpsCenter.ControlPlane.Changes.PromoteIntentOnReadyArtifact do
           # approval instead of going live.
           follows_latest?(intent.project_id) ->
             if intent_target_ref(intent) == ref,
-              do: OpsCenter.ControlPlane.LatestTag.hold(intent, artifact),
+              do: LatestTag.hold(intent, artifact),
               else: :stale_artifact
 
           # B-192: a pinned project rides artifacts on its own cadence — the
@@ -113,7 +114,7 @@ defmodule OpsCenter.ControlPlane.Changes.PromoteIntentOnReadyArtifact do
 
   defp follows_latest?(project_id) do
     case Ash.get(Project, project_id, authorize?: false) do
-      {:ok, project} -> OpsCenter.ControlPlane.LatestTag.follows?(project)
+      {:ok, project} -> LatestTag.follows?(project)
       _ -> false
     end
   end
