@@ -11,6 +11,8 @@ defmodule OpsCenter.Application do
 
   @impl true
   def start(_type, _args) do
+    # B-5166: before any handler, so no crash report ships secrets.
+    OpsCenter.Redact.install()
     Logger.add_handlers(:ops_center)
 
     # B-1434: install nameservers before anything makes an outbound request.
