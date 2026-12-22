@@ -61,6 +61,16 @@ vars are stack-agnostic and always present):
   for getenv-bridged constants-style apps.
 - **nextjs**: `NODE_ENV=production`, `HOSTNAME=0.0.0.0`, `PORT`,
   `DATABASE_URL=mysql://…` (Prisma).
+  - `NEXT_PUBLIC_*` values are inlined into the client bundle at **build**
+    time, so set them in the project's plain config: the builder passes
+    config keys with that prefix to `npm run build`. They ship to every
+    browser, so they must never hold a secret.
+  - With Prisma, the artifact carries `prisma/schema.prisma`,
+    `prisma/migrations` and the Prisma CLI. The guest has no `npx`, so the
+    reference shim migrates with
+    `node node_modules/prisma/build/index.js migrate deploy`.
+  - The builder refuses a build whose Prisma engines do not include
+    `linux-musl-openssl-3.0.x` (the guest's platform).
 - **flask**: `PYTHONUNBUFFERED=1`, `PORT`, `DATABASE_URL` with the
   scheme for its engine (`postgresql://` default, `mysql://` when
   `db_engine` says mariadb).
