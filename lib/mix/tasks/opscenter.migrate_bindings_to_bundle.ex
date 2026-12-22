@@ -16,9 +16,9 @@ defmodule Mix.Tasks.Opscenter.MigrateBindingsToBundle do
 
   ## What gets flipped
 
-  Any active binding whose env_var_name matches the sensitive set below.
-  Boot-critical keys (OPS_CENTER_URL, RELEASE_COOKIE, etc.) are never flipped
-  even if they somehow appear in a binding.
+  See `OpsCenter.ControlPlane.BundleMigration`: active `:env_file` bindings
+  with a sensitive name. Boot-critical keys (OPS_CENTER_URL, RELEASE_COOKIE,
+  etc.) and the control plane's own bindings are never flipped.
 
   ## After running
 
@@ -28,16 +28,6 @@ defmodule Mix.Tasks.Opscenter.MigrateBindingsToBundle do
   """
 
   use Mix.Task
-
-  # Keys that match this regex are candidates for the bundle path.
-  # The regex intentionally casts wide — review the dry-run output before applying.
-  @sensitive_pattern ~r/_KEY$|_SECRET$|_PASSWORD$|_TOKEN$|_SIGNING_|CLOAK|PRIVATE_KEY/i
-
-  # These are boot-critical and must stay :env_file regardless.
-  @never_bundle ~w(
-    OPS_CENTER_URL VM_CALLBACK_URL RELEASE_COOKIE RELEASE_DISTRIBUTION
-    RELEASE_NODE SERVER_NAME ARTIFACT_HASH CONFIG_HASH HEARTBEAT_TOKEN
-  )
 
   @doc false
   def dry_run?(args), do: "--apply" not in args
@@ -70,15 +60,11 @@ defmodule Mix.Tasks.Opscenter.MigrateBindingsToBundle do
     end
   end
 
+  # B-11: the same rule as every bin/migrate (OpsCenter.ControlPlane.BundleMigration);
+  # the control plane's own bindings are never candidates.
   defp find_candidates do
     {:ok, all} = Ash.read(OpsCenter.Domain.ContainerBinding, authorize?: false)
-
-    Enum.filter(all, fn b ->
-      b.via == :env_file and
-        b.is_active and
-        b.env_var_name not in @never_bundle and
-        Regex.match?(@sensitive_pattern, b.env_var_name)
-    end)
+    OpsCenter.ControlPlane.BundleMigration.candidates(all)
   end
 
   defp flip_to_bundle(binding) do
