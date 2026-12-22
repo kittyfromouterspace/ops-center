@@ -8,3 +8,8 @@
 # (B-4732 follow-up). Without it, seeding fails with
 # {:error, :dump_tool_missing}.
 mariadb-client
+
+# git + openssh-client: OpsCenter.ControlPlane.LatestTag lists a repo's
+# release tags with `git ls-remote` over the project's deploy key (B-5140).
+git
+openssh-client

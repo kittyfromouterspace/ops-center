@@ -571,6 +571,17 @@ An admin API key does this without a shell on the control plane:
    image. A stack with many runtime packages (compilers, a database client,
    node) needs several GB of disk, or image assembly fails at the package
    install. The next VM start or swap uses the new values.
+6. To follow releases instead of one fixed ref, set the branch to `latest`
+   (B-5140). Every 2 minutes ops center lists the repo's tags with
+   `git ls-remote` (over the deploy key from step 4, so no GitHub token is
+   needed) and picks the newest release tag, release candidates included
+   (`v1.2.0` above `v1.2.0-rc.3`). A newer tag is built automatically; the
+   swap waits for a person's approval of the `apply_tag` proposal on
+   /approvals. A policy auto-approval never deploys it. Reject keeps the
+   running version until a newer tag comes. The intent is pinned while the
+   project follows `latest`: when you switch back to a fixed branch or tag,
+   unpin it too. Platform projects and `drain_when_idle` projects cannot
+   follow `latest`.
 
 ### From an rpc shell
 

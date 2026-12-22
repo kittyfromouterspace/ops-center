@@ -49,6 +49,12 @@ No database migrations. The Elixir libraries stay at v1.1.0.
 - **Release channel checks every 10 minutes (B-5134):** new tags were looked
   for at most once an hour. New admin MCP tool `check_release_channel` looks
   at once and reports what it found. No migration, nothing to set.
+- **Projects can follow `latest` (B-5140):** a project whose branch is
+  `latest` follows the newest release tag, release candidates included. A
+  newer tag builds automatically and goes live after a person approves the
+  `apply_tag` proposal on /approvals. Tags are listed with `git ls-remote`
+  over the project's deploy key, so the control-plane VM now installs `git`
+  and `openssh-client`. See playbook 07, step 6. No migration.
 
 ## v1.1.20
 

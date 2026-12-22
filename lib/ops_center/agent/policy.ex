@@ -304,7 +304,10 @@ defmodule OpsCenter.Agent.Policy do
     # B-4874: a platform release's single human gate. Approval-only, like
     # reboot_wave: ReleaseChannel.Rollout walks the release once a PERSON
     # approved it (a policy auto-approval never opens it).
-    :apply_release
+    :apply_release,
+    # B-5140: a `latest` project's new tag. Approval-only: LatestTag repins
+    # once a PERSON approved it (a policy auto-approval never does).
+    :apply_tag
   ]
 
   @forbidden_action_tools [
@@ -428,7 +431,7 @@ defmodule OpsCenter.Agent.Policy do
   # a reboot wave's single gate. Dispatching one is a no-op success that says
   # so, never an allow-list refusal (2026-11-24: the /approvals page approved
   # the first real wave's gate and then reported "dispatch was refused").
-  @approval_only_tools [:reboot_wave, :apply_release]
+  @approval_only_tools [:reboot_wave, :apply_release, :apply_tag]
 
   @doc "Guarded tools whose approval is the whole action (nothing dispatches them)."
   def approval_only_tools, do: @approval_only_tools
