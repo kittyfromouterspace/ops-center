@@ -44,6 +44,25 @@ No database migrations. The Elixir libraries stay at v1.1.0.
   It needs a builder from v1.1.10 or later: an older builder ignores
   `verify_tag`, and the channel refuses its builds as unverified.
 
+## v1.1.23
+
+No migration, nothing to set.
+
+- **A failed migration stops the start (B-5146):** in Phoenix/OTP releases,
+  a failing `bin/migrate` used to be logged and the app started anyway. The
+  new version went live and counted as healthy on an unmigrated schema.
+  Now both restart scripts (BEAM and the guest shim) stop before the daemon.
+  The host agent reports `{:migrate_failed, tail}` with the end of the
+  migration transcript, and a swap fails like any failed start: the new
+  version does not go live, and the old VM keeps serving. The transcript
+  still reaches the logs (`source:migrate`). Releases without `bin/migrate`
+  are unaffected.
+
+  Check before rolling out: a project whose migration already fails today
+  was being started anyway. After this release its next version will not go
+  live until the migration is fixed. `SchemaMigrationsLagging` lists such
+  projects.
+
 ## v1.1.22
 
 No migration, nothing to set.
