@@ -761,4 +761,43 @@ defmodule OpsCenter.ControlPlane.Reconciler.Actuators.FuseboxTest do
 
   defp backend(slug, servers_or_error),
     do: Application.put_env(:ops_center, :haproxy_backend_servers_override, %{slug => servers_or_error})
+
+  describe "cluster_opts/4 (B-5167)" do
+    test "a BEAM project with a network_id gets its bridge" do
+      project = %{
+        network_id: 2,
+        slug: "app",
+        cluster_bridge_name: nil,
+        stack: :phoenix,
+        use_cluster_ip: false
+      }
+
+      opts = FuseboxActuator.cluster_opts(project, "server1", "abc123", "default")
+      assert Keyword.get(opts, :cluster_bridge) == "br-app"
+    end
+
+    test "no bridge and no cluster IP for a project that does not use the overlay" do
+      project = %{
+        network_id: 2,
+        slug: "space",
+        cluster_bridge_name: nil,
+        stack: :laravel,
+        use_cluster_ip: false
+      }
+
+      assert FuseboxActuator.cluster_opts(project, "server1", "abc123", "default") == []
+    end
+
+    test "a project without a network_id gets neither" do
+      project = %{
+        network_id: nil,
+        slug: "app",
+        cluster_bridge_name: nil,
+        stack: :phoenix,
+        use_cluster_ip: false
+      }
+
+      assert FuseboxActuator.cluster_opts(project, "server1", "abc123", "default") == []
+    end
+  end
 end

@@ -95,7 +95,7 @@ defmodule OpsCenter.Jobs.ProvisionWorker do
                provisioned: true,
                provisioned_at: DateTime.utc_now(),
                vm_ip: vm_ip,
-               network_id: project.network_id || allocate_network_id(),
+               network_id: ansible_network_id(project),
                release_cookie: secrets.release_cookie,
                provisioning_error: nil
              },
@@ -112,6 +112,8 @@ defmodule OpsCenter.Jobs.ProvisionWorker do
 
           Logger.info("ProvisionWorker completed for #{project.slug} (Ansible-declared database, VM IP #{vm_ip})")
 
+          log_overlay_instructions(project)
+
           :ok
 
         {:error, e} ->
@@ -120,6 +122,38 @@ defmodule OpsCenter.Jobs.ProvisionWorker do
     else
       {:error, reason} when is_binary(reason) -> fail(project, reason)
       {:error, reason} -> fail(project, "Provisioning error: #{inspect(reason)}")
+    end
+  end
+
+  # B-5167: in Ansible mode no host step creates the project's VXLAN bridge;
+  # the installation declares it. A project that does not use the overlay
+  # (Project.cluster_overlay?/1) gets no network_id, and loses one an earlier
+  # run gave it, so its VMs start without a cluster NIC. One that uses it
+  # keeps its network_id or gets the next free one.
+  defp ansible_network_id(project) do
+    cond do
+      not Project.cluster_overlay?(project) -> nil
+      is_integer(project.network_id) -> project.network_id
+      true -> allocate_network_id()
+    end
+  end
+
+  defp log_overlay_instructions(project) do
+    project =
+      Project |> Ash.Query.filter(id == ^project.id) |> Ash.read_one!(authorize?: false)
+
+    case Project.cluster_bridge(project) do
+      nil ->
+        :ok
+
+      bridge ->
+        Logger.warning(
+          "ProvisionWorker: #{project.slug} uses cluster overlay #{bridge} (network_id #{project.network_id}). " <>
+            "In Ansible mode the installation creates it: declare projects.#{project.slug}.network_id " <>
+            "and cluster_bridge_name in group_vars, add #{bridge} with each host's 10.10.#{project.network_id}.<n> " <>
+            "address to that host's fusebox_cluster_bridges, and run playbooks/setup-cluster-networks.yml. " <>
+            "Until then its VMs cannot start."
+        )
     end
   end
 
