@@ -48,5 +48,8 @@ defmodule OpsCenterWeb.NotificationsSettingsTest do
   test "nothing stored shows NOT SET", %{conn: conn, admin: admin} do
     html = open_tab(conn, admin)
     assert html =~ "NOT SET"
+    # Both places a default can live are named (config env var or secret store).
+    assert html =~ "DISCORD_WEBHOOK_URL"
+    assert html =~ "DISCORD_WEBHOOK_OPS"
   end
 end

@@ -44,6 +44,19 @@ No database migrations. The Elixir libraries stay at v1.1.0.
   It needs a builder from v1.1.10 or later: an older builder ignores
   `verify_tag`, and the channel refuses its builds as unverified.
 
+## v1.1.25
+
+No migration, nothing to set.
+
+- **Non-Elixir builds use their own pipeline again (B-5153):** the build
+  agent's tracker dropped the claimed build's `stack` and `config`, so every
+  Laravel, Next.js, Flask, plain PHP and static build fell back to the
+  Phoenix pipeline and failed at `mix deps.get` ("Could not find a
+  Mix.Project"). Both are now kept. Elixir builds are unaffected.
+- **Settings → Notifications** names both places the default webhook can
+  live: the `DISCORD_WEBHOOK_URL` env var or the encrypted secret
+  `discord` / `DISCORD_WEBHOOK_OPS`.
+
 ## v1.1.24
 
 No migration, nothing to set.
