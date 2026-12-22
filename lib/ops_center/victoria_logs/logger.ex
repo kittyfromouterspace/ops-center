@@ -41,7 +41,9 @@ defmodule OpsCenter.VictoriaLogs.Logger do
     end
   end
 
-  defp build_entry(event) do
+  @doc false
+  # Public for tests (B-5166).
+  def build_entry(event) do
     meta = event.meta
 
     # B-313/B-316 canonical fields: `source` distinguishes the in-app handler
@@ -114,10 +116,18 @@ defmodule OpsCenter.VictoriaLogs.Logger do
   defp nilify(""), do: nil
   defp nilify(v), do: v
 
-  defp extract_message({:string, msg}), do: to_string(msg)
-  defp extract_message({:report, msg}) when is_map(msg), do: inspect(msg)
-  defp extract_message({:report, msg}) when is_list(msg), do: inspect(msg)
-  defp extract_message(msg), do: inspect(msg)
+  defp extract_message({:string, msg}), do: IO.chardata_to_string(msg)
+
+  # B-5166: Elixir's translator keeps the RAW report and adds its text as
+  # :elixir_translation. Ship the text: inspecting the report shipped the
+  # crashed process's whole state. Anything else is redacted (the primary
+  # filter already ran; this guards a handler reached some other way).
+  defp extract_message({:report, %{elixir_translation: text}}), do: IO.chardata_to_string(text)
+
+  defp extract_message({:report, [{:elixir_translation, text} | _]}), do: IO.chardata_to_string(text)
+
+  defp extract_message({:report, msg}), do: inspect(OpsCenter.Redact.redact(msg))
+  defp extract_message(msg), do: inspect(OpsCenter.Redact.redact(msg))
 
   defp format_timestamp(nil), do: DateTime.to_iso8601(DateTime.utc_now())
 
