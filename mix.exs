@@ -130,7 +130,7 @@ defmodule OpsCenter.MixProject do
       {:remote_ip, "~> 1.2"},
       # override: ops_center_ui still pins an older runtime tag; it uses none
       # of what changed since (B-5143 added OpsCenter.Runtime.SshKey).
-      {:ops_center_runtime, github: "kittyfromouterspace/opscenter-runtime", ref: "dde1ebe", override: true}
+      {:ops_center_runtime, github: "kittyfromouterspace/opscenter-runtime", tag: "v1.1.3", override: true}
     ]
   end
 
