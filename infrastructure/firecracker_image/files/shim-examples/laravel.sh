@@ -7,8 +7,9 @@
 #                  a non-zero exit stops the start)
 #   bin/migrate    laravel-migrate.sh (the host runs `sh bin/migrate` on the
 #                  first VM of a version; a non-zero exit stops the start)
-#   nginx.conf     listen 0.0.0.0:<project port, 8080 by default>,
-#                  root /opt/app/public, fastcgi_pass 127.0.0.1:9000
+#   nginx.conf     laravel-nginx.conf (listens on the project port, serves
+#                  /opt/app/public, tells PHP the request is https and takes
+#                  the client address from HAProxy's X-Forwarded-For)
 #   php-fpm.conf   a pool listening on 127.0.0.1:9000 with `clear_env = no`
 #                  (workers must see the environment this shim starts with)
 #
