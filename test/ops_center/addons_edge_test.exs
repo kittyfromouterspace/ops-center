@@ -18,7 +18,8 @@ defmodule OpsCenter.AddonsEdgeTest do
     :coding_agent_edge_project,
     :addon_http_opts,
     :addon_edge_mounts,
-    :addon_mount_hosts
+    :addon_mount_hosts,
+    :haproxy_static_edge
   ]
 
   setup do
@@ -29,6 +30,7 @@ defmodule OpsCenter.AddonsEdgeTest do
     Application.delete_env(:ops_center, :coding_agent_edge_project)
     Application.put_env(:ops_center, :addon_http_opts, plug: {Req.Test, @svc})
     Application.put_env(:ops_center, :addon_edge_mounts, true)
+    Application.delete_env(:ops_center, :haproxy_static_edge)
 
     Application.put_env(:ops_center, :addon_mount_hosts, ["Ops.Example.Test", "ops2.example.test"])
 
@@ -166,6 +168,7 @@ defmodule OpsCenter.AddonsEdgeTest do
   end
 
   test "the edge sync reconciles paths.map alongside the domain maps", %{admin: admin} do
+    Application.put_env(:ops_center, :haproxy_static_edge, true)
     add!(admin)
     serve()
     :ok = Addons.refresh()
@@ -176,5 +179,104 @@ defmodule OpsCenter.AddonsEdgeTest do
     assert {"ops.example.test/agents/", "be_agents_addon"} in paths
     assert List.keyfind(maps, "/etc/haproxy/domains.map", 0)
     assert List.keyfind(maps, "/etc/haproxy/domains-wildcard.map", 0)
+  end
+
+  # B-13: the file-model edge (no static edge) still syncs paths.map.
+  describe "desired_maps/0 per edge mode" do
+    test "mounts on, file-model edge: only paths.map", %{admin: admin} do
+      add!(admin)
+      serve()
+      :ok = Addons.refresh()
+
+      assert [{"/etc/haproxy/paths.map", paths}] = HAProxyConfigSync.desired_maps()
+      assert {"ops.example.test/agents/", "be_agents_addon"} in paths
+    end
+
+    test "mounts off, file-model edge: nothing to sync" do
+      Application.put_env(:ops_center, :addon_edge_mounts, false)
+      assert HAProxyConfigSync.desired_maps() == []
+    end
+
+    test "static edge without mounts: the domain maps and an empty paths.map" do
+      Application.put_env(:ops_center, :addon_edge_mounts, false)
+      Application.put_env(:ops_center, :haproxy_static_edge, true)
+      maps = HAProxyConfigSync.desired_maps()
+      assert List.keyfind(maps, "/etc/haproxy/domains.map", 0)
+      assert {"/etc/haproxy/paths.map", []} = List.keyfind(maps, "/etc/haproxy/paths.map", 0)
+    end
+  end
+
+  # B-13: links under a mount that does not route are dead; with mounts on,
+  # an add-on gets sidebar links only while its mount is live.
+  describe "nav_for/1 and the mount" do
+    defp serve_nav(mount \\ "/agents") do
+      Req.Test.stub(@svc, fn conn ->
+        Req.Test.json(conn, %{
+          "slug" => "agents",
+          "name" => "Agents",
+          "version" => "1.0.0",
+          "contract_version" => 1,
+          "mount_path" => mount,
+          "capabilities" => ["ui"],
+          "nav" => [%{"label" => "Overview", "path" => "/", "min_role" => "admin"}]
+        })
+      end)
+    end
+
+    test "a live mount shows the links", %{admin: admin} do
+      add!(admin)
+      serve_nav()
+      :ok = Addons.refresh()
+
+      assert [%{slug: "agents", items: [%{href: "/agents"}]}] = Addons.nav_for(admin)
+      assert Addons.mount_status("agents") == {:mounted, "/agents"}
+    end
+
+    test "no edge project: no links, and the status says why", %{admin: admin} do
+      add!(admin, %{edge_project: nil})
+      serve_nav()
+      :ok = Addons.refresh()
+
+      assert Addons.nav_for(admin) == []
+      assert Addons.mount_status("agents") == {:not_mounted, :no_edge_project}
+    end
+
+    test "a path core uses: no links", %{admin: admin} do
+      add!(admin)
+      serve_nav("/settings")
+      :ok = Addons.refresh()
+
+      assert Addons.nav_for(admin) == []
+      assert Addons.mount_status("agents") == {:not_mounted, :path_taken}
+    end
+
+    test "a multi-segment path: no links", %{admin: admin} do
+      add!(admin)
+      serve_nav("/tools/agents")
+      :ok = Addons.refresh()
+
+      assert Addons.nav_for(admin) == []
+      assert Addons.mount_status("agents") == {:not_mounted, :invalid_path}
+    end
+
+    test "not healthy", %{admin: admin} do
+      add!(admin)
+      serve("/agents", 503)
+      :ok = Addons.refresh()
+
+      assert Addons.mount_status("agents") == {:not_mounted, :not_healthy}
+    end
+
+    test "mounts off: the links stay (the operator routes the add-on another way)", %{
+      admin: admin
+    } do
+      Application.put_env(:ops_center, :addon_edge_mounts, false)
+      add!(admin, %{edge_project: nil})
+      serve_nav()
+      :ok = Addons.refresh()
+
+      assert [%{slug: "agents"}] = Addons.nav_for(admin)
+      assert Addons.mount_status("agents") == {:not_mounted, :mounts_off}
+    end
   end
 end

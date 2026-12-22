@@ -161,18 +161,11 @@ frontend ft_https
     # HAProxy strips Connection (hop-by-hop) but backends need it for WebSocket handshake
     acl is_websocket hdr(Upgrade) -i websocket
     http-request set-header Connection Upgrade if is_websocket
-{% if haproxy_static_edge | default(false) | bool %}
+{% if (haproxy_static_edge | default(false) | bool) or (haproxy_addon_mounts | default(false) | bool) %}
 
-    # B-602 static edge: route domain → backend via the RUNTIME maps (ops_center
-    # fills them over the stats socket, B-604) instead of assembled per-domain
-    # ACLs. Adding/removing a domain is then a socket op, not a reload; a domainless
-    # project has no entry (fixes the B-600 phantom be_fusebox ACL). Two-tier:
-    # EXACT map first, then a WILDCARD suffix map (`map_end` matches the longest
-    # key that is a suffix of the host) so `*.llf.sh` / `*.other.example.org`
-    # subdomains route like the file model's `-m end .x`. `use_backend` fires only
-    # when a lookup resolved a backend; otherwise it falls through (certbot/ACME,
-    # any fusebox-authored non-tenant backend).
-
+    # B-13: the mount block also runs on the file-model edge
+    # (haproxy_addon_mounts), where fusebox appends its per-domain
+    # use_backend rules after this base config, so the mount still wins.
     # B-5061: add-on path mounts (e.g. https://<core>/agents → the add-on's
     # backend), looked up BEFORE the host maps so the mount wins over core's
     # own host route. Key `<host><path>/` against `<host><mount>/` entries:
@@ -204,7 +197,18 @@ frontend ft_https
     http-request set-header X-Forwarded-Port 443 if is_mount
     http-response deny deny_status 502 if is_mount { res.fhdr(set-cookie) -m reg -i '^\s*{{ haproxy_core_session_cookie }}=' }
     use_backend %[var(txn.mount_be)] if is_mount
+{% endif %}
+{% if haproxy_static_edge | default(false) | bool %}
 
+    # B-602 static edge: route domain → backend via the RUNTIME maps (ops_center
+    # fills them over the stats socket, B-604) instead of assembled per-domain
+    # ACLs. Adding/removing a domain is then a socket op, not a reload; a domainless
+    # project has no entry (fixes the B-600 phantom be_fusebox ACL). Two-tier:
+    # EXACT map first, then a WILDCARD suffix map (`map_end` matches the longest
+    # key that is a suffix of the host) so `*.llf.sh` / `*.other.example.org`
+    # subdomains route like the file model's `-m end .x`. `use_backend` fires only
+    # when a lookup resolved a backend; otherwise it falls through (certbot/ACME,
+    # any fusebox-authored non-tenant backend).
     http-request set-var(txn.tenant_be) req.hdr(host),lower,map({{ haproxy_domains_map }})
     http-request set-var(txn.tenant_be) req.hdr(host),lower,map_end({{ haproxy_domains_wildcard_map }}) if !{ var(txn.tenant_be) -m found }
     use_backend %[var(txn.tenant_be)] if { var(txn.tenant_be) -m found }
