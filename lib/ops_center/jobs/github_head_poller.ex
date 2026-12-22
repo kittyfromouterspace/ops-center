@@ -55,6 +55,8 @@ defmodule OpsCenter.Jobs.GitHubHeadPoller do
     Project
     |> Ash.Query.filter(not is_nil(repo))
     |> Ash.Query.filter(not is_nil(branch))
+    # B-5140: `latest` is not a branch; LatestTag follows those projects.
+    |> Ash.Query.filter(branch != ^OpsCenter.ControlPlane.LatestTag.ref())
     |> SafeRead.read(authorize?: false)
     |> case do
       {:ok, list} -> list

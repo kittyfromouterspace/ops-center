@@ -31,7 +31,7 @@ defmodule OpsCenter.ControlPlane.Changes.PromoteIntentOnReadyArtifact do
     end)
   end
 
-  defp maybe_promote(%{status: :ready, source_ref: ref, project_id: pid, artifact_hash: hash})
+  defp maybe_promote(%{status: :ready, source_ref: ref, project_id: pid, artifact_hash: hash} = artifact)
        when is_binary(ref) and is_binary(hash) and is_binary(pid) do
     case fetch_intent(pid) do
       nil ->
@@ -41,6 +41,14 @@ defmodule OpsCenter.ControlPlane.Changes.PromoteIntentOnReadyArtifact do
         cond do
           intent.desired_version == hash ->
             :already_promoted
+
+          # B-5140: a project following `latest` is pinned (so the DB trigger
+          # holds too); the build of the tag it targets waits for a person's
+          # approval instead of going live.
+          follows_latest?(intent.project_id) ->
+            if intent_target_ref(intent) == ref,
+              do: OpsCenter.ControlPlane.LatestTag.hold(intent, artifact),
+              else: :stale_artifact
 
           # B-192: a pinned project rides artifacts on its own cadence — the
           # operator advances desired_version deliberately (via :update), so a
@@ -99,6 +107,13 @@ defmodule OpsCenter.ControlPlane.Changes.PromoteIntentOnReadyArtifact do
     case Ash.get(Project, project_id, authorize?: false) do
       {:ok, %{system: true}} -> false
       {:ok, %{rollout_strategy: :drain_when_idle}} -> true
+      _ -> false
+    end
+  end
+
+  defp follows_latest?(project_id) do
+    case Ash.get(Project, project_id, authorize?: false) do
+      {:ok, project} -> OpsCenter.ControlPlane.LatestTag.follows?(project)
       _ -> false
     end
   end
