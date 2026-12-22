@@ -244,20 +244,11 @@ defmodule OpsCenter.Release do
     load_app()
 
     Ecto.Migrator.with_repo(OpsCenter.Repo, fn _repo ->
-      sensitive = ~r/_KEY$|_SECRET$|_PASSWORD$|_TOKEN$|_SIGNING_|CLOAK|PRIVATE_KEY/i
-
-      never =
-        ~w(OPS_CENTER_URL VM_CALLBACK_URL RELEASE_COOKIE RELEASE_DISTRIBUTION
-           RELEASE_NODE SERVER_NAME ARTIFACT_HASH CONFIG_HASH HEARTBEAT_TOKEN)
-
       case Ash.read(ContainerBinding, authorize?: false) do
         {:ok, all} ->
-          candidates =
-            Enum.filter(all, fn b ->
-              b.via == :env_file and b.is_active and
-                b.env_var_name not in never and
-                Regex.match?(sensitive, b.env_var_name)
-            end)
+          # B-11: one rule with the mix task; the control plane's own
+          # bindings are never candidates (it issues bundles, fetches none).
+          candidates = OpsCenter.ControlPlane.BundleMigration.candidates(all)
 
           IO.puts("migrate_bindings_to_bundle: #{length(candidates)} binding(s) to flip")
 
@@ -266,8 +257,11 @@ defmodule OpsCenter.Release do
             |> Ash.Changeset.for_update(:update, %{via: :bundle}, authorize?: false)
             |> Ash.update(authorize?: false)
             |> case do
-              {:ok, _} -> IO.puts("  ok [#{b.project_slug}] #{b.env_var_name}")
-              {:error, e} -> IO.puts("  ERR [#{b.project_slug}] #{b.env_var_name}: #{inspect(e)}")
+              {:ok, _} ->
+                IO.puts("  ok [#{b.project_slug}] #{b.env_var_name}")
+
+              {:error, e} ->
+                IO.puts("  ERR [#{b.project_slug}] #{b.env_var_name}: #{error_line(e)}")
             end
           end)
 
@@ -278,6 +272,11 @@ defmodule OpsCenter.Release do
       end
     end)
   end
+
+  # One line per failed flip: the message, not the whole Ash error struct.
+  defp error_line(e) when is_exception(e), do: e |> Exception.message() |> String.replace(~r/\s+/, " ")
+
+  defp error_line(e), do: inspect(e)
 
   # build_agent secret surface (B-076 step 1). Each tuple is
   # `{env_var_read, secret_key, description}`. `service` is "build_agent"
