@@ -6,16 +6,16 @@ everything stack-shaped lives in three places: builder pipeline
 (ops-center-builder), `EnvBuilder` profiles (here), and the guest
 `bin/<slug>` contract (below).
 
-| Stack | Family | Default port | DB engine default | Guest runtime |
-|---|---|---|---|---|
-| `:phoenix` | elixir | 4000 | postgresql | OTP release (unchanged) |
-| `:otp` | elixir | 4000 | postgresql | headless BEAM, heartbeat health |
-| `:laravel` | php | 8080 | mariadb | Alpine phpNN for the PHP pin (fpm+nginx or FrankenPHP) |
-| `:php_plain` | php | 8080 | mariadb | Alpine phpNN for the PHP pin (no framework) |
-| `:flask` | python | 8000 | postgresql | python image, gunicorn |
-| `:nextjs` | node | 3000 | mariadb | node22 musl, `next start` standalone |
-| `:static` | — | 8080 | none | static file server in guest |
-| `:custom` | — | 4000 | by `config["db_engine"]` | BYO builder + contract |
+| Stack | Family | Default port | DB engine default | Guest runtime | Console logs |
+|---|---|---|---|---|---|
+| `:phoenix` | elixir | 4000 | postgresql | OTP release (unchanged) | host only |
+| `:otp` | elixir | 4000 | postgresql | headless BEAM, heartbeat health | host only |
+| `:laravel` | php | 8080 | mariadb | Alpine phpNN for the PHP pin (fpm+nginx or FrankenPHP) | forwarded |
+| `:php_plain` | php | 8080 | mariadb | Alpine phpNN for the PHP pin (no framework) | forwarded |
+| `:flask` | python | 8000 | postgresql | python image, gunicorn | forwarded |
+| `:nextjs` | node | 3000 | mariadb | node22 musl, `next start` standalone | forwarded |
+| `:static` | — | 8080 | none | static file server in guest | forwarded |
+| `:custom` | — | 4000 | by `config["db_engine"]` | BYO builder + contract | forwarded |
 
 **PHP version.** Pin it in the project's `.tool-versions`, like Erlang,
 Elixir and Node: `php 8.3` or `php 8.3.36`. The major.minor version picks
@@ -42,6 +42,13 @@ browser blocks as mixed content.
 
 `:phoenix` is the default every pre-profile project already is; its env
 output is byte-identical to the pre-profile core map.
+
+**Console logs** (B-5179): whether Fusebox sends the VM's serial console to
+the log store. BEAM stacks ship their own logs, so their console stays on the
+host (Fusebox's VM log tail on the host still reads it); for every other stack the console is the
+only log path, so it is forwarded, stripped of ANSI codes and redacted (best
+effort). Override per project with `config["console_logs"]` (`true`/`false`).
+Takes effect at the VM's next start.
 
 ## Env profiles (EnvBuilder)
 

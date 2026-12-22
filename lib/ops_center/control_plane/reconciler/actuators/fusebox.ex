@@ -443,6 +443,28 @@ defmodule OpsCenter.ControlPlane.Reconciler.Actuators.Fusebox do
     |> maybe_put(:artifact_source_slug, project.artifact_source_slug)
     # B-4732: flask entrypoint override (module:attr) for layout checks.
     |> maybe_put(:flask_entry, get_in(project.config || %{}, ["flask_app"]))
+    # B-5179: whether Fusebox forwards this VM's serial console to the log store.
+    |> Keyword.put(:console_logs, console_logs?(project))
+  end
+
+  # Stacks whose app ships its own logs (the BEAM logger handler): their
+  # console would only duplicate them (B-5179).
+  @own_log_stacks [:phoenix, :otp]
+
+  @doc """
+  B-5179: should Fusebox send this project's VM console to the log store?
+  `config["console_logs"]` (true/false or "on"/"off") wins; otherwise off for
+  stacks that ship their own logs (phoenix, otp), on for every other stack,
+  whose console is their only log path. Fusebox strips and redacts forwarded
+  lines (best effort).
+  """
+  @spec console_logs?(map()) :: boolean()
+  def console_logs?(project) do
+    case get_in(project.config || %{}, ["console_logs"]) do
+      v when v in [true, "on", "true"] -> true
+      v when v in [false, "off", "false"] -> false
+      _ -> (project.stack || :phoenix) not in @own_log_stacks
+    end
   end
 
   @doc """
