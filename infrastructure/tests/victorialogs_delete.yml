@@ -1,0 +1,158 @@
+---
+# roles/victorialogs tasks_from delete (B-5166 follow-up). Runs locally
+# against a stub of VictoriaLogs' select + delete API, modelled on v1.55.0:
+#   ansible-playbook -i localhost, -c local tests/victorialogs_delete.yml -e vl_tmp=/tmp/x
+# Run by test/infrastructure/victorialogs_delete_role_test.exs.
+
+- name: Credentials on disk and a VictoriaLogs stub
+  hosts: localhost
+  connection: local
+  gather_facts: false
+  tasks:
+    - name: Store password and delete key, as the role leaves them
+      ansible.builtin.copy:
+        content: "{{ item.content }}"
+        dest: "{{ vl_tmp }}/{{ item.name }}"
+        mode: "0600"
+      loop:
+        - {name: store.password, content: pw-5166}
+        - {name: delete.key, content: k3y-5166}
+      no_log: true
+
+    # Select needs basic auth; /delete/* needs authKey (basic auth alone gets
+    # 401, as on v1.55.0). A filter is "_time:<x> word..."; a line matches
+    # when it contains every word.
+    - name: Start the stub
+      ansible.builtin.shell: |
+        nohup {{ ansible_playbook_python }} - >/dev/null 2>&1 <<'PY' &
+        import base64, http.server, json, urllib.parse
+        lines = ["GenServer terminating bundle_map CANARY-5166",
+                 "proc_lib crash bundle_map CANARY-5166",
+                 "an ordinary line"]
+        def words(f): return [w for w in f.split() if not w.startswith("_time:")]
+        def hits(f): return [l for l in lines if all(w in l for w in words(f))]
+        class H(http.server.BaseHTTPRequestHandler):
+            def reply(self, code, body):
+                self.send_response(code); self.send_header("Content-Type", "application/json"); self.end_headers()
+                self.wfile.write(json.dumps(body).encode())
+            def params(self):
+                u = urllib.parse.urlparse(self.path); q = dict(urllib.parse.parse_qsl(u.query))
+                n = int(self.headers.get("Content-Length") or 0)
+                if n: q.update(dict(urllib.parse.parse_qsl(self.rfile.read(n).decode())))
+                return u.path, q
+            def handle_any(self):
+                global lines
+                path, q = self.params()
+                basic = self.headers.get("Authorization") == "Basic " + base64.b64encode(b"ops_center:pw-5166").decode()
+                if path == "/select/logsql/query":
+                    if not basic: return self.reply(401, {})
+                    return self.reply(200, {"n": str(len(hits(q["query"].split("|")[0])))})
+                if path.startswith("/delete/"):
+                    if q.get("authKey") != "k3y-5166": return self.reply(401, {})
+                    if path == "/delete/run_task" and self.command == "POST":
+                        gone = hits(q["filter"]); lines = [l for l in lines if l not in gone]
+                        return self.reply(200, {"task_id": "1"})
+                    if path == "/delete/active_tasks": return self.reply(200, [])
+                return self.reply(404, {})
+            do_GET = handle_any
+            do_POST = handle_any
+            def log_message(self, *a): pass
+        http.server.HTTPServer(("127.0.0.1", 18766), H).serve_forever()
+        PY
+        echo $!
+      register: stub
+      changed_when: false
+
+    - name: Wait for the stub
+      ansible.builtin.wait_for:
+        port: 18766
+        host: 127.0.0.1
+        timeout: 10
+
+- name: Cases
+  hosts: localhost
+  connection: local
+  gather_facts: false
+  vars:
+    victorialogs_store_listen: 127.0.0.1:18766
+    victorialogs_auth_dir: "{{ vl_tmp }}"
+    victorialogs_auth_user: ops_center
+  tasks:
+    - name: Dry run reports the count and deletes nothing
+      ansible.builtin.include_role:
+        name: victorialogs
+        tasks_from: delete
+      vars:
+        vl_delete_filter: "_time:1h bundle_map"
+
+    - name: Still there after the dry run
+      ansible.builtin.include_tasks: victorialogs_delete_count.yml
+      vars: {filter: "_time:1h bundle_map", want: "2"}
+
+    - name: A filter without _time is refused
+      block:
+        - name: Run without _time
+          ansible.builtin.include_role:
+            name: victorialogs
+            tasks_from: delete
+          vars:
+            vl_delete_filter: "bundle_map"
+            vl_delete_confirm: true
+        - name: Should not get here
+          ansible.builtin.fail:
+            msg: a filter without _time was accepted
+      rescue:
+        - name: Refused for the right reason
+          ansible.builtin.assert:
+            that: "'_time:' in (ansible_failed_result.msg | default(''))"
+
+    - name: More matches than vl_delete_max is refused
+      block:
+        - name: Run over the cap
+          ansible.builtin.include_role:
+            name: victorialogs
+            tasks_from: delete
+          vars:
+            vl_delete_filter: "_time:1h bundle_map"
+            vl_delete_confirm: true
+            vl_delete_max: 1
+        - name: Should not get here
+          ansible.builtin.fail:
+            msg: a delete over vl_delete_max was accepted
+      rescue:
+        - name: Refused for the right reason
+          ansible.builtin.assert:
+            that: "'vl_delete_max' in (ansible_failed_result.msg | default(''))"
+
+    - name: Nothing deleted by the refused runs
+      ansible.builtin.include_tasks: victorialogs_delete_count.yml
+      vars: {filter: "_time:1h bundle_map", want: "2"}
+
+    - name: A confirmed run deletes the matches
+      ansible.builtin.include_role:
+        name: victorialogs
+        tasks_from: delete
+      vars:
+        vl_delete_filter: "_time:1h bundle_map"
+        vl_delete_confirm: true
+
+    - name: The matches are gone
+      ansible.builtin.include_tasks: victorialogs_delete_count.yml
+      vars: {filter: "_time:1h bundle_map", want: "0"}
+
+    - name: Other lines survive
+      ansible.builtin.include_tasks: victorialogs_delete_count.yml
+      vars: {filter: "_time:1h ordinary", want: "1"}
+
+- name: Stop the stub
+  hosts: localhost
+  connection: local
+  gather_facts: false
+  tasks:
+    - name: Kill it
+      ansible.builtin.command: kill {{ hostvars['localhost'].stub.stdout }}
+      changed_when: false
+
+    - name: Done
+      ansible.builtin.debug:
+        msg: victorialogs delete cases behaved as expected

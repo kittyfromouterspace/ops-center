@@ -97,6 +97,35 @@
         - Restart victorialogs
         - Restart victorialogs-insert
 
+    # B-5166 follow-up: the delete API's key. Created once on the host, random,
+    # never overwritten and never copied off it; playbooks/victorialogs-delete.yml
+    # reads it from here at run time.
+    - name: Create the delete key (once)
+      ansible.builtin.shell: |
+        set -eu
+        umask 027
+        openssl rand -hex 32 > {{ victorialogs_auth_dir }}/delete.key
+      args:
+        creates: "{{ victorialogs_auth_dir }}/delete.key"
+      when: victorialogs_delete_enable | bool
+      no_log: true
+      notify: Restart victorialogs
+
+    - name: Delete key permissions
+      ansible.builtin.file:
+        path: "{{ victorialogs_auth_dir }}/delete.key"
+        owner: root
+        group: "{{ victorialogs_group }}"
+        mode: "0640"
+      when: victorialogs_delete_enable | bool
+
+    - name: No delete key while deletion is off
+      ansible.builtin.file:
+        path: "{{ victorialogs_auth_dir }}/delete.key"
+        state: absent
+      when: not (victorialogs_delete_enable | bool)
+      notify: Restart victorialogs
+
     - name: Install systemd service (store)
       template:
         src: victorialogs.service.j2
@@ -170,6 +199,20 @@
         status_code: 200
         timeout: 10
         return_content: false
+      no_log: true
+
+    - name: A delete without the key is refused by the store
+      ansible.builtin.uri:
+        url: "http://{{ victorialogs_store_listen }}/delete/run_task"
+        method: POST
+        body_format: form-urlencoded
+        body: {filter: "_time:1m nothing_should_match_this"}
+        url_username: "{{ victorialogs_auth_user }}"
+        url_password: "{{ victorialogs_auth_password }}"
+        force_basic_auth: true
+        status_code: 401
+        timeout: 10
+      when: victorialogs_delete_enable | bool
       no_log: true
 
 # Syslog plumbing — applies to EVERY VL-participating host (local or remote-only).

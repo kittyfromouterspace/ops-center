@@ -1,0 +1,112 @@
+---
+# B-5166 follow-up: delete log entries that should never have been shipped
+# (a leaked secret, personal data). Entry point:
+# playbooks/victorialogs-delete.yml. Needs victorialogs_delete_enable: true
+# on the store (the role then holds delete.key on the host).
+#
+# Dry run by default: it prints how many entries match on this host and
+# nothing else, never their content. vl_delete_confirm=true deletes them,
+# polls the task until VictoriaLogs reports it done, and asserts that 0
+# entries match afterwards.
+
+- name: The filter is time-bounded
+  ansible.builtin.assert:
+    that:
+      - vl_delete_filter is defined
+      - vl_delete_filter | trim | length > 0
+      - "'_time:' in vl_delete_filter"
+    fail_msg: >-
+      vl_delete_filter must be a LogsQL filter with a _time: bound, e.g.
+      '_time:[2026-12-22T20:15:00Z, 2026-12-22T20:18:00Z] bundle_map'.
+    quiet: true
+
+- name: Read the store password and the delete key on this host
+  ansible.builtin.slurp:
+    src: "{{ victorialogs_auth_dir }}/{{ item }}"
+  loop: [store.password, delete.key]
+  register: vl_delete_creds
+  no_log: true
+
+- name: Count matching entries
+  ansible.builtin.uri:
+    url: "http://{{ victorialogs_store_listen }}/select/logsql/query"
+    method: POST
+    body_format: form-urlencoded
+    body:
+      query: "{{ vl_delete_filter }} | stats count() n"
+    url_username: "{{ victorialogs_auth_user }}"
+    url_password: "{{ vl_delete_creds.results[0].content | b64decode | trim }}"
+    force_basic_auth: true
+    return_content: true
+    timeout: 60
+  register: vl_delete_before
+  check_mode: false
+  no_log: true
+
+- name: Report the count (never the content)
+  ansible.builtin.debug:
+    msg: >-
+      {{ inventory_hostname }}: {{ vl_delete_before.json.n }} log entries match
+      {{ vl_delete_filter }}{{ '' if vl_delete_confirm | bool else ' (dry run: nothing deleted)' }}
+
+- name: Delete
+  when:
+    - vl_delete_confirm | bool
+    - vl_delete_before.json.n | int > 0
+  block:
+    - name: Refuse a delete larger than expected
+      ansible.builtin.assert:
+        that: vl_delete_before.json.n | int <= vl_delete_max | int
+        fail_msg: >-
+          {{ vl_delete_before.json.n }} entries match, more than vl_delete_max
+          ({{ vl_delete_max }}). Narrow the filter, or raise vl_delete_max if
+          that many is really meant.
+        quiet: true
+
+    - name: Start the delete task
+      ansible.builtin.uri:
+        url: "http://{{ victorialogs_store_listen }}/delete/run_task"
+        method: POST
+        body_format: form-urlencoded
+        body:
+          filter: "{{ vl_delete_filter }}"
+          authKey: "{{ vl_delete_creds.results[1].content | b64decode | trim }}"
+        return_content: true
+        timeout: 60
+      register: vl_delete_task
+      no_log: true
+
+    - name: Wait until VictoriaLogs reports no active delete task
+      ansible.builtin.uri:
+        url: >-
+          http://{{ victorialogs_store_listen }}/delete/active_tasks?authKey={{
+          vl_delete_creds.results[1].content | b64decode | trim | urlencode }}
+        method: GET
+        return_content: true
+        timeout: 30
+      register: vl_delete_active
+      until: vl_delete_active.json | length == 0
+      retries: "{{ vl_delete_poll_retries }}"
+      delay: 5
+      no_log: true
+
+    - name: Count again
+      ansible.builtin.uri:
+        url: "http://{{ victorialogs_store_listen }}/select/logsql/query"
+        method: POST
+        body_format: form-urlencoded
+        body:
+          query: "{{ vl_delete_filter }} | stats count() n"
+        url_username: "{{ victorialogs_auth_user }}"
+        url_password: "{{ vl_delete_creds.results[0].content | b64decode | trim }}"
+        force_basic_auth: true
+        return_content: true
+        timeout: 60
+      register: vl_delete_after
+      no_log: true
+
+    - name: Nothing matches any more
+      ansible.builtin.assert:
+        that: vl_delete_after.json.n | int == 0
+        fail_msg: "{{ vl_delete_after.json.n }} entries still match {{ vl_delete_filter }}"
+        success_msg: "{{ inventory_hostname }}: deleted {{ vl_delete_before.json.n }} entries"

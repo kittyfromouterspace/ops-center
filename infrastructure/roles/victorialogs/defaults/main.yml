@@ -22,6 +22,17 @@ victorialogs_insert_state_dir: victoria-logs-insert
 victorialogs_syslog_listen: "{{ wireguard_ip }}:5140"
 victorialogs_data_dir: /var/lib/victoria-logs
 victorialogs_retention: "30d"
+# B-5166 follow-up: VictoriaLogs' delete API (/delete/*) on the STORE only,
+# for removing entries that should never have been shipped (a leaked secret).
+# When true the role creates a random key at {{ victorialogs_auth_dir }}/delete.key
+# on the host (never overwritten, never leaves it); every delete request must
+# carry it. Run deletions with playbooks/victorialogs-delete.yml.
+victorialogs_delete_enable: false
+# playbooks/victorialogs-delete.yml: refuse a delete matching more entries
+# than this; dry run unless vl_delete_confirm is true; poll limit (x5s).
+vl_delete_max: 100
+vl_delete_confirm: false
+vl_delete_poll_retries: 120
 victorialogs_max_disk: "10GB"
 
 # Run a LOCAL VictoriaLogs daemon on this host (true for fc-bridge hosts —
