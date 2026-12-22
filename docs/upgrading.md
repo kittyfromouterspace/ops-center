@@ -44,16 +44,24 @@ No database migrations. The Elixir libraries stay at v1.1.0.
   It needs a builder from v1.1.10 or later: an older builder ignores
   `verify_tag`, and the channel refuses its builds as unverified.
 
-## Unreleased
+## v1.1.22
+
+No migration, nothing to set.
 
 - **One SSH key handling (B-5143):** a private key pasted through a
   single-line form field or with CRLF line endings is now repaired wherever
-  OpsCenter uses it, not only in the build agent: the `latest` tag listing
-  (B-5140), the SSH certificate signer, and on save, so the stored secret is
-  clean too. The logic lives in opscenter-runtime 1.1.3
-  (`OpsCenter.Runtime.SshKey`), which OpsCenter, the build agent, the host
-  agent and the UI now pin. No migration, nothing to set; a key that is
-  already stored broken works as it is.
+  it is used, not only by the build agent: OpsCenter's `latest` tag listing
+  (B-5140, which failed with `Load key: error in libcrypto` on such a key),
+  its SSH certificate signer, and on save, so the stored secret is clean
+  too. The logic lives in opscenter-runtime 1.1.3
+  (`OpsCenter.Runtime.SshKey`), which OpsCenter, the build agent and the
+  host agent now pin. A key that is already stored broken works as it is.
+- **The source tag in package artifacts (B-7):** the build agent writes the
+  nearest tag reachable from the built commit (`git describe --tags
+  --abbrev=0`, without a leading `v`) to `.opscenter/version` in every
+  non-BEAM artifact. An app's start script can read it, e.g.
+  `APP_VERSION=$(cat /opt/app/.opscenter/version)`. No tag, or a tag name
+  outside `[0-9A-Za-z._+-]{1,64}`: no file.
 
 ## v1.1.21
 
