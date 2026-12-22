@@ -10,6 +10,7 @@ defmodule OpsCenter.Infrastructure.LaravelShimTest do
   @shim Path.join(@dir, "laravel.sh")
   @prestart Path.join(@dir, "laravel-prestart.sh")
   @migrate Path.join(@dir, "laravel-migrate.sh")
+  @nginx Path.join(@dir, "laravel-nginx.conf")
 
   test "the shim and its helper files are valid sh" do
     for file <- [@shim, @prestart, @migrate] do
@@ -61,5 +62,55 @@ defmodule OpsCenter.Infrastructure.LaravelShimTest do
 
     [_, stop] = String.split(body, ~r/^  stop\)$/m, parts: 2)
     for pidfile <- started, do: assert(stop =~ pidfile, "stop does not end #{pidfile}")
+  end
+
+  describe "reference nginx.conf (B-5175)" do
+    test "tells PHP every request is https, after the fastcgi_params include" do
+      body = File.read!(@nginx)
+      [_, after_include] = String.split(body, "include /etc/nginx/fastcgi_params;", parts: 2)
+      assert after_include =~ ~r/^\s*fastcgi_param HTTPS on;/m
+    end
+
+    test "takes the client address from X-Forwarded-For, only from the internal ranges" do
+      body = File.read!(@nginx)
+      trusted = Regex.scan(~r/^\s*set_real_ip_from\s+(\S+);/m, body, capture: :all_but_first)
+
+      assert List.flatten(trusted) == ["172.20.0.0/16", "10.80.0.0/16"]
+      assert body =~ ~r/^\s*real_ip_header X-Forwarded-For;/m
+      assert body =~ ~r/^\s*real_ip_recursive on;/m
+    end
+
+    test "matches the shim: project port, public root, fpm on 127.0.0.1:9000, dotfiles denied" do
+      body = File.read!(@nginx)
+      assert body =~ "listen 0.0.0.0:8080"
+      assert body =~ "root /opt/app/public;"
+      assert body =~ "fastcgi_pass 127.0.0.1:9000;"
+      assert body =~ ~r/location ~ \/\\\.\(\?!well-known\)/
+    end
+
+    test "the shim header points to it" do
+      assert File.read!(@shim) =~ "laravel-nginx.conf"
+    end
+
+    @tag :nginx
+    test "nginx accepts it" do
+      case System.find_executable("nginx") do
+        nil ->
+          :ok
+
+        nginx ->
+          tmp = Path.join(System.tmp_dir!(), "b5175-#{System.unique_integer([:positive])}")
+          File.mkdir_p!(tmp)
+
+          conf =
+            @nginx |> File.read!() |> String.replace("/run/nginx.pid", Path.join(tmp, "nginx.pid"))
+
+          path = Path.join(tmp, "nginx.conf")
+          File.write!(path, conf)
+          {out, code} = System.cmd(nginx, ["-t", "-c", path, "-p", tmp], stderr_to_stdout: true)
+          File.rm_rf!(tmp)
+          if code != 0 and not (out =~ "Permission denied"), do: flunk(out)
+      end
+    end
   end
 end

@@ -25,6 +25,21 @@ build agent stages the pin under asdf, so `php` and Composer scripts run the
 pinned version; in the guest, `php` and `php-fpm` point at it, so start
 scripts call `php` and `php-fpm` without a version suffix.
 
+**HTTPS behind HAProxy (PHP).** HAProxy on the hosts terminates TLS and
+balances a project across its VMs on every host, so a request reaches the
+guest as plain HTTP, from the host's bridge gateway or, for a VM on another
+host, from the sending host's WireGuard address. Let the guest's nginx say
+what is true for every request: `fastcgi_param HTTPS on` (after the
+`fastcgi_params` include), and `set_real_ip_from` the installation's internal
+ranges with `real_ip_header X-Forwarded-For` for the client address. Laravel
+then sees https from the first line of the request, also in service
+providers that run before its TrustProxies middleware, and the app needs no
+`TRUSTED_PROXIES` list. The reference is
+`shim-examples/laravel-nginx.conf` (defaults `172.20.0.0/16` and
+`10.80.0.0/16`; adjust them if the inventory uses other ranges). A partial
+`TRUSTED_PROXIES` instead gives `http://` URLs on some requests, which the
+browser blocks as mixed content.
+
 `:phoenix` is the default every pre-profile project already is; its env
 output is byte-identical to the pre-profile core map.
 
