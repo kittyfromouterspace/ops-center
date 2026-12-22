@@ -44,6 +44,22 @@ No database migrations. The Elixir libraries stay at v1.1.0.
   It needs a builder from v1.1.10 or later: an older builder ignores
   `verify_tag`, and the channel refuses its builds as unverified.
 
+## v1.1.24
+
+No migration, nothing to set.
+
+- **Slack incoming webhooks (B-9):** a notification webhook URL on
+  `hooks.slack.com` now gets every notification in Slack's format (text
+  plus one attachment per message: colour, title, fields, footer, time;
+  the page-tier `@ops` mention becomes `<!here>`). Discord URLs get the
+  same messages as before. The fleet default and each project webhook can
+  each be either kind, in the existing settings. One private Slack app with
+  only "Incoming Webhooks" enabled is enough, one URL per channel. Log lines
+  name the kind of webhook, never its URL.
+- **Settings → Notifications** now shows the fleet default as configured
+  when it is stored in the encrypted secret store (it only checked the
+  config before and said NOT SET), and names its kind.
+
 ## v1.1.23
 
 No migration, nothing to set.
