@@ -128,7 +128,9 @@ defmodule OpsCenter.MixProject do
       {:nimble_totp, "~> 1.0"},
       {:eqrcode, "~> 0.2"},
       {:remote_ip, "~> 1.2"},
-      {:ops_center_runtime, github: "kittyfromouterspace/opscenter-runtime", tag: "v1.1.0"}
+      # override: ops_center_ui still pins an older runtime tag; it uses none
+      # of what changed since (B-5143 added OpsCenter.Runtime.SshKey).
+      {:ops_center_runtime, github: "kittyfromouterspace/opscenter-runtime", ref: "dde1ebe", override: true}
     ]
   end
 

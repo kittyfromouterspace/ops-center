@@ -44,6 +44,17 @@ No database migrations. The Elixir libraries stay at v1.1.0.
   It needs a builder from v1.1.10 or later: an older builder ignores
   `verify_tag`, and the channel refuses its builds as unverified.
 
+## Unreleased
+
+- **One SSH key handling (B-5143):** a private key pasted through a
+  single-line form field or with CRLF line endings is now repaired wherever
+  OpsCenter uses it, not only in the build agent: the `latest` tag listing
+  (B-5140), the SSH certificate signer, and on save, so the stored secret is
+  clean too. The logic lives in opscenter-runtime 1.1.3
+  (`OpsCenter.Runtime.SshKey`), which OpsCenter, the build agent, the host
+  agent and the UI now pin. No migration, nothing to set; a key that is
+  already stored broken works as it is.
+
 ## v1.1.21
 
 No migration. Builder and host agent carry only the version change.
