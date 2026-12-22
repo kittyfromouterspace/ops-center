@@ -70,7 +70,7 @@ case "$1" in
   services)
     # Started by `daemon`, with the bundle in the environment.
     cd /opt/app
-    php-fpm84 --nodaemonize --fpm-config /opt/app/php-fpm.conf &
+    php-fpm --nodaemonize --fpm-config /opt/app/php-fpm.conf &
     echo $! > /run/app-fpm.pid
     keep_running /run/app-horizon.pid php artisan horizon
     keep_running /run/app-schedule.pid php artisan schedule:work
