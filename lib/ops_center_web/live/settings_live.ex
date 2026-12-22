@@ -271,7 +271,7 @@ defmodule OpsCenterWeb.SettingsLive do
             {if @default_webhook_kind == :slack, do: "Slack", else: "Discord"}
           </span>
           <span :if={!@default_webhook_kind} class="text-xs text-base-content/50 ml-2">
-            Set DISCORD_WEBHOOK_URL env var (a Discord or Slack webhook URL)
+            A Discord or Slack webhook URL: env var DISCORD_WEBHOOK_URL, or the encrypted secret discord / DISCORD_WEBHOOK_OPS
           </span>
         </:field>
         <:field label="Channels">
