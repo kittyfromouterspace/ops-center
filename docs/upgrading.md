@@ -46,15 +46,23 @@ No database migrations. The Elixir libraries stay at v1.1.0.
 
 ## v1.1.26
 
-No migration, nothing to set. Core is unchanged; this release carries
-builder and host fixes.
+No migration, nothing to set.
 
-- **Laravel builds find `php` again (B-5157):** Alpine 3.21's `php84`
+- **Laravel builds find `php` (B-5157):** Alpine 3.21's `php84`
   package installs only `php84`; the `php` command comes from `php83`. The
   build agent's toolchain failed at `php composer-setup.php` (`:enoent`).
   The builder now links `/usr/local/bin/php` to `php84`, and fusebox links
   `usr/bin/php -> php84` inside the guest image, so `php artisan ...` works
   in Laravel guests. An existing `php` is never replaced.
+- **No more binding-migration errors at control-plane start (B-11):** on
+  every release start, `bin/migrate` tried to move the control plane's own
+  sensitive bindings (signing secrets, `CLOAK_KEYS`, `DB_PASSWORD`,
+  `GITHUB_WEBHOOK_SECRET` and others) to bundle delivery. The control plane
+  issues bundles rather than fetching one, so each update was rolled back
+  and logged as a long error, 8 per start. It now leaves the issuer's own
+  bindings alone; the release step and
+  `mix opscenter.migrate_bindings_to_bundle` share one candidate rule, and a
+  real failure logs one short line.
 
 ## v1.1.25
 
