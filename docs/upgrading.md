@@ -44,6 +44,25 @@ No database migrations. The Elixir libraries stay at v1.1.0.
   It needs a builder from v1.1.10 or later: an older builder ignores
   `verify_tag`, and the channel refuses its builds as unverified.
 
+## v1.1.27
+
+No migration, nothing to set.
+
+- **PHP version from `.tool-versions` (B-5158):** PHP projects can pin
+  `php 8.3` (or `8.3.36`) in `.tool-versions`. 8.2, 8.3 and 8.4 are
+  available on Alpine 3.21/3.22; without a pin, builds use 8.4. The pin
+  selects Alpine's `phpNN` packages for the build and the guest, and Alpine
+  sets the patch level. The build agent stages PHP (and Node, for projects
+  with a `package.json`) through the runtime's asdf toolchain, which now
+  writes real `node` and `php` shims; the guest's `php` and `php-fpm` links
+  follow the installed `phpNN`. Needs opscenter-runtime v1.1.4. See
+  `docs/profiles.md`.
+- **Sandboxed PHP builds load their extensions (B-5160):** the build sandbox
+  binds only named `/etc` paths, so PHP found no `/etc/phpNN/conf.d` and ran
+  without extensions (Composer: "phar extension is missing"). The sandbox now
+  binds `/etc/php82` to `/etc/php85` read-only; the rest of `/etc` stays
+  hidden.
+
 ## v1.1.26
 
 No migration, nothing to set.
