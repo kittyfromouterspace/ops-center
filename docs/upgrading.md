@@ -44,6 +44,44 @@ No database migrations. The Elixir libraries stay at v1.1.0.
   It needs a builder from v1.1.10 or later: an older builder ignores
   `verify_tag`, and the channel refuses its builds as unverified.
 
+## v1.1.29
+
+No migration. Builder and host should be updated together, as with every
+release.
+
+- **Next.js stack works end to end (B-12):**
+  - With Prisma, the artifact carries `prisma/schema.prisma`,
+    `prisma/migrations` and the Prisma CLI. The reference shim migrates with
+    `node node_modules/prisma/build/index.js migrate deploy`, because the guest
+    has no `npx`. Projects with their own `bin/<app>` should do the same.
+  - The bundled `queue-worker.ts` keeps Prisma external, so it loads the
+    engine from the artifact. The reference shim starts and stops it.
+  - `NEXT_PUBLIC_*` keys in the project's plain config are passed to
+    `npm run build`. They are inlined into the client bundle and ship to
+    every browser: never put a secret there.
+  - The builder refuses a build whose Prisma engines do not include
+    `linux-musl-openssl-3.0.x`, the guest's platform. Such a build used to
+    fail at runtime on the first query. Fix: install `openssl` on the build
+    machine, or add the target to `binaryTargets`.
+- **A new VM's network interface is no longer pruned (B-5173):**
+  - The tap cleanup counts VMs that are still starting as owners, and
+    deletes a tap only after it has been unowned on two consecutive passes.
+    One pass could delete a starting VM's tap, which then booted with no
+    network.
+  - A failed drive or NIC setup now stops the start (`:vm_config_failed`)
+    instead of booting a broken VM.
+  - A missing bridge or tap step returns a named error instead of crashing.
+- **VM serial logs (B-5174):** fusebox now uses Firecracker's
+  `serial_out_path`, so each VM's serial console is written to its log (it was not before).
+- **Release unpacking hardened (B-5171):**
+  - Long-name and pax header data is capped at 1 MiB.
+  - Malformed pax records return `:bad_header`.
+  - A corrupt gzip stream returns `:bad_gzip`.
+- **Laravel behind TLS termination (B-5175):** a new reference
+  `shim-examples/laravel-nginx.conf` sets `fastcgi_param HTTPS on` and takes
+  the client IP from the proxy networks, so Laravel builds `https` URLs
+  without `TRUSTED_PROXIES`.
+
 ## v1.1.28
 
 No migration. Optional: `victorialogs_delete_enable` (see below).
