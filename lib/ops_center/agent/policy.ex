@@ -236,15 +236,6 @@ defmodule OpsCenter.Agent.Policy do
     :run_project_query
   ]
 
-  # Bounded lakehouse-corpus query (B-5133). Its own class for the same
-  # reason as @db_query_mcp_tools — it reads live corpus data (Silver/Gold
-  # rows), not ops_center metadata — separately revocable, never folded
-  # into @read_only_mcp_tools. Exposed on /mcp but gated by the
-  # LakehouseQuery Ash policy (DbQueryAccess, same confinement rule).
-  @lakehouse_query_mcp_tools [
-    :lakehouse_query
-  ]
-
   # Incident post-mortem review (2026-12-10). Its own class: it WRITES — it
   # publishes a series write-up, dismisses a series, and files follow-up tickets
   # — but it is not an operator control-plane write and not admin-gated. The
@@ -461,9 +452,6 @@ defmodule OpsCenter.Agent.Policy do
   @doc "Read-only tenant-DB query tools (admin-gated by the ProjectQuery resource policy)."
   def db_query_mcp_tools, do: @db_query_mcp_tools
 
-  @doc "Bounded lakehouse-corpus query tools (DbQueryAccess-gated by the LakehouseQuery resource policy)."
-  def lakehouse_query_mcp_tools, do: @lakehouse_query_mcp_tools
-
   @doc "Incident post-mortem review write tools (contract-gated by the IncidentReview resource)."
   def review_mcp_tools, do: @review_mcp_tools
 
@@ -498,7 +486,6 @@ defmodule OpsCenter.Agent.Policy do
         @memory_write_mcp_tools ++
         @operator_write_mcp_tools ++
         @db_query_mcp_tools ++
-        @lakehouse_query_mcp_tools ++
         @review_mcp_tools ++
         @dispatch_mcp_tools ++
         @propose_mcp_tools ++ @finding_mcp_tools ++ @mission_mcp_tools ++ @claim_mcp_tools ++ @verdict_mcp_tools
@@ -517,7 +504,6 @@ defmodule OpsCenter.Agent.Policy do
       tool_name in @memory_write_mcp_tools -> :write
       tool_name in @operator_write_mcp_tools -> :write
       tool_name in @db_query_mcp_tools -> :db_query
-      tool_name in @lakehouse_query_mcp_tools -> :lakehouse_query
       tool_name in @review_mcp_tools -> :review
       tool_name in @dispatch_mcp_tools -> :dispatch
       tool_name in @propose_mcp_tools -> :propose
