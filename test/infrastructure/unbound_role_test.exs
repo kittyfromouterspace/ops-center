@@ -108,9 +108,7 @@ defmodule OpsCenter.Infrastructure.UnboundRoleTest do
 
       fact = task("Note whether the install is only simulated")
       assert fact["ansible.builtin.set_fact"]["unbound_install_simulated"] =~ "ansible_check_mode"
-
-      assert fact["ansible.builtin.set_fact"]["unbound_install_simulated"] =~
-               "unbound_pkg is changed"
+      assert fact["ansible.builtin.set_fact"]["unbound_install_simulated"] =~ "unbound_pkg is changed"
     end
 
     test "systemd tasks on unbound are skipped while the install is only simulated" do

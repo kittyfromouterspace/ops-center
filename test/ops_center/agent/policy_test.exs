@@ -63,7 +63,6 @@ defmodule OpsCenter.Agent.PolicyTest do
             :forbidden,
             :write,
             :db_query,
-            :lakehouse_query,
             :dispatch,
             :propose,
             :finding,

@@ -10,9 +10,7 @@ defmodule OpsCenter.Domain.QueryAudit do
 
   ## Writer
 
-  Two writers: the `run_project_query` action and the `lakehouse_query`
-  action (B-5133, lakehouse corpus reads against the same audit shape).
-  Nothing else writes this table.
+  Single writer: the `run_project_query` action. Nothing else writes this table.
 
   ## Retention
 
