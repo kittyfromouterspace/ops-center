@@ -31,7 +31,7 @@ defmodule OpsCenterWeb.SettingsLive do
          system_api_key_status: load_system_api_key_status(current_user),
          fleet_api_keys: fleet_api_keys,
          last_login_by_user: last_login_by_user,
-         discord_webhook_configured: discord_webhook_configured?()
+         default_webhook_kind: default_webhook_kind()
        )
        |> assign_addons()}
     else
@@ -259,16 +259,19 @@ defmodule OpsCenterWeb.SettingsLive do
     </div>
 
     <div :if={@active_tab == :notifications}>
-      <.dossier_card title="Discord Notifications" subtitle="webhook-based alerting">
+      <.dossier_card title="Notifications" subtitle="Discord or Slack webhooks">
         <:field label="Default Webhook">
           <span class={[
             "badge badge-sm",
-            if(@discord_webhook_configured, do: "badge-success", else: "badge-warning")
+            if(@default_webhook_kind, do: "badge-success", else: "badge-warning")
           ]}>
-            {if @discord_webhook_configured, do: "CONFIGURED", else: "NOT SET"}
+            {if @default_webhook_kind, do: "CONFIGURED", else: "NOT SET"}
           </span>
-          <span :if={!@discord_webhook_configured} class="text-xs text-base-content/50 ml-2">
-            Set DISCORD_WEBHOOK_URL env var
+          <span :if={@default_webhook_kind} class="text-xs text-base-content/50 ml-2">
+            {if @default_webhook_kind == :slack, do: "Slack", else: "Discord"}
+          </span>
+          <span :if={!@default_webhook_kind} class="text-xs text-base-content/50 ml-2">
+            Set DISCORD_WEBHOOK_URL env var (a Discord or Slack webhook URL)
           </span>
         </:field>
         <:field label="Channels">
@@ -280,7 +283,7 @@ defmodule OpsCenterWeb.SettingsLive do
         </:field>
         <:field label="Fallback">
           <span class="text-xs text-base-content/50">
-            Projects with their own Discord webhook URL use that instead
+            Projects with their own webhook URL (Discord or Slack) use that instead
           </span>
         </:field>
       </.dossier_card>
@@ -651,10 +654,12 @@ defmodule OpsCenterWeb.SettingsLive do
     GitHubClient.configured?()
   end
 
-  defp discord_webhook_configured? do
-    case Application.get_env(:ops_center, :discord_webhook_url) do
-      url when is_binary(url) and url != "" -> true
-      _ -> false
+  # The fleet default wherever it is stored (config or the encrypted secret
+  # store), as its kind only: the URL is the credential (B-9).
+  defp default_webhook_kind do
+    case OpsCenter.Agent.DiscordNotifier.default_webhook_url() do
+      nil -> nil
+      url -> OpsCenter.Agent.WebhookPayload.kind(url)
     end
   end
 end

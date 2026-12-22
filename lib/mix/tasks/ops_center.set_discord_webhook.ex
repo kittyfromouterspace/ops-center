@@ -1,8 +1,9 @@
 defmodule Mix.Tasks.OpsCenter.SetDiscordWebhook do
-  @shortdoc "Set Discord webhook URL for a project"
+  @shortdoc "Set a project's notification webhook URL (Discord or Slack)"
 
   @moduledoc """
-  Set the Discord webhook URL for a project.
+  Set the notification webhook URL for a project: a Discord webhook or a
+  Slack incoming webhook (messages are sent in the URL's format).
 
   ## Usage
 
@@ -11,6 +12,7 @@ defmodule Mix.Tasks.OpsCenter.SetDiscordWebhook do
   ## Example
 
       mix ops_center.set_discord_webhook example_app https://discord.com/api/webhooks/...
+      mix ops_center.set_discord_webhook example_app https://hooks.slack.com/services/...
   """
   use Mix.Task
 
@@ -27,7 +29,7 @@ defmodule Mix.Tasks.OpsCenter.SetDiscordWebhook do
             # Stored encrypted (OpsCenter.Agent.ProjectWebhook), never on the project row.
             case OpsCenter.Agent.ProjectWebhook.put(project, url) do
               :ok ->
-                Mix.shell().info("Set Discord webhook for #{project.name} (#{project.slug})")
+                Mix.shell().info("Set notification webhook for #{project.name} (#{project.slug})")
 
               {:error, reason} ->
                 Mix.shell().error("Failed to update: #{inspect(reason)}")

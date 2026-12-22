@@ -3418,7 +3418,7 @@ defmodule OpsCenterWeb.MissionLive do
           </div>
           <div class="form-control lg:col-span-2">
             <label class="label">
-              <span class="label-text uppercase text-xs tracking-wider">Discord Webhook URL</span>
+              <span class="label-text uppercase text-xs tracking-wider">Webhook URL (Discord or Slack)</span>
             </label>
             <input
               type="url"
@@ -3428,7 +3428,7 @@ defmodule OpsCenterWeb.MissionLive do
               placeholder={
                 if @discord_webhook_configured?,
                   do: "•••• set (stored encrypted) — leave blank to keep",
-                  else: "https://discord.com/api/webhooks/..."
+                  else: "https://discord.com/api/webhooks/... or https://hooks.slack.com/services/..."
               }
               class="input input-bordered input-sm font-mono"
             />

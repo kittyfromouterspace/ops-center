@@ -1,17 +1,22 @@
 defmodule OpsCenter.Agent.DiscordNotifier do
   @moduledoc """
-  Unified Discord notification system.
+  Unified webhook notification system: Discord, or Slack incoming webhooks.
 
-  Sends notifications via Discord webhooks for:
+  Sends notifications via webhooks for:
   - Deploy/build status updates (build started, deploy completed/failed)
   - Monitoring alerts and recoveries
   - Agent analysis findings
 
   Uses project-specific webhook URL when available, otherwise falls back
   to the system-wide default configured via DISCORD_WEBHOOK_URL.
+
+  Messages are built as Discord bodies; a webhook URL on hooks.slack.com gets
+  them in Slack's format instead (B-9, `OpsCenter.Agent.WebhookPayload`). The
+  setting names still say "discord": either kind of URL goes in them.
   """
 
   alias OpsCenter.Agent.ProjectWebhook
+  alias OpsCenter.Agent.WebhookPayload
   alias OpsCenter.Domain.Project
   # --- Deploy / Build Notifications ---
   alias OpsCenter.Domain.Secret
@@ -399,20 +404,27 @@ defmodule OpsCenter.Agent.DiscordNotifier do
     send_webhook(webhook_url, %{embeds: [embed]})
   end
 
+  # Every notification is built as a Discord body; a Slack incoming webhook
+  # gets it translated (B-9, `WebhookPayload`). Log lines name the kind,
+  # never the URL: the URL is the credential.
   defp send_webhook(url, body) do
+    kind = WebhookPayload.kind(url)
+    payload = WebhookPayload.for_url(url, body)
+    http_opts = Application.get_env(:ops_center, :webhook_http_opts, [])
+
     Task.Supervisor.start_child(OpsCenter.TaskSupervisor, fn ->
-      case Req.post(url, json: body, receive_timeout: 10_000) do
+      case Req.post(url, [json: payload, receive_timeout: 10_000] ++ http_opts) do
         {:ok, %{status: status}} when status in 200..299 ->
           :ok
 
         {:ok, %{status: 429}} ->
-          Logger.warning("Discord webhook rate limited")
+          Logger.warning("Notification webhook (#{kind}) rate limited")
 
         {:ok, %{status: status, body: resp_body}} ->
-          Logger.warning("Discord webhook failed: status=#{status} body=#{inspect(resp_body)}")
+          Logger.warning("Notification webhook (#{kind}) failed: status=#{status} body=#{inspect(resp_body)}")
 
         {:error, reason} ->
-          Logger.warning("Discord webhook request failed: #{inspect(reason)}")
+          Logger.warning("Notification webhook (#{kind}) request failed: #{inspect(reason)}")
       end
     end)
   end
