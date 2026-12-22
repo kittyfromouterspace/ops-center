@@ -44,6 +44,45 @@ No database migrations. The Elixir libraries stay at v1.1.0.
   It needs a builder from v1.1.10 or later: an older builder ignores
   `verify_tag`, and the channel refuses its builds as unverified.
 
+## v1.1.28
+
+No migration. Optional: `victorialogs_delete_enable` (see below).
+
+- **Secrets never reach a crash report (B-5166):** a crashed process prints
+  its state, last message, exit reason and, in a supervisor report, its start
+  arguments. Elixir keeps that raw report next to its text, and both log
+  handlers shipped `inspect(report)`, so a fusebox VM process that failed to
+  start shipped its project's secret bundle to the log store.
+  - Fusebox and the control plane now install a redaction filter as the first
+    `:logger` primary filter. It strips sensitive keys (`bundle_map`,
+    `env_content`, `boot_token`, `token`, `password`, `ciphers`, ...) and, in
+    the control plane, any key named like a secret env var.
+  - The VictoriaLogs handlers ship the translated text, not the raw report.
+  - `VM.Instance` drops the bundle from its state once it is in the rootfs.
+- **Delete log entries that should never have been shipped:** set
+  `victorialogs_delete_enable: true` and apply `refresh-victorialogs.yml`.
+  Each host's store gets the delete API, protected by a key the role creates
+  on the host. The insert frontend never gets it. Then run
+  `playbooks/victorialogs-delete.yml` with a `_time:`-bounded LogsQL filter:
+  - a dry run by default, which prints only counts;
+  - `-e vl_delete_confirm=true` deletes the matches, refuses more than
+    `vl_delete_max` (100) per host, and checks that nothing matches after.
+- **Non-BEAM projects get no cluster overlay (B-5167):** only Phoenix/OTP
+  projects, or projects with `use_cluster_ip`, get a VXLAN bridge and
+  cluster IP. Other stacks, such as Laravel, Next.js and Flask, start with
+  neither. In Ansible mode a bridge the inventory never created stopped
+  their VMs (`link-master ... Device does not exist`). Provisioning no longer
+  gives such projects a `network_id`.
+- **Safe symlinks in release archives (B-5164, B-5165):**
+  - The builder refuses links that leave the release tree at packaging time,
+    and makes links relative to the link's own folder (`public/storage` and
+    others pointed to the wrong place).
+  - Fusebox unpacks releases with its own `Fusebox.SafeTar` instead of
+    `:erl_tar`. It resolves link targets from the link's folder, so in-tree
+    `..` links work. It refuses absolute or escaping links, paths with `..`,
+    hardlinks to anything not unpacked from the archive, and devices.
+  - Builder and host must be on v1.1.28 together.
+
 ## v1.1.27
 
 No migration, nothing to set.
