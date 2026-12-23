@@ -82,6 +82,19 @@ defmodule OpsCenter.Environments.GoLive do
     end
   end
 
+  @doc "The newest go_live proposal for a source project still waiting or approved, or nil."
+  @spec pending(String.t()) :: AgentActionProposal.t() | nil
+  def pending(source_slug) do
+    AgentActionProposal
+    |> Ash.Query.filter(
+      tool_name == @tool and scope_key == ^"environments/#{source_slug}" and
+        status in [:awaiting_approval, :approved]
+    )
+    |> Ash.Query.sort(inserted_at: :desc)
+    |> Ash.Query.limit(1)
+    |> Ash.read_one!(authorize?: false)
+  end
+
   @doc "Apply every go_live proposal a person approved."
   @spec apply_approved() :: :ok
   def apply_approved do

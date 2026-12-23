@@ -39,3 +39,18 @@ B-5260 (PR #123).
 Plan derivation (slug, domains, config rewrite, binding plan, warnings),
 request validation and proposal shape, worker idempotency and refusals,
 checklist verdicts, wizard flow (render, edit, submit → proposal).
+
+## Decisions during the build
+
+- **Who approves (owner, 2026-12-23): the requester may approve.** Ops
+  Center authors the `go_live` proposal and records the requester in
+  `tool_args.requested_by`, as it does for release rollouts, so one person
+  can request and approve. Only a person's approval applies it; a policy
+  auto-approval never does.
+- Provisioning is not part of applying the proposal. It stays the existing
+  break-glass step on the new project's mission page; the readiness
+  checklist says so.
+- The wizard lives on its own page, `/missions/:slug/environments`, not in
+  the mission page. The switch's missing side links there for fleet
+  operators, and an untagged project shows a small "set up test / live"
+  link.
