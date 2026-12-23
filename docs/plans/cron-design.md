@@ -130,15 +130,19 @@ jobs:
 - **Time zones.** Each spec has a time zone (project default, then UTC).
   Slots are computed in that zone; DST gaps and repeats follow the usual cron
   rule (a 02:30 job runs once on both DST days). Needs a tz database dep.
-- **Catch-up after an outage.** `catch_up: none` (default) or `latest`: when
-  the scheduler was down, run only the most recent missed slot, if it is
-  younger than `catch_up_window`. Never a burst of every missed slot.
+- **Catch-up after an outage.** A per-cron toggle, set over MCP/UI:
+  `catch_up: none` (default, missed slots are recorded as `skipped_missed`)
+  or `latest`: when the scheduler was down, run only the most recent missed
+  slot, if it is younger than `catch_up_window`. Never a burst of every
+  missed slot.
 - **Trigger secret (A).** A generated per-project secret, bound to the app as
   an env var (`OPSCENTER_CRON_TOKEN`, bundle or env file), sent as
   `Authorization: Bearer`. A project that already has its own secret can
   name that binding and header instead, so it needs no code change. Calls go
-  to VM addresses directly, never through the public edge, so the edge can
-  refuse `/…cron…` paths from outside if the app wants that.
+  to VM addresses directly, never through the public edge. **The public edge
+  refuses the declared paths of every kind A cron by default** (HAProxy
+  rules generated from the cron rows, visible on `/drift`); a per-cron
+  `public: true` opts out.
 - **Timeouts.** Per cron, bounded (HTTP default 60 s, command default 300 s,
   max 1 h); an overrun is recorded and alerted.
 - **Logs.** Each run writes one structured line to VictoriaLogs
@@ -200,13 +204,13 @@ it is what makes Laravel's scheduler central with no code.
   `php artisan schedule:run`, remove `schedule:work` from the shim; jobs with
   `onOneServer()` keep working (the lock is simply uncontested).
 
-## Open questions
+## Decisions (owner, 2026-12-23)
 
-1. Source of truth: repository file from the start, or MCP/UI first and the
-   file in phase 3?
-2. Default catch-up: `none` (safer for reminders) or `latest`?
-3. Should the edge block cron paths from outside by default for kind A
-   projects?
-4. Is command execution (phase 4) acceptable at all, or should Laravel apps
-   stay on `schedule:work` + check-ins?
-5. Retention for `CronRun` rows (proposal: 30 days; content lives in logs).
+1. **Source of truth:** MCP/UI first. `set_cron`/`delete_cron` and the Crons
+   tab ship in phase 1; the repository file stays phase 3.
+2. **Missed runs:** a per-cron config toggle (`catch_up: none | latest`),
+   default `none`.
+3. **Edge:** cron paths are blocked from the public internet by default.
+4. **Commands in the VM (phase 4) are required**, not optional: Laravel and
+   other command-shaped jobs depend on it.
+5. **Retention:** `CronRun` rows kept 30 days; content lives in logs.
