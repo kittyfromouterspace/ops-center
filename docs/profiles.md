@@ -80,6 +80,9 @@ vars are stack-agnostic and always present):
     `prisma/migrations` and the Prisma CLI. The guest has no `npx`, so the
     reference shim migrates with
     `node node_modules/prisma/build/index.js migrate deploy`.
+  - The project ships its own `bin/<slug>` and `bin/migrate`: the artifact
+    copies the repository's `bin/` with its modes (builder, B-12). Start from
+    `shim-examples/nextjs.sh`; the host runs `bin/migrate` as its own file.
   - The builder refuses a build whose Prisma engines do not include
     `linux-musl-openssl-3.0.x` (the guest's platform).
 - **flask**: `PYTHONUNBUFFERED=1`, `PORT`, `DATABASE_URL` with the

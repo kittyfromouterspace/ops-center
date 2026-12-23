@@ -6,6 +6,9 @@
 #   queue worker at dist/queue-worker.js.
 # The guest has nodejs but no npm, so there is no npx: run the CLI with node.
 # PORT/NODE_ENV/DATABASE_URL arrive via /etc/app.env.
+# Ship it as bin/<slug> in the repository (the builder copies bin/ into the
+# artifact). The host runs `sh /opt/app/bin/migrate` as a separate file and
+# never `bin/<slug> migrate`: put the `migrate)` branch below into bin/migrate.
 case "$1" in
   migrate)
     set -a; [ -f /etc/app.env ] && . /etc/app.env; set +a
