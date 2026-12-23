@@ -94,7 +94,7 @@ defmodule OpsCenter.Infrastructure.GitHubProvisioner do
 
   Returns `{:ok, %{deploy_key: {:kept | :created, id}, webhook: {:kept |
   :updated | :created, id} | :skipped, previous_keys: [id], removed_keys: [id],
-  other_keys: [%{id, title, read_only}], binding: :ok | {:elsewhere, service,
+  other_keys: [%{id, title, read_only}], binding: :ok | :activated | {:elsewhere, service,
   key}}}`, `{:error, :github_not_connected}`, `{:error, {:not_github, repo}}`
   or `{:error, {step, reason}}`.
   """
@@ -357,6 +357,13 @@ defmodule OpsCenter.Infrastructure.GitHubProvisioner do
       nil ->
         case bind_deploy_key_for_build_agent(slug) do
           :ok -> :ok
+          {:error, reason} -> {:error, reason}
+        end
+
+      %{secret_service: ^slug, secret_key: "deploy_ssh_key", is_active: false} = binding ->
+        # B-34: a staged binding waits for its value; setup just stored it.
+        case Ash.update(binding, %{is_active: true}, action: :update, authorize?: false) do
+          {:ok, _} -> :activated
           {:error, reason} -> {:error, reason}
         end
 

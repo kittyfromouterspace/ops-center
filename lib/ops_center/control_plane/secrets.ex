@@ -413,17 +413,40 @@ defmodule OpsCenter.ControlPlane.Secrets do
   @spec reseal_for_replica(String.t(), String.t(), String.t(), String.t() | nil) :: :ok
   def reseal_for_replica(slug, artifact_hash, server_name, config_hash \\ nil)
       when is_binary(slug) and is_binary(artifact_hash) and is_binary(server_name) do
+    # B-34: apply_config reseals and then restarts the app, both inside the
+    # reconciler dispatch's transaction. The VM re-fetches before that
+    # transaction commits, so the reseal commits on its own first.
+    caller_in_txn? = OpsCenter.Repo.in_transaction?()
+
+    result =
+      outside_transaction(fn ->
+        own_txn? = caller_in_txn? and not OpsCenter.Repo.in_transaction?()
+        do_reseal_for_replica(slug, artifact_hash, server_name, config_hash, own_txn?)
+      end)
+
+    case result do
+      :ok ->
+        :ok
+
+      {:error, reason} ->
+        Logger.warning("Secrets.reseal_for_replica failed slug=#{slug} server=#{server_name} reason=#{inspect(reason)}")
+
+        :ok
+    end
+  end
+
+  defp do_reseal_for_replica(slug, artifact_hash, server_name, config_hash, own_txn?) do
     case VmBootToken.delivery_tokens_for_replica(slug, artifact_hash, server_name, authorize?: false) do
       {:ok, []} ->
         :ok
 
       {:ok, rows} ->
-        Enum.each(rows, &reseal_row(&1, config_hash))
+        Enum.each(rows, &reseal_row(&1, config_hash, own_txn?))
         :ok
 
       {:error, reason} ->
         Logger.warning(
-          "Secrets.reseal_for_replica read failed slug=#{slug} server=#{server_name} reason=#{inspect(reason)}"
+          "Secrets.reseal_for_replica read failed slug=#{slug} server=#{server_name} own_txn=#{own_txn?} reason=#{inspect(reason)}"
         )
 
         :ok
@@ -453,11 +476,14 @@ defmodule OpsCenter.ControlPlane.Secrets do
     end
   end
 
-  defp reseal_row(%VmBootToken{} = row, config_hash) do
+  # own_txn?: the write commits on its own, before the caller's transaction
+  # ends (B-34). false inside a transaction means a VM restarted in that
+  # transaction can still read the previous bundle.
+  defp reseal_row(%VmBootToken{} = row, config_hash, own_txn?) do
     with {:ok, sealed, bundle} <- rebuild_sealed_bundle(row, config_hash),
          {:ok, _} <- VmBootToken.reseal(row, %{sealed_bundle: sealed}, authorize?: false) do
       Logger.info(
-        "Secrets.reseal_for_replica slug=#{row.slug} server=#{row.server_name} vm=#{row.vm_name} hash=#{short(row.artifact_hash)} keys=#{map_size(bundle)}"
+        "Secrets.reseal_for_replica slug=#{row.slug} server=#{row.server_name} vm=#{row.vm_name} hash=#{short(row.artifact_hash)} keys=#{map_size(bundle)} own_txn=#{own_txn?}"
       )
 
       :ok
