@@ -1,0 +1,13 @@
+# Mailpit SMTP frontend — managed by Ansible (B-25).
+# Guests dial their local fc-bridge gateway; this forwards to the one Mailpit
+# container on {{ mailpit_host }} (locally, or over wg0 from the other hosts).
+frontend ft_mailpit_smtp
+    bind {{ fc_bridge_ip }}:{{ mailpit_smtp_port }}
+    mode tcp
+    default_backend be_mailpit_smtp
+
+backend be_mailpit_smtp
+    mode tcp
+    option tcp-check
+    default-server inter 10s fall 3 rise 2
+    server mailpit {{ hostvars[mailpit_host]['fc_bridge_ip'] }}:{{ mailpit_direct_smtp_port }} check

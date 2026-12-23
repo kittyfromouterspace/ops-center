@@ -208,6 +208,13 @@ table inet filter {
         ip saddr { {{ nftables_mesh_cidr }}, 127.0.0.1, {{ fc_bridge_subnet }} } tcp dport {{ nftables_mariadb_direct_port }} accept
         ip saddr { {{ nftables_mesh_cidr }}, 127.0.0.1, {{ fc_bridge_subnet }} } tcp dport {{ nftables_redis_proxy_port }} accept
         ip saddr { {{ nftables_mesh_cidr }}, 127.0.0.1, {{ fc_bridge_subnet }} } tcp dport {{ nftables_redis_direct_port }} accept
+{% if nftables_mailpit_enabled | default(false) | bool %}
+        # Mailpit test-mail catcher (B-25): guests on this host send to the
+        # local HAProxy SMTP frontend; only compute hosts' frontends reach the
+        # container's direct port (over wg0). The UI is loopback, never opened.
+        iifname "fc-bridge" ip saddr {{ fc_bridge_subnet }} tcp dport {{ nftables_mailpit_smtp_port }} accept
+        ip saddr { {{ groups['compute'] | map('extract', hostvars) | map(attribute='wireguard_ip') | list | join(', ') }} } tcp dport {{ nftables_mailpit_direct_port }} accept
+{% endif %}
     }
 
     chain forward {

@@ -1,0 +1,83 @@
+---
+# B-3118 pattern: a host with `mailpit_enabled: false` only gets the
+# retirement tasks; `end_host` then skips the rest of THIS play.
+- name: Retire Mailpit on this host
+  ansible.builtin.include_tasks: retire.yml
+  when: not (mailpit_enabled | bool)
+
+- name: Stop here when Mailpit is retired
+  ansible.builtin.meta: end_host
+  when: not (mailpit_enabled | bool)
+
+- name: Check that the Mailpit host is a compute host
+  ansible.builtin.assert:
+    that:
+      - mailpit_host in groups['compute']
+    fail_msg: "mailpit_host ({{ mailpit_host }}) must be one of groups['compute']"
+
+- name: Create the Mailpit data directory
+  ansible.builtin.file:
+    path: "{{ mailpit_data_dir }}"
+    state: directory
+    owner: root
+    group: root
+    mode: "0700"
+  when: inventory_hostname == mailpit_host
+
+- name: Pull the Mailpit image
+  containers.podman.podman_image:
+    name: "{{ mailpit_image }}"
+  when: inventory_hostname == mailpit_host
+
+- name: Create the Mailpit quadlet
+  ansible.builtin.template:
+    src: mailpit.container.j2
+    dest: "/etc/containers/systemd/{{ mailpit_container_name }}.container"
+    owner: root
+    group: root
+    mode: "0644"
+  notify: Restart mailpit container
+  when: inventory_hostname == mailpit_host
+
+- name: Start Mailpit
+  ansible.builtin.systemd:
+    daemon_reload: true
+    name: "{{ mailpit_container_name }}.service"
+    state: started
+    enabled: true
+  when: inventory_hostname == mailpit_host
+
+# The other compute hosts: a container left from an earlier mailpit_host.
+- name: Remove a Mailpit quadlet from a former Mailpit host
+  ansible.builtin.file:
+    path: "/etc/containers/systemd/{{ mailpit_container_name }}.container"
+    state: absent
+  register: mailpit_former_unit
+  when: inventory_hostname != mailpit_host
+
+- name: Stop Mailpit on a former Mailpit host
+  ansible.builtin.systemd:
+    daemon_reload: true
+    name: "{{ mailpit_container_name }}.service"
+    state: stopped
+  failed_when: false
+  when:
+    - inventory_hostname != mailpit_host
+    - mailpit_former_unit is changed
+
+- name: Create the HAProxy services directory
+  ansible.builtin.file:
+    path: /etc/haproxy/services.d
+    state: directory
+    owner: fusebox
+    group: fusebox
+    mode: "0775"
+
+- name: Deploy the Mailpit SMTP frontend
+  ansible.builtin.template:
+    src: mailpit-haproxy.cfg.j2
+    dest: /etc/haproxy/services.d/mailpit.cfg
+    owner: fusebox
+    group: fusebox
+    mode: "0644"
+  notify: Reassemble and reload haproxy
