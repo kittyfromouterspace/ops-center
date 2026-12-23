@@ -436,6 +436,16 @@ defmodule OpsCenter.Domain.FleetControl do
       run fn input, _context -> link_environments(input.arguments) end
     end
 
+    action :refresh_test_from_live, :string do
+      description "File an approval to refresh a test project's database from its live project, anonymised (B-5264). project: the test or the live slug of a linked pair. Refused unless both are MySQL/MariaDB, use separate databases, and the rules (.opscenter/anonymise.yml of live's build) cover every personal column. Nothing changes until a person approves it on /approvals; then live is dumped (from a replica when there is one) into a scratch database, anonymised, verified and swapped into test, and test's migrations run."
+
+      argument :project, :string,
+        allow_nil?: false,
+        description: "Slug of the test or live project."
+
+      run fn input, context -> refresh_test_from_live(input.arguments, context.actor) end
+    end
+
     action :promote_to_live, :string do
       description "File an approval to move a live project to a build its test project ran healthily (B-5262). version: a build hash or unique prefix; omitted, test's newest. Refused when the build never converged on test, or when live lacks a secret test has (or has it inactive). Nothing changes until a person approves it on /approvals; then live is repinned to that build. Rolling back is promoting an older build."
 
@@ -1399,6 +1409,14 @@ defmodule OpsCenter.Domain.FleetControl do
 
       {:error, message} ->
         {:error, message}
+    end
+  end
+
+  defp refresh_test_from_live(%{project: slug}, actor) do
+    with {:ok, project} <- fetch_project(slug),
+         {:ok, proposal} <- OpsCenter.Environments.Refresh.request(project, actor) do
+      {:ok,
+       "filed for approval on /approvals (proposal #{proposal.id}): #{proposal.proposed_action} Test's data changes only once a person approves it."}
     end
   end
 

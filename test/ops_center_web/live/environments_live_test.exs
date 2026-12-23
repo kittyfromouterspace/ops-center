@@ -166,4 +166,26 @@ defmodule OpsCenterWeb.EnvironmentsLiveTest do
       assert has_element?(view, ~s{[data-candidate="#{hash}"] button[disabled]})
     end
   end
+
+  describe "refresh panel" do
+    test "a linked pair shows the refresh panel with the coverage verdict", %{conn: conn} do
+      t = test_project!()
+
+      l =
+        Factory.create!(:project, %{
+          slug: "shop",
+          name: "Shop",
+          domain: "shop.example.org",
+          domains: []
+        })
+
+      {:ok, _} = Environments.link(t.slug, l.slug)
+
+      {:ok, view, _} = live(conn, ~p"/missions/shop_test/environments")
+      assert has_element?(view, "[data-refresh]")
+      # No build with rules yet: the button is disabled and says why.
+      assert has_element?(view, "[data-refresh] button[disabled]")
+      assert render(view) =~ "Refresh test from live"
+    end
+  end
 end

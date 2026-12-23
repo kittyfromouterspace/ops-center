@@ -26,6 +26,7 @@ defmodule OpsCenter.ControlPlane.Reconciler.Actuators.FuseboxMigrateGateDbTest d
   import OpsCenter.Factory
 
   alias OpsCenter.ControlPlane.Reconciler.Actuators.Fusebox, as: Actuator
+  alias OpsCenter.Domain.ProjectIntent
   alias OpsCenter.Domain.ReplicaState
 
   @target "cd5ebdd097cbf0e1a2b3c4d5e6f708192a3b4c5d6e7f8091a2b3c4d5e6f70819"
@@ -88,5 +89,32 @@ defmodule OpsCenter.ControlPlane.Reconciler.Actuators.FuseboxMigrateGateDbTest d
        %{project: project, s1: s1, intent: intent} do
     replica!(project, s1, "default", @older, [])
     assert Actuator.run_migrations?(project, s1, intent, "default") == true
+  end
+
+  describe "B-5264: a one-shot migration request" do
+    test "wins over a healthy migrated peer", %{project: project, s1: s1, s2: s2, intent: intent} do
+      replica!(project, s1, "default", @target, migrations_pending: 0)
+      requested = Map.put(intent, :migrate_requested_at, DateTime.utc_now())
+
+      refute Actuator.run_migrations?(project, s2, intent, "default")
+      assert Actuator.run_migrations?(project, s2, requested, "default")
+    end
+
+    test "is consumed by the first start that honours it", %{project: project} do
+      {:ok, intent} =
+        ProjectIntent
+        |> Ash.Changeset.for_create(:create, %{project_id: project.id, desired_version: @target}, authorize?: false)
+        |> Ash.create()
+
+      {:ok, intent} = ProjectIntent.request_migrations(intent, authorize?: false)
+      assert %DateTime{} = intent.migrate_requested_at
+
+      assert :consumed = Actuator.consume_migration_request(intent)
+
+      assert Ash.get!(ProjectIntent, intent.id, authorize?: false).migrate_requested_at ==
+               nil
+
+      assert :none = Actuator.consume_migration_request(%{intent | migrate_requested_at: nil})
+    end
   end
 end

@@ -33,18 +33,23 @@ defmodule OpsCenter.Anonymise do
         Application.get_env(:ops_center, :anonymise_schema_reader, &mariadb_schema/1)
       end)
 
+    with {:ok, running} <- running_rules(project),
+         {:ok, columns} <- schema(read_schema, project) do
+      {:ok, Map.put(running, :coverage, Coverage.check(columns, running.rules))}
+    end
+  end
+
+  @doc """
+  B-5264: the parsed rules of the build `project` runs, with that build's
+  hash and the rules' digest, or `{:error, reason, message}`.
+  """
+  @spec running_rules(map()) :: {:ok, map()} | {:error, reason(), String.t()}
+  def running_rules(project) do
     with :ok <- mariadb?(project),
          {:ok, version} <- running_version(project),
          {:ok, text} <- rules_text(project, version),
-         {:ok, rules} <- parse(text),
-         {:ok, columns} <- schema(read_schema, project) do
-      {:ok,
-       %{
-         coverage: Coverage.check(columns, rules),
-         rules: rules,
-         version: version,
-         digest: Rules.digest(text)
-       }}
+         {:ok, rules} <- parse(text) do
+      {:ok, %{rules: rules, version: version, digest: Rules.digest(text)}}
     end
   end
 

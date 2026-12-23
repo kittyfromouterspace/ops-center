@@ -115,4 +115,16 @@ defmodule OpsCenter.Domain.FleetControlEnvironmentsTest do
       assert {:error, _} = run(:promote_to_live, %{project: t.slug}, admin)
     end
   end
+
+  describe "refresh_test_from_live" do
+    test "users are refused; an unlinked project is refused with a reason", %{
+      admin: admin,
+      user: user
+    } do
+      lone = Factory.create!(:project, %{stack: :laravel})
+      assert {:error, %Forbidden{}} = run(:refresh_test_from_live, %{project: lone.slug}, user)
+      assert {:error, error} = run(:refresh_test_from_live, %{project: lone.slug}, admin)
+      assert Exception.message(error) =~ "linked"
+    end
+  end
 end
