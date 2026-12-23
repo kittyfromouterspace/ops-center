@@ -165,7 +165,8 @@ defmodule OpsCenter.Ticketing.Sync do
         attrs =
           %{
             title: inbound[:title],
-            body: inbound[:body],
+            # B-32: drop our own footer, or the next push appends another.
+            body: OpsCenter.Ticketing.Footer.strip(inbound[:body]),
             provider_status: inbound[:provider_status],
             provider_updated_at: DateTime.utc_now()
           }

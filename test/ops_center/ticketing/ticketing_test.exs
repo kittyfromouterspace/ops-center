@@ -5,6 +5,7 @@ defmodule OpsCenter.TicketingTest do
   the coding-agent service-client seam pattern via `:ticketing_http_opts`).
   """
   use OpsCenter.DataCase, async: false
+  use Oban.Testing, repo: OpsCenter.Repo
 
   alias OpsCenter.Factory
   alias OpsCenter.Planning.BacklogItem
@@ -332,6 +333,66 @@ defmodule OpsCenter.TicketingTest do
       assert reloaded.provider_status == "closed"
       # External "closed" must NOT auto-ship the internal ticket.
       assert reloaded.status == :open
+    end
+
+    # B-32: an inbound refresh carries back the footer the outbound push
+    # appended. Writing it into the body and pushing again grew one footer
+    # per poll (15 min), and looped non-stop with a webhook.
+    test "inbound strips the OpsCenter footer and does not push back out" do
+      Factory.create!(:project, %{slug: "demo"})
+      item = create_item(%{body: "## What\n\nThe widget breaks."})
+
+      {:ok, item} =
+        BacklogItem.apply_ticket_sync(
+          item,
+          %{ticket_provider: :jira, external_key: "ENG-7", sync_state: :synced},
+          authorize?: false
+        )
+
+      Repo.delete_all(Oban.Job)
+
+      echoed =
+        Jira.adf_to_text(Jira.text_to_adf("#{item.body}\n\n---\nOpsCenter #{item.number}\n"))
+
+      assert :ok = Sync.apply_inbound(%{external_key: "ENG-7", title: item.title, body: echoed})
+
+      refute_enqueued(worker: TicketSyncWorker, args: %{backlog_item_id: item.id})
+      reloaded = Ash.get!(BacklogItem, item.id, authorize?: false)
+      assert reloaded.body == "## What\n\nThe widget breaks."
+    end
+
+    test "inbound strips footers that already piled up" do
+      Factory.create!(:project, %{slug: "demo"})
+      item = create_item(%{body: "Body"})
+
+      {:ok, _} =
+        BacklogItem.apply_ticket_sync(
+          item,
+          %{ticket_provider: :github, external_key: "acme/widgets#42", sync_state: :synced},
+          authorize?: false
+        )
+
+      piled =
+        "Body\n\n---\nOpsCenter #{item.number}\n\n\n---\nOpsCenter #{item.number} · superseded by B-9\n"
+
+      assert :ok = Sync.apply_inbound(%{external_key: "acme/widgets#42", body: piled})
+      assert Ash.get!(BacklogItem, item.id, authorize?: false).body == "Body"
+    end
+
+    test "a body that merely mentions OpsCenter keeps its text" do
+      Factory.create!(:project, %{slug: "demo"})
+      item = create_item(%{body: "Body"})
+
+      {:ok, _} =
+        BacklogItem.apply_ticket_sync(
+          item,
+          %{ticket_provider: :jira, external_key: "ENG-8", sync_state: :synced},
+          authorize?: false
+        )
+
+      text = "See OpsCenter B-12 for context.\n\n---\nnot a footer"
+      assert :ok = Sync.apply_inbound(%{external_key: "ENG-8", body: text})
+      assert Ash.get!(BacklogItem, item.id, authorize?: false).body == text
     end
 
     test "unknown external key is ignored" do

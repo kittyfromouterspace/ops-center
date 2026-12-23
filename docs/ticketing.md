@@ -50,6 +50,10 @@ TICKET_GITHUB_REPOS='{"my-app":"your-org/my-app"}'
   `provider_status` only — internal status is **never** auto-flipped,
   because external "closed" can mean wontfix and shipping is an
   OpsCenter decision (`ship_backlog_item`).
+- **Inbound never pushes back.** An inbound refresh (webhook or poll)
+  strips OpsCenter's own `OpsCenter B-NNN` footer from the body and does
+  not enqueue an outbound push, so a refresh can't echo or grow the
+  footer (B-32).
 - **Claims stay local.** Advisory leases are OpsCenter-internal;
   optionally mirror assignee later (not v1).
 

@@ -103,14 +103,7 @@ defmodule OpsCenter.Ticketing.Providers.GitHub do
   defp outbound_state(%{status: status}) when status in [:shipped, :superseded], do: "closed"
   defp outbound_state(_item), do: "open"
 
-  defp outbound_body(item) do
-    """
-    #{item.body}
-
-    ---
-    OpsCenter #{item.number}#{item.superseded_by && " · superseded by #{item.superseded_by}"}
-    """
-  end
+  defp outbound_body(item), do: OpsCenter.Ticketing.Footer.render(item)
 
   defp ref_from({:ok, body}, _item) do
     {:ok,
