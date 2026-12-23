@@ -47,8 +47,9 @@ defmodule OpsCenter.ReadRepoReadsTest do
 
   test "traffic page reads split: history through ReadRepo, writes and maintenance on Repo" do
     s = src("traffic/store.ex")
-    # One place decides history vs fresh (Store.fresh_cutoff/2).
-    assert s =~ "ReadRepo.query!"
+    # One place decides history vs fresh (Store.fresh_cutoff/2): read/3.
+    assert fun_body(s, "fresh_cutoff") =~ "Map.fetch!(@fresh_s, grain)"
+    assert s =~ "if side == :history, do: OpsCenter.ReadRepo, else: Repo"
 
     for f <-
           ~w(replace_bucket fold_hour fold_day ensure_partitions ensure_day_partition drop_expired) do

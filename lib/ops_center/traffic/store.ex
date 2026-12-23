@@ -336,8 +336,10 @@ defmodule OpsCenter.Traffic.Store do
   # `sql` is built only in this module, from `table/1` (fixed map) and literal
   # clauses; every value is a $n parameter.
   # sobelow_skip ["SQL.Query"]
-  defp read(:history, sql, params), do: OpsCenter.ReadRepo.query!(sql, params)
-  defp read(:fresh, sql, params), do: Repo.query!(sql, params)
+  defp read(side, sql, params) do
+    repo = if side == :history, do: OpsCenter.ReadRepo, else: Repo
+    repo.query!(sql, params)
+  end
 
   @doc """
   Rows of `kinds` for one project (or every project when `slug` is nil) in
