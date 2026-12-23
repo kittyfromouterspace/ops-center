@@ -42,10 +42,12 @@ defmodule OpsCenter.Jobs.CronRunner do
   # A run is "in flight" (blocks an overlapping slot, owns its row) for its
   # timeout plus this much; after that it is presumed dead.
   @grace_s 60
-  @failover_reasons [:econnrefused, :ehostunreach, :enetunreach, :nxdomain, :econnreset]
+  # Only errors that prove the request never reached the app. A reset or a
+  # closed connection can come after the app got the request, so they are
+  # final: running a job twice is worse than one recorded failure (B-21 review).
+  @failover_reasons [:econnrefused, :ehostunreach, :enetunreach, :nxdomain]
   @failover_statuses [502, 503]
   @error_max 500
-  @body_excerpt 200
 
   @doc "The job for one slot; unique on (cron, slot, trigger) for two days."
   @spec job(String.t(), DateTime.t(), :schedule | :catch_up | :manual) :: Oban.Job.changeset()
@@ -221,7 +223,7 @@ defmodule OpsCenter.Jobs.CronRunner do
       run.slot_at,
       result[:http_status],
       result[:replica],
-      result[:excerpt] || result[:error]
+      result[:error]
     )
 
     if cron.retry and result.status in [:failed, :timeout, :no_replica] and attempt < 3,
@@ -276,17 +278,13 @@ defmodule OpsCenter.Jobs.CronRunner do
            error: "HTTP #{status} from every replica tried"
          })}
 
-      {:ok, %{status: status} = resp} when status in 200..299 ->
-        {:final, Map.merge(base, %{status: :succeeded, http_status: status, excerpt: excerpt(resp.body)})}
+      # The response body is never kept: an app may echo personal data, and
+      # these lines are shipped to VictoriaLogs (B-21 review, GDPR).
+      {:ok, %{status: status}} when status in 200..299 ->
+        {:final, Map.merge(base, %{status: :succeeded, http_status: status})}
 
-      {:ok, %{status: status} = resp} ->
-        {:final,
-         Map.merge(base, %{
-           status: :failed,
-           http_status: status,
-           error: "HTTP #{status}",
-           excerpt: excerpt(resp.body)
-         })}
+      {:ok, %{status: status}} ->
+        {:final, Map.merge(base, %{status: :failed, http_status: status, error: "HTTP #{status}"})}
 
       {:error, %{reason: :timeout}} ->
         {:final, Map.merge(base, %{status: :timeout, error: "no answer within #{cron.timeout_s}s"})}
@@ -298,10 +296,6 @@ defmodule OpsCenter.Jobs.CronRunner do
         {:final, Map.merge(base, %{status: :failed, error: "transport: #{Exception.message(e)}"})}
     end
   end
-
-  defp excerpt(body) when is_binary(body), do: body |> String.slice(0, @body_excerpt) |> String.replace(~r/\s+/, " ")
-
-  defp excerpt(_), do: nil
 
   defp bound(nil), do: nil
   defp bound(msg), do: String.slice(msg, 0, @error_max)

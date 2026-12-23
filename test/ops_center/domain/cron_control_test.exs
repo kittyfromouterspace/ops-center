@@ -138,6 +138,64 @@ defmodule OpsCenter.Domain.CronControlTest do
     refute msg =~ "no active binding"
   end
 
+  # B-21 review: the edge rule needs a deny key; a non-public cron that can't
+  # have one would be silently public, so it is refused.
+  test "set_cron refuses a non-public cron whose path can't be denied at the edge", %{
+    admin: a,
+    project: p
+  } do
+    assert {:error, err} =
+             run(
+               :set_cron,
+               %{project: p.slug, name: "j", schedule: "* * * * *", path: "/api/a%20b"},
+               a
+             )
+
+    assert inspect(err) =~ "edge"
+    assert cron_named(p, "j") == nil
+
+    assert {:ok, _} =
+             run(
+               :set_cron,
+               %{
+                 project: p.slug,
+                 name: "j",
+                 schedule: "* * * * *",
+                 path: "/api/a%20b",
+                 public: true
+               },
+               a
+             )
+  end
+
+  test "set_cron accepts a path with a query string", %{admin: a, project: p} do
+    assert {:ok, _} =
+             run(
+               :set_cron,
+               %{project: p.slug, name: "q", schedule: "* * * * *", path: "/api/cron/q?n=5"},
+               a
+             )
+  end
+
+  # B-21 review: the edge does not normalise /../, so the trigger secret is the
+  # real control; a non-public cron without one gets a warning.
+  test "set_cron warns when a non-public cron has no secret_env", %{admin: a, project: p} do
+    assert {:ok, msg} =
+             run(:set_cron, %{project: p.slug, name: "n", schedule: "* * * * *", path: "/x"}, a)
+
+    assert msg =~ "WARNING"
+    assert msg =~ "secret_env"
+
+    assert {:ok, msg} =
+             run(
+               :set_cron,
+               %{project: p.slug, name: "o", schedule: "* * * * *", path: "/y", public: true},
+               a
+             )
+
+    refute msg =~ "secret_env"
+  end
+
   test "an unknown project is refused", %{admin: a} do
     assert {:error, err} =
              run(:set_cron, %{project: "nope", name: "j", schedule: "* * * * *", path: "/x"}, a)

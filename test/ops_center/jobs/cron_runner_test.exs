@@ -17,7 +17,6 @@ defmodule OpsCenter.Jobs.CronRunnerTest do
   alias OpsCenter.Jobs.CronRunner
 
   require Ash.Query
-  require Logger
 
   setup do
     Application.put_env(:ops_center, :cron_http_opts, plug: {Req.Test, CronRunner})
@@ -270,6 +269,87 @@ defmodule OpsCenter.Jobs.CronRunnerTest do
     cron = cron!(ctx.project)
     Ash.destroy!(cron, authorize?: false)
     assert :ok = perform_job(CronRunner, args(cron))
+  end
+
+  # B-21 review: a reset can arrive after the app already got the request, so
+  # failing over could run the job twice.
+  test "does not fail over on a connection reset: the request may have reached the app", ctx do
+    replica!(ctx.project, server!(), "172.20.1.11")
+
+    replica!(ctx.project, server!(), "172.20.1.12", %{
+      last_heartbeat_at: DateTime.shift(DateTime.utc_now(), second: -10)
+    })
+
+    cron = cron!(ctx.project)
+    me = self()
+
+    stub(fn conn ->
+      send(me, {:hit, conn.host})
+      Req.Test.transport_error(conn, :econnreset)
+    end)
+
+    assert :ok = perform_job(CronRunner, args(cron))
+    assert_received {:hit, _}
+    refute_received {:hit, _}
+    assert [%{status: :failed}] = runs(cron)
+  end
+
+  test "a closed connection is final too", ctx do
+    replica!(ctx.project, server!(), "172.20.1.11")
+
+    replica!(ctx.project, server!(), "172.20.1.12", %{
+      last_heartbeat_at: DateTime.shift(DateTime.utc_now(), second: -10)
+    })
+
+    cron = cron!(ctx.project)
+    me = self()
+
+    stub(fn conn ->
+      send(me, {:hit, conn.host})
+      Req.Test.transport_error(conn, :closed)
+    end)
+
+    assert :ok = perform_job(CronRunner, args(cron))
+    assert_received {:hit, _}
+    refute_received {:hit, _}
+  end
+
+  test "a path with a query string is called with its query", ctx do
+    replica!(ctx.project, server!(), "172.20.1.11")
+    cron = cron!(ctx.project, %{path: "/api/cron/cleanup?batch=50"})
+    me = self()
+
+    stub(fn conn ->
+      send(me, {:req, conn.request_path, conn.query_string})
+      Plug.Conn.send_resp(conn, 200, "ok")
+    end)
+
+    assert :ok = perform_job(CronRunner, args(cron))
+    assert_received {:req, "/api/cron/cleanup", "batch=50"}
+  end
+
+  # B-21 review (GDPR): an app may echo records in its answer. The body never
+  # goes into the log line (shipped to VictoriaLogs) nor into the run row.
+  test "no response body in the log line or the run row, on success or failure", ctx do
+    replica!(ctx.project, server!(), "172.20.1.11")
+    Logger.put_module_level(CronRunner, :info)
+    on_exit(fn -> Logger.delete_module_level(CronRunner) end)
+
+    for {status, name} <- [{200, "ok-run"}, {500, "fail-run"}] do
+      cron = cron!(ctx.project, %{name: name})
+
+      stub(fn conn ->
+        Plug.Conn.send_resp(conn, status, "member jane.doe@example.org diet:vegan")
+      end)
+
+      log = capture_log([level: :info], fn -> perform_job(CronRunner, args(cron)) end)
+
+      refute log =~ "jane.doe", "body text in the log line for HTTP #{status}"
+      refute log =~ "vegan"
+      [run] = runs(cron)
+      refute to_string(run.error) =~ "jane.doe"
+      assert run.http_status == status
+    end
   end
 
   test "writes one structured log line per run", ctx do
