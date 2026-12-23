@@ -147,7 +147,26 @@ defmodule OpsCenterWeb.Api.MetricsIngestControllerTest do
     assert json_response(conn, 413)
   end
 
+  # B-5199: OpsCenter.RateLimiter (Hammer :ets, :fix_window) counts per window
+  # div(now_ms, scale), aligned to the clock. Time left in the current one:
+  defp ms_left_in_window(now_ms, scale), do: scale - rem(now_ms, scale)
+
+  # Sleep into the next window when the current one has less than `min_ms`
+  # left, so a burst of pushes cannot straddle two windows.
+  defp await_window_room(scale, min_ms) do
+    left = ms_left_in_window(System.system_time(:millisecond), scale)
+    if left < min_ms, do: Process.sleep(left + 20)
+  end
+
+  test "ms_left_in_window/2 matches Hammer's clock-aligned windows" do
+    assert ms_left_in_window(120_000, 60_000) == 60_000
+    assert ms_left_in_window(179_999, 60_000) == 1
+    assert ms_left_in_window(125_500, 60_000) == 54_500
+  end
+
   test "more than 3 pushes per grant per minute are throttled", %{conn: conn} do
+    await_window_room(60_000, 5_000)
+
     token = grant(slug(), "server4")
     body = payload([%{name: "users_total", kind: :gauge, value: 1}])
 
