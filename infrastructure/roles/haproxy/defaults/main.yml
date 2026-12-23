@@ -114,7 +114,7 @@ haproxy_edge_denied_paths:
   # localhost), never through the edge; its bearer is shared across projects.
   - /runtime-upgrade
 # /api/internal is served through the public edge only to fleet machines:
-# every inventory host's ansible_host, every fc_bridge_subnet, the mesh CIDR
+# every inventory host's ansible_host and floating_ip, every fc_bridge_subnet, the mesh CIDR
 # and loopback, plus haproxy_internal_api_extra_sources. Turn it off only when
 # internal callers reach the edge through a proxy that hides their address and
 # you cannot list that proxy's ranges.
