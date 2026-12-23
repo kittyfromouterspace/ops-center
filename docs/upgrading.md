@@ -44,6 +44,62 @@ No database migrations. The Elixir libraries stay at v1.1.0.
   It needs a builder from v1.1.10 or later: an older builder ignores
   `verify_tag`, and the channel refuses its builds as unverified.
 
+## v1.1.34
+
+No migration. Builder and host should be updated together, as with every
+release. Nothing changes on a host until you opt in to Mailpit.
+
+- **Mailpit, a test-mail catcher for guests (#107, B-25). Opt-in, off by
+  default:**
+  - Enable it with `mailpit_enabled: true` (role `mailpit`) and
+    `nftables_mailpit_enabled: true` (role `nftables`).
+  - Then run `--tags nftables` first and `--tags mailpit` second, one host at
+    a time. Check `--list-tasks` first.
+  - One container runs on `mailpit_host` (default: the first compute host).
+  - Guests on every compute host send to their local bridge gateway, port
+    1025, with any login.
+  - The UI listens only on loopback of `mailpit_host`; reach it with an SSH
+    tunnel.
+  - It is for test data only. See `docs/infrastructure.md` (Mailpit).
+  - To retire it, set `mailpit_enabled: false`. The data directory is kept.
+- **`setup_github`, an admin MCP tool (#106, B-24):**
+  - It sets up, or checks, a project's read-only deploy key and its push
+    webhook, through the GitHub account connected under Settings. That
+    account must be admin on the repo.
+  - It is safe to run again: a key or hook that is already there is kept.
+  - It works for projects provisioned before GitHub was connected.
+  - Keys added by hand are listed in the result and never removed. Remove
+    them on GitHub once a build has cloned with the new key.
+  - With the webhook on (the default), a push to the project's branch starts
+    a build and deploy. Use `webhook: false` to skip it.
+  - To rotate: run `rotate_key: true`, build once, then run
+    `prune_previous: true`. The two together are refused, because the build
+    agent still needs the previous key until it reloads.
+  - First provisioning goes through the same code. It now works with
+    `git@github.com:o/r.git` and `https://github.com/o/r` repos, which it
+    passed to the API raw before.
+- **GitHub webhook deliveries match the repo URL (#106, B-24):**
+  - `VerifyGitHubWebhook` and the webhook controller find the project by
+    owner/repo in any URL form, ignoring case. If that fails, they fall back
+    to slug == repo name.
+  - Before, a project whose repo is a URL and whose slug differs from the
+    repo name got 401 on every delivery.
+- **Jira sends an issue type on create (#109, B-28):**
+  - `TICKET_JIRA_ISSUE_TYPE` is optional; the default is `Task`.
+  - Jira Cloud rejects a create without one, so every outbound create failed
+    with 400 before.
+  - Set the variable if your Jira projects have no `Task` type.
+- **Inbound ticket refreshes no longer push back (#113, B-32):**
+  - An inbound refresh (webhook or poll) strips OpsCenter's own
+    `OpsCenter B-NNN` footer from the body.
+  - It does not enqueue an outbound push, so the footer can no longer echo
+    or grow.
+- **The sidebar footer shows the running release (#110, B-5229):**
+  - The label reads `v1.1.34 · <commit>` for a signed-in user.
+  - When the commit or tag is unknown, it shows the artifact hash or `dev`.
+  - It comes from the running artifact, not from the release channel's last
+    rollout.
+
 ## v1.1.33
 
 No migration. Builder and host should be updated together, as with every
