@@ -240,6 +240,8 @@ defmodule OpsCenter.Domain.Project do
       # B-2479: record the write (names only) on the insight timeline.
       change {OpsCenter.Insight.Changes.EmitChange, kind: :config}
       change MaterializeCompositionAfterProject
+      # B-36: a provisioned project's new names get a certificate request.
+      change OpsCenter.Domain.Changes.RequestCertificates
     end
 
     # B-5043: marks one of the platform's own projects and sets where it is

@@ -25,6 +25,7 @@ defmodule OpsCenter.Jobs.CertExpiryCheck do
   use Oban.Worker, queue: :default, max_attempts: 1
 
   alias OpsCenter.Domain.CertificateStatus
+  alias OpsCenter.Jobs.IssueCertificate
   alias OpsCenter.Monitoring.PublicEndpointProbe
   alias OpsCenter.Monitoring.TlsProbe
 
@@ -60,10 +61,21 @@ defmodule OpsCenter.Jobs.CertExpiryCheck do
   defp check_and_record(domain, slug, prev) do
     now = DateTime.utc_now()
 
-    case TlsProbe.check(domain) do
+    probe = Application.get_env(:ops_center, :cert_probe_fun, &TlsProbe.check/1)
+
+    case probe.(domain) do
       {:ok, not_after, issuer} ->
         write(domain, slug, not_after, issuer, now, nil)
         :ok
+
+      # B-36: we serve another certificate for this name (HAProxy's default
+      # when none was ever issued). Its expiry says nothing about this name,
+      # so record none, and request one: IssueCertificate waits for DNS and
+      # its unique window keeps a 6-hourly re-request from piling up.
+      {:error, {:name_mismatch, _} = reason} ->
+        write(domain, slug, nil, nil, now, inspect(reason))
+        IssueCertificate.request(domain, slug)
+        :error
 
       {:error, reason} ->
         # Carry the previous expiry forward. A transient failure must not erase
