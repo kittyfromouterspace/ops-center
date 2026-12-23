@@ -54,7 +54,12 @@ release. Nothing changes on a host until you opt in to Mailpit.
   - Enable it with `mailpit_enabled: true` (role `mailpit`) and
     `nftables_mailpit_enabled: true` (role `nftables`).
   - Then run `--tags nftables` first and `--tags mailpit` second, one host at
-    a time. Check `--list-tasks` first.
+    a time, with the same `--limit` for both. Check `--list-tasks` first:
+    `--tags nftables` can also match the security and firewall plays, which
+    include a voter's ruleset.
+  - Afterwards, on every compute host, the HAProxy stats socket
+    (`show stat`) should list `be_mailpit_smtp` as UP. On hosts other than
+    `mailpit_host`, that check covers the path over wg0 to port 1026.
   - One container runs on `mailpit_host` (default: the first compute host).
   - Guests on every compute host send to their local bridge gateway, port
     1025, with any login.
