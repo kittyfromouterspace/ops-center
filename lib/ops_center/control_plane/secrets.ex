@@ -80,7 +80,11 @@ defmodule OpsCenter.ControlPlane.Secrets do
           expires_at: expires
         }
 
-        case VmBootToken.create(attrs, authorize?: false) do
+        # B-16: committed on its own, never inside the caller's transaction.
+        # The reconciler's dispatch holds one transaction across the whole
+        # actuation, Fusebox RPC included; a row inserted inside it is
+        # invisible to the VM's bundle fetch until that RPC returns.
+        case outside_transaction(fn -> VmBootToken.create(attrs, authorize?: false) end) do
           {:ok, row} ->
             Logger.info(
               "Secrets.issue_boot_token slug=#{project.slug} server=#{server_name} vm=#{vm_name} hash=#{short(artifact_hash)} keys=#{map_size(bundle)} expires_in=#{ttl}s"
@@ -100,6 +104,53 @@ defmodule OpsCenter.ControlPlane.Secrets do
         err
     end
   end
+
+  @doc """
+  B-16: run `fun` so that what it writes commits on its own.
+
+  Inside a transaction (and `enabled`), `fun` runs in a separate process:
+  that process checks out its own pool connection, so its writes commit
+  immediately and stay committed whatever the caller's transaction does.
+  Outside a transaction it runs inline.
+
+  `enabled` defaults to `boot_token_own_transaction?/1`, `false` in the test
+  config: under the SQL sandbox every process shares the test's connection,
+  so a second process would wait for the caller's transaction and deadlock.
+  """
+  @spec outside_transaction((-> result), boolean(), timeout()) ::
+          result | {:error, :timeout | {:boot_token_insert, term()}}
+        when result: term()
+  def outside_transaction(fun, enabled \\ boot_token_own_transaction?(), timeout \\ 30_000) when is_function(fun, 0) do
+    if enabled and OpsCenter.Repo.in_transaction?() do
+      # Keep the caller's pool (the reconciler routes through
+      # ControlPlaneRepo via put_dynamic_repo, which a new process does not
+      # inherit).
+      repo = OpsCenter.Repo.get_dynamic_repo()
+
+      # Not linked: the caller is the reconciler Loop, which does not trap
+      # exits. A crash in a linked task (pool checkout timeout, Ash raise)
+      # would kill it with an uncatchable exit signal. A slow insert is
+      # stopped, so it cannot land after we reported failure.
+      task =
+        Task.Supervisor.async_nolink(OpsCenter.TaskSupervisor, fn ->
+          OpsCenter.Repo.put_dynamic_repo(repo)
+          fun.()
+        end)
+
+      case Task.yield(task, timeout) || Task.shutdown(task, :brutal_kill) do
+        {:ok, result} -> result
+        {:exit, reason} -> {:error, {:boot_token_insert, reason}}
+        nil -> {:error, :timeout}
+      end
+    else
+      fun.()
+    end
+  end
+
+  @doc "Whether boot tokens commit in their own transaction (default `true`)."
+  @spec boot_token_own_transaction?(term()) :: boolean()
+  def boot_token_own_transaction?(value \\ Application.get_env(:ops_center, :boot_token_own_transaction)),
+    do: value != false
 
   @doc """
   Validate a presented token and return its bundle.
