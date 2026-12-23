@@ -32,7 +32,7 @@ defmodule OpsCenterWeb.Components.EnvironmentSwitch do
           live: side(live, project, can_open?, setup)
         }
 
-        Map.put(sides, :live_behind?, behind?(sides))
+        sides |> Map.put(:live_behind?, behind?(sides)) |> Map.put(:setup, setup)
 
       _ ->
         nil
@@ -84,8 +84,16 @@ defmodule OpsCenterWeb.Components.EnvironmentSwitch do
     >
       <.env_side env={:live} side={@switch.live} />
       <.env_side env={:test} side={@switch.test} />
+      <.link
+        :if={@switch.live_behind? and is_binary(@switch[:setup])}
+        navigate={@switch[:setup]}
+        data-env-behind
+        class="self-center rounded border border-warning/40 px-2 py-1 text-warning hover:border-warning"
+      >
+        LIVE IS BEHIND TEST · PROMOTE →
+      </.link>
       <span
-        :if={@switch.live_behind?}
+        :if={@switch.live_behind? and !is_binary(@switch[:setup])}
         data-env-behind
         class="self-center rounded border border-warning/40 px-2 py-1 text-warning"
       >

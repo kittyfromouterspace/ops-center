@@ -178,6 +178,7 @@ defmodule OpsCenter.Agent.Policy do
     # B-5260: link / unlink a test and a live project (FleetControl, admin).
     :link_environments,
     :unlink_environments,
+    :promote_to_live,
     # B-24: GitHub deploy key + webhook through the connected account (admin).
     :setup_github,
     # B-5130: bounded cpu/memory/disk change (FleetControl, admin).
@@ -323,7 +324,9 @@ defmodule OpsCenter.Agent.Policy do
     :apply_tag,
     # B-5261: go live / add a test environment. Approval-only: GoLive applies
     # it once a PERSON approved it (a policy auto-approval never does).
-    :go_live
+    :go_live,
+    # B-5262: promote a build test ran to live. Approval-only, like go_live.
+    :promote_to_live
   ]
 
   @forbidden_action_tools [
@@ -447,7 +450,7 @@ defmodule OpsCenter.Agent.Policy do
   # a reboot wave's single gate. Dispatching one is a no-op success that says
   # so, never an allow-list refusal (2026-11-24: the /approvals page approved
   # the first real wave's gate and then reported "dispatch was refused").
-  @approval_only_tools [:reboot_wave, :apply_release, :apply_tag, :go_live]
+  @approval_only_tools [:reboot_wave, :apply_release, :apply_tag, :go_live, :promote_to_live]
 
   @doc "Guarded tools whose approval is the whole action (nothing dispatches them)."
   def approval_only_tools, do: @approval_only_tools

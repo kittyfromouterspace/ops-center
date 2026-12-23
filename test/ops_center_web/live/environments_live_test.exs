@@ -99,4 +99,71 @@ defmodule OpsCenterWeb.EnvironmentsLiveTest do
     assert {:error, {_, %{to: "/missions/shop_test"}}} =
              live(conn, ~p"/missions/shop_test/environments")
   end
+
+  describe "promote panel" do
+    defp promotable_pair! do
+      t = test_project!()
+
+      l =
+        Factory.create!(:project, %{
+          slug: "shop",
+          name: "Shop",
+          domain: "shop.example.org",
+          domains: []
+        })
+
+      {:ok, _} = Environments.link(t.slug, l.slug)
+      server = Factory.create!(:server)
+      hash = String.duplicate("e", 64)
+
+      OpsCenter.Domain.BuildArtifact.create!(
+        %{project_id: t.id, artifact_hash: hash, artifact_kind: :tarball, status: :ready},
+        authorize?: false
+      )
+
+      OpsCenter.Domain.SwapAttempt
+      |> Ash.Changeset.for_create(
+        :start,
+        %{project_id: t.id, server_id: server.id, placement_name: "web", target_version: hash},
+        authorize?: false
+      )
+      |> Ash.create!()
+      |> Ash.Changeset.for_update(:end_attempt, %{outcome: :converged}, authorize?: false)
+      |> Ash.update!()
+
+      {t, l, hash}
+    end
+
+    test "lists builds test ran and files a promote", %{conn: conn} do
+      {_t, _l, hash} = promotable_pair!()
+      {:ok, view, _} = live(conn, ~p"/missions/shop/environments")
+
+      assert has_element?(view, ~s{[data-candidate="#{hash}"]})
+      html = view |> element(~s{[data-candidate="#{hash}"] button}) |> render_click()
+      assert html =~ "Filed for approval"
+
+      assert [%{tool_args: %{"version" => ^hash}}] =
+               AgentActionProposal
+               |> Ash.Query.filter(tool_name == "promote_to_live")
+               |> Ash.read!(authorize?: false)
+    end
+
+    test "a secret live lacks is shown and blocks", %{conn: conn} do
+      {_t, _l, hash} = promotable_pair!()
+
+      OpsCenter.Domain.ContainerBinding
+      |> Ash.Changeset.for_create(:create, %{
+        project_slug: "shop_test",
+        env_var_name: "STRIPE_SECRET",
+        secret_service: "shop_test",
+        secret_key: "stripe_secret",
+        is_active: true
+      })
+      |> Ash.create!(authorize?: false)
+
+      {:ok, view, _} = live(conn, ~p"/missions/shop_test/environments")
+      assert has_element?(view, "[data-drift]", "STRIPE_SECRET")
+      assert has_element?(view, ~s{[data-candidate="#{hash}"] button[disabled]})
+    end
+  end
 end

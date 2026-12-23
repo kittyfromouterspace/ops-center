@@ -64,6 +64,11 @@ defmodule OpsCenterWeb.MissionEnvironmentSwitchTest do
     assert view |> element("[data-env-switch] [data-env=test]") |> render() =~ "bbbbbbbbbbbb"
     assert view |> element("[data-env-switch] [data-env=live]") |> render() =~ "aaaaaaaaaaaa"
     assert has_element?(view, "[data-env-switch] [data-env-behind]")
+    # B-5262: for an operator it links to the promote panel.
+    assert has_element?(
+             view,
+             ~s{[data-env-switch] a[data-env-behind][href="/missions/#{l.slug}/environments"]}
+           )
 
     set_version(l, String.duplicate("b", 64))
     {:ok, view, _html} = live(conn, ~p"/missions/#{l.slug}")

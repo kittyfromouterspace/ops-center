@@ -31,3 +31,13 @@ older, as a rollback) build is one approved step.
    the candidates with the live one marked, the drift, and a Promote button
    per version (rollback = promote an older one). The "LIVE IS BEHIND TEST"
    badge links there.
+
+## Decisions during the build
+
+- The Promote panel sits on the environments page rather than the mission
+  page's VERSIONS tab (mission_live is ~4,500 lines); the switch's "live is
+  behind" badge links there for operators.
+- `promote_to_live` is both an operator MCP tool (it files the request) and
+  an approval-only proposal tool (its approval is what applies it).
+- `MirrorArtifactToDependents.mirror_to/3` is now public: a promote copies
+  a build test made before the pair was linked.

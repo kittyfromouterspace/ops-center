@@ -208,6 +208,10 @@ defmodule OpsCenter.Domain do
       description:
         "Remove the link between a live project and its test project (admin, B-5260). Both keep their environment; live stops using test's builds and keeps its version pin. Args: live (slug). Verify with get_project_by_slug."
 
+    tool :promote_to_live, FleetControl, :promote_to_live,
+      description:
+        "File an approval to move a live project to a build its test project ran healthily (admin, B-5262). Args: project (live slug), version (optional hash or prefix; default test's newest). Refused for a build test never converged or when live lacks a secret test has. Live changes only after a person approves on /approvals. Verify with deployment_status."
+
     # B-5130: change VM resources without the forbidden raw update_project.
     tool :set_project_resources, FleetControl, :set_project_resources,
       description:
