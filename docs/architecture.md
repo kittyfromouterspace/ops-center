@@ -104,7 +104,7 @@ ops_center/
 The OTP application starts these children in order:
 
 1. **Telemetry** — Metrics collection (Phoenix telemetry)
-2. **Repo** — Ecto PostgreSQL connection pool
+2. **Repo** — Ecto PostgreSQL connection pool; **ReplicaRepo** (read-only, the read replica) follows only when `REPLICA_DATABASE_URL` is set (B-5196)
 3. **Vault** — Cloak encryption vault (AES-256-GCM)
 4. **RateLimiter** — Hammer-based rate limiting (5-min cleanup)
 5. **DNSCluster** — Optional DNS-based Erlang clustering

@@ -803,6 +803,24 @@ if config_env() == :prod do
     queue_interval: String.to_integer(System.get_env("DB_QUEUE_INTERVAL") || "5000"),
     socket_options: maybe_ipv6
 
+  # B-5196: the read replica (pg-replica-proxy, B-596). EnvBuilder sets
+  # REPLICA_DATABASE_URL when the ops_center project has enable_read_replica.
+  # Without it the repo is not configured and not started; OpsCenter.ReadRepo
+  # then reads from OpsCenter.Repo.
+  case System.get_env("REPLICA_DATABASE_URL") do
+    url when is_binary(url) and url != "" ->
+      config :ops_center, OpsCenter.ReplicaRepo,
+        url: url,
+        types: OpsCenter.PostgrexTypes,
+        pool_size: String.to_integer(System.get_env("REPLICA_POOL_SIZE") || "5"),
+        queue_target: String.to_integer(System.get_env("DB_QUEUE_TARGET") || "500"),
+        queue_interval: String.to_integer(System.get_env("DB_QUEUE_INTERVAL") || "5000"),
+        socket_options: maybe_ipv6
+
+    _ ->
+      :ok
+  end
+
   config :ops_center, OpsCenter.Vault,
     keyring: cloak_keys,
     ciphers:
