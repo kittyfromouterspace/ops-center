@@ -128,12 +128,23 @@ defmodule OpsCenter.Monitoring.Rules.TlsCertificateExpiring do
         :warning,
         "TLS certificate for #{row.domain} has never been read successfully " <>
           "(last attempt #{ago(row, now)}): #{row.error || "no error recorded"}. " <>
-          "Expiry is UNKNOWN — this is not evidence the certificate is healthy."
+          "Expiry is UNKNOWN — this is not evidence the certificate is healthy." <>
+          mismatch_note(row)
       )
     end
   end
 
   defp verdict(_row, _now), do: nil
+
+  # B-36: a name served with another certificate (usually HAProxy's default,
+  # because none was ever issued) has had a certificate requested.
+  defp mismatch_note(%{error: error}) when is_binary(error) do
+    if String.contains?(error, "name_mismatch"),
+      do: " The name is served with another certificate; IssueCertificate was requested.",
+      else: ""
+  end
+
+  defp mismatch_note(_row), do: ""
 
   defp expiry_message(row, days) do
     rounded = Float.round(days, 1)
