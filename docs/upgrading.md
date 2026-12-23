@@ -96,7 +96,9 @@ Check `--list-tasks` first: the tags also cover other plays.
     The AppArmor profile gains a rule for the follower check, so run the
     apparmor tag first.
   - Known: after a restart HAProxy treats servers as UP until their first
-    check, so a few connections can briefly reach the leader (B-5218, open).
+    check, so for a few seconds connections can reach a member the check
+    would refuse (the leader, or a `noloadbalance` voter) before they are
+    moved. The single-backend setup had the same window (B-5218, open).
 - **AppArmor haproxy profile: start, reload and deploy rules (B-5219, #103):**
   - The profile now covers the socket bind sequence (`haproxy.sock`,
     `haproxy-master.sock`, `pg-replica-proxy.sock`), DMI reads at start, and
