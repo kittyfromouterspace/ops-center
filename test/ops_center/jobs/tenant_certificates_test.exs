@@ -153,4 +153,60 @@ defmodule OpsCenter.Jobs.TenantCertificatesTest do
 
   defp restore(key, nil), do: Application.delete_env(:ops_center, key)
   defp restore(key, value), do: Application.put_env(:ops_center, key, value)
+
+  describe "IssueCertificate.request/2 skips what http-01 cannot or need not issue (review)" do
+    test "names that cannot pass http-01" do
+      for name <-
+            ~w(localhost ops-center.internal app.local box.lan x.localhost a.test b.invalid c.example 10.0.0.5 ::1) do
+        IssueCertificate.request(name, nil)
+      end
+
+      refute_enqueued(worker: IssueCertificate)
+    end
+
+    test "a public name is requested" do
+      IssueCertificate.request("shop.example.org", nil)
+      assert_enqueued(worker: IssueCertificate, args: %{domain: "shop.example.org"})
+    end
+
+    test "internal-audience and platform projects are skipped" do
+      internal = Factory.create!(:project, %{audience: :internal})
+      IssueCertificate.request("int.example.org", internal.slug)
+
+      platform = Factory.create!(:project)
+      {:ok, platform} = Ash.update(platform, %{}, action: :adopt_as_system, authorize?: false)
+      IssueCertificate.request("plat.example.org", platform.slug)
+
+      refute_enqueued(worker: IssueCertificate)
+    end
+
+    test "a name with a covering certificate valid for more than 30 days is skipped" do
+      far = DateTime.shift(DateTime.utc_now(), day: 60)
+      near = DateTime.shift(DateTime.utc_now(), day: 10)
+      record("ok.example.org", far, nil)
+      record("soon.example.org", near, nil)
+      record("broken.example.org", far, "{:name_mismatch, []}")
+
+      for n <- ~w(ok.example.org soon.example.org broken.example.org),
+          do: IssueCertificate.request(n, nil)
+
+      refute_enqueued(worker: IssueCertificate, args: %{domain: "ok.example.org"})
+      assert_enqueued(worker: IssueCertificate, args: %{domain: "soon.example.org"})
+      assert_enqueued(worker: IssueCertificate, args: %{domain: "broken.example.org"})
+    end
+  end
+
+  defp record(domain, not_after, error) do
+    CertificateStatus.record(
+      domain,
+      %{
+        not_after: not_after,
+        issuer: "Test CA",
+        project_slug: nil,
+        checked_at: DateTime.utc_now(),
+        error: error
+      },
+      authorize?: false
+    )
+  end
 end

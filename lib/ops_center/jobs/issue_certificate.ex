@@ -48,24 +48,77 @@ defmodule OpsCenter.Jobs.IssueCertificate do
   def timeout(_job), do: to_timeout(minute: 5)
 
   @doc """
-  B-36: enqueue issuance for one name, skipping names http-01 cannot validate
-  (wildcards, `_` DNS helpers). Best-effort: a failed insert is logged.
+  B-36: enqueue issuance for one name, unless there is nothing for us to issue:
+
+  - names http-01 cannot validate: wildcards, `_` DNS helpers, names with no
+    dot, IP literals and reserved or private suffixes (`.internal`, `.local`,
+    `.lan`, `.localhost`, `.test`, `.invalid`, `.example`). CertExpiryCheck also
+    probes internal names, and would otherwise request one every 6 h;
+  - names of internal-audience projects and of platform (`system`) projects,
+    whose certificates the haproxy role issues from the inventory. A second
+    request could start a second certbot lineage for the same name;
+  - names whose latest check found a covering certificate valid for more than
+    30 days (certbot renews at 30), so re-saving a project costs nothing.
+
+  Best-effort: a failed insert is logged.
   """
   @spec request(String.t(), String.t() | nil) :: :ok
   def request(domain, slug) when is_binary(domain) do
-    if String.starts_with?(domain, ["*.", "_"]) or domain == "" do
-      :ok
-    else
-      case %{domain: domain, project_slug: slug} |> new() |> Oban.insert() do
-        {:ok, _} ->
-          :ok
-
-        {:error, reason} ->
-          Logger.warning("IssueCertificate: could not enqueue #{domain}: #{inspect(reason)}")
-      end
-
-      :ok
+    cond do
+      not issuable_name?(domain) -> :ok
+      skipped_project?(slug) -> :ok
+      covered?(domain) -> :ok
+      true -> enqueue(domain, slug)
     end
+  end
+
+  @reserved_suffixes ~w(.internal .local .lan .localhost .test .invalid .example)
+
+  @doc false
+  def issuable_name?(domain) do
+    name = String.downcase(domain)
+
+    name != "" and String.contains?(name, ".") and
+      not String.starts_with?(name, ["*.", "_"]) and
+      not String.ends_with?(name, @reserved_suffixes) and
+      not match?({:ok, _}, :inet.parse_address(String.to_charlist(name)))
+  end
+
+  defp skipped_project?(nil), do: false
+
+  defp skipped_project?(slug) do
+    case OpsCenter.Domain.Project
+         |> Ash.Query.for_read(:by_slug, %{slug: slug})
+         |> Ash.read_one(authorize?: false) do
+      {:ok, %{system: true}} -> true
+      {:ok, %{audience: :internal}} -> true
+      _ -> false
+    end
+  end
+
+  defp covered?(domain) do
+    case prev_row(domain) do
+      %{error: nil, not_after: %DateTime{} = not_after} ->
+        DateTime.diff(not_after, DateTime.utc_now(), :second) > 30 * 86_400
+
+      %{error: nil, not_after: %NaiveDateTime{} = not_after} ->
+        NaiveDateTime.diff(not_after, NaiveDateTime.utc_now(), :second) > 30 * 86_400
+
+      _ ->
+        false
+    end
+  end
+
+  defp enqueue(domain, slug) do
+    case %{domain: domain, project_slug: slug} |> new() |> Oban.insert() do
+      {:ok, _} ->
+        :ok
+
+      {:error, reason} ->
+        Logger.warning("IssueCertificate: could not enqueue #{domain}: #{inspect(reason)}")
+    end
+
+    :ok
   end
 
   # 2m30s, 10m, 22m30s, 40m, then the 1h cap — ~6h15m over 10 attempts.

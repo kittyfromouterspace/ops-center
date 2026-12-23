@@ -46,3 +46,21 @@ early or twice is safe. Wildcards and `_` names are skipped as before.
 - Removing certificates for names taken off a project (the domains API does
   that for its own names).
 - The handbook's manual console step goes once this is released (mgmt repo).
+
+## Review follow-up (after #117 merged)
+
+`IssueCertificate.request/2`, shared by both callers, now also skips:
+
+- names http-01 cannot validate: no dot, IP literals, and the suffixes
+  `.internal .local .lan .localhost .test .invalid .example`. CertExpiryCheck
+  probes internal names too and would otherwise request one every 6 h;
+- internal-audience projects, and platform (`system`) projects, whose
+  certificates the haproxy role issues from the inventory, so certbot never
+  gets a second lineage for one name;
+- names whose latest check found a covering certificate valid for more than 30
+  days, so re-saving a project costs nothing.
+
+The `tls_certificate_expiring` message for a name-mismatch row now says that the
+name is served with another certificate and a certificate was requested.
+`IssueCertificate` already records certbot's reason in the error row (a `text`
+column), so a name stuck on http-01 shows why.
