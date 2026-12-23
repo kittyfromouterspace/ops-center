@@ -1,0 +1,343 @@
+defmodule OpsCenter.Domain.CronControl do
+  @moduledoc """
+  B-21: the operator surface for project crons (MCP tools and the project
+  page). MCP/UI is the source of truth for crons in phase 1 (owner decision
+  2026-12-23; a repository file is a later phase).
+
+  Admin only. Every change writes a typed `OperatorAction` row (`cron_set`,
+  `cron_delete`, `cron_pause`, `cron_resume`, `cron_run_now`) with the actor,
+  because the MCP call log records argument keys, not values.
+
+  The trigger secret is never handled here: `secret_env` names one of the
+  project's bindings, and `set_cron` only warns when that binding is missing
+  or inactive.
+  """
+
+  use Ash.Resource,
+    otp_app: :ops_center,
+    domain: OpsCenter.Domain,
+    authorizers: [Ash.Policy.Authorizer]
+
+  alias OpsCenter.Crons.Schedule
+  alias OpsCenter.Domain.ContainerBinding
+  alias OpsCenter.Domain.Cron
+  alias OpsCenter.Domain.CronRun
+  alias OpsCenter.Domain.OperatorAction
+  alias OpsCenter.Domain.Project
+  alias OpsCenter.Jobs.CronRunner
+
+  require Ash.Query
+
+  @optional [
+    :timezone,
+    :method,
+    :secret_env,
+    :auth_header,
+    :timeout_s,
+    :overlap,
+    :catch_up,
+    :catch_up_window_s,
+    :retry,
+    :paused,
+    :public
+  ]
+
+  actions do
+    action :list_crons, :string do
+      description "List a project's crons: schedule, time zone, path, next run, last run and its status."
+      argument :project, :string, allow_nil?: false, description: "Project slug."
+
+      run fn input, _ ->
+        with({:ok, p} <- project(input.arguments.project), do: {:ok, list(p)})
+      end
+    end
+
+    action :cron_runs, :string do
+      description "Recent runs of one cron, newest first: slot, trigger, status, HTTP status, replica, duration, error."
+      argument :project, :string, allow_nil?: false
+      argument :cron, :string, allow_nil?: false, description: "Cron name."
+      argument :limit, :integer, default: 20, constraints: [min: 1, max: 200]
+
+      run fn input, _ ->
+        with {:ok, p} <- project(input.arguments.project),
+             {:ok, c} <- cron(p, input.arguments.cron) do
+          {:ok, runs(c, input.arguments.limit)}
+        end
+      end
+    end
+
+    action :set_cron, :string do
+      description "Create or update a project cron by name (kind http). Optional fields keep their current value on update."
+      argument :project, :string, allow_nil?: false
+      argument :name, :string, allow_nil?: false
+
+      argument :schedule, :string,
+        allow_nil?: false,
+        description: "Cron expression, e.g. */10 * * * *."
+
+      argument :path, :string,
+        allow_nil?: false,
+        description: "Path on the app, e.g. /api/cron/cleanup."
+
+      argument :timezone, :string, description: "IANA zone, default Etc/UTC."
+      argument :method, :string, constraints: [match: ~r/\A(get|post)\z/i]
+
+      argument :secret_env, :string, description: "Env var name of the project's binding holding the trigger secret."
+
+      argument :auth_header, :string, description: "Default authorization (sends Bearer <secret>)."
+
+      argument :timeout_s, :integer
+      argument :overlap, :string, constraints: [match: ~r/\A(skip|allow)\z/]
+      argument :catch_up, :string, constraints: [match: ~r/\A(none|latest)\z/]
+      argument :catch_up_window_s, :integer
+      argument :retry, :boolean
+      argument :paused, :boolean
+
+      argument :public, :boolean,
+        description: "true lets the public edge serve this path (default: refused from outside)."
+
+      run fn input, ctx -> set_cron(input.arguments, ctx.actor) end
+    end
+
+    action :delete_cron, :string do
+      description "Delete a project cron and its run history."
+      argument :project, :string, allow_nil?: false
+      argument :cron, :string, allow_nil?: false
+
+      run fn input, ctx ->
+        with {:ok, p} <- project(input.arguments.project),
+             {:ok, c} <- cron(p, input.arguments.cron) do
+          audited(p, :cron_delete, "cron #{c.name}: delete", ctx.actor, fn ->
+            Ash.destroy!(c, authorize?: false)
+            {:ok, "#{p.slug}: cron #{c.name} deleted"}
+          end)
+        end
+      end
+    end
+
+    action :run_cron_now, :string do
+      description "Queue one run of a cron now (trigger manual), regardless of its schedule or pause."
+      argument :project, :string, allow_nil?: false
+      argument :cron, :string, allow_nil?: false
+
+      run fn input, ctx ->
+        with {:ok, p} <- project(input.arguments.project),
+             {:ok, c} <- cron(p, input.arguments.cron) do
+          audited(p, :cron_run_now, "cron #{c.name}: run now", ctx.actor, fn ->
+            {:ok, _} = Oban.insert(CronRunner.job(c.id, DateTime.utc_now(), :manual))
+
+            {:ok, "#{p.slug}: cron #{c.name} queued; see cron_runs(project: \"#{p.slug}\", cron: \"#{c.name}\")"}
+          end)
+        end
+      end
+    end
+
+    action :pause_cron, :string do
+      description "Pause a cron: its slots are skipped silently until resumed (no catch-up of the pause)."
+      argument :project, :string, allow_nil?: false
+      argument :cron, :string, allow_nil?: false
+      run fn input, ctx -> set_paused(input.arguments, true, ctx.actor) end
+    end
+
+    action :resume_cron, :string do
+      description "Resume a paused cron from its next slot."
+      argument :project, :string, allow_nil?: false
+      argument :cron, :string, allow_nil?: false
+      run fn input, ctx -> set_paused(input.arguments, false, ctx.actor) end
+    end
+  end
+
+  policies do
+    policy always() do
+      access_type :strict
+      authorize_if actor_attribute_equals(:platform_role, :admin)
+    end
+  end
+
+  # --- set ----------------------------------------------------------------------
+
+  defp set_cron(args, actor) do
+    with {:ok, p} <- project(args.project) do
+      existing = find(p, args.name)
+      attrs = attrs(args, existing)
+
+      audited(p, :cron_set, "cron #{args.name}: #{args.schedule} #{args.path}", actor, fn ->
+        case Cron.upsert(
+               Map.merge(
+                 %{project_id: p.id, name: args.name, schedule: args.schedule, path: args.path},
+                 attrs
+               ),
+               authorize?: false
+             ) do
+          {:ok, c} -> {:ok, describe_set(p, c, existing)}
+          {:error, e} -> {:error, "set_cron refused: #{Exception.message(e)}"}
+        end
+      end)
+    end
+  end
+
+  defp attrs(args, existing) do
+    given =
+      for f <- @optional, v = Map.get(args, f), not is_nil(v), into: %{}, do: {f, cast(f, v)}
+
+    kept = if existing, do: Map.take(existing, @optional), else: %{}
+    Map.merge(kept, given)
+  end
+
+  defp cast(f, v) when f in [:method, :overlap, :catch_up] and is_binary(v),
+    do: v |> String.downcase() |> String.to_existing_atom()
+
+  defp cast(_f, v), do: v
+
+  defp describe_set(p, c, existing) do
+    verb = if existing, do: "updated", else: "created"
+    next = Schedule.next_at(c, DateTime.utc_now())
+
+    [
+      "#{p.slug}: cron #{c.name} #{verb}: #{c.method |> to_string() |> String.upcase()} #{c.path} on \"#{c.schedule}\" (#{c.timezone}); next run #{fmt(next)}.",
+      if(c.public,
+        do: "public: true — the public edge serves this path.",
+        else: "The public edge refuses this path from outside (public: false)."
+      ),
+      binding_warning(p, c)
+    ]
+    |> Enum.reject(&is_nil/1)
+    |> Enum.join(" ")
+  end
+
+  defp binding_warning(_p, %{secret_env: nil}), do: nil
+
+  defp binding_warning(p, %{secret_env: env}) do
+    active? =
+      p.slug
+      |> ContainerBinding.list_for_project!(authorize?: false)
+      |> Enum.any?(&(&1.env_var_name == env and &1.is_active))
+
+    if !active?,
+      do: "WARNING: #{p.slug} has no active binding #{env}; runs will fail until it exists (set_secret / set_binding)."
+  end
+
+  defp set_paused(args, paused, actor) do
+    with {:ok, p} <- project(args.project),
+         {:ok, c} <- cron(p, args.cron) do
+      type = if paused, do: :cron_pause, else: :cron_resume
+
+      audited(p, type, "cron #{c.name}: #{if paused, do: "pause", else: "resume"}", actor, fn ->
+        c = Ash.update!(c, %{paused: paused}, action: :update, authorize?: false)
+
+        {:ok,
+         "#{p.slug}: cron #{c.name} #{if paused, do: "paused", else: "resumed; next run #{fmt(Schedule.next_at(c, DateTime.utc_now()))}"}"}
+      end)
+    end
+  end
+
+  # --- read ---------------------------------------------------------------------
+
+  defp list(p) do
+    now = DateTime.utc_now()
+
+    case Cron.for_project!(p.id, authorize?: false) do
+      [] ->
+        "#{p.slug}: no crons. Add one with set_cron."
+
+      crons ->
+        lines =
+          Enum.map(crons, fn c ->
+            last =
+              case CronRun.for_cron!(c.id, authorize?: false, query: [limit: 1]) do
+                [r | _] -> "last #{r.status} at #{fmt(r.slot_at)}"
+                [] -> "never run"
+              end
+
+            flags =
+              [
+                c.paused && "PAUSED",
+                c.public && "public",
+                c.secret_env && "secret #{c.secret_env}"
+              ]
+              |> Enum.filter(& &1)
+              |> Enum.join(", ")
+
+            "- #{c.name}: #{c.method |> to_string() |> String.upcase()} #{c.path} \"#{c.schedule} #{c.timezone}\"; " <>
+              "next #{if c.paused, do: "(paused)", else: fmt(Schedule.next_at(c, now))}; #{last}" <>
+              if(flags == "", do: "", else: " [#{flags}]")
+          end)
+
+        Enum.join(["#{p.slug}: #{length(crons)} cron(s)" | lines], "\n")
+    end
+  end
+
+  defp runs(c, limit) do
+    case CronRun.for_cron!(c.id, authorize?: false, query: [limit: limit]) do
+      [] ->
+        "cron #{c.name}: no runs yet"
+
+      rows ->
+        Enum.join(
+          ["cron #{c.name}: last #{length(rows)} run(s)"] ++
+            Enum.map(rows, fn r ->
+              "- #{fmt(r.slot_at)} #{r.trigger} #{r.status}" <>
+                if(r.http_status, do: " http=#{r.http_status}", else: "") <>
+                if(r.replica, do: " replica=#{r.replica}", else: "") <>
+                if(r.duration_ms, do: " #{r.duration_ms}ms", else: "") <>
+                if(r.attempts > 1, do: " attempts=#{r.attempts}", else: "") <>
+                if(r.error, do: " — #{r.error}", else: "")
+            end),
+          "\n"
+        )
+    end
+  end
+
+  # --- helpers ------------------------------------------------------------------
+
+  defp project(slug) do
+    case Project |> Ash.Query.filter(slug == ^slug) |> Ash.read_one(authorize?: false) do
+      {:ok, %Project{} = p} -> {:ok, p}
+      _ -> {:error, "no project with slug #{inspect(slug)}"}
+    end
+  end
+
+  defp find(p, name) do
+    Cron
+    |> Ash.Query.filter(project_id == ^p.id and name == ^name)
+    |> Ash.read_one!(authorize?: false)
+  end
+
+  defp cron(p, name) do
+    case find(p, name) do
+      nil ->
+        known = p.id |> Cron.for_project!(authorize?: false) |> Enum.map_join(", ", & &1.name)
+
+        {:error, "#{p.slug} has no cron #{inspect(name)} (known: #{if known == "", do: "none", else: known})"}
+
+      c ->
+        {:ok, c}
+    end
+  end
+
+  defp audited(project, type, reason, actor, fun) do
+    row =
+      OperatorAction.record!(type, project.id, nil, nil, reason, actor && Map.get(actor, :id), authorize?: false)
+
+    result =
+      try do
+        fun.()
+      rescue
+        e -> {:error, Exception.message(e)}
+      end
+
+    {outcome, detail} =
+      case result do
+        {:ok, msg} -> {:ok, msg}
+        {:error, msg} -> {:error, to_string(msg)}
+      end
+
+    _ =
+      OperatorAction.update_outcome(row, outcome, String.slice(detail, 0, 500), authorize?: false)
+
+    result
+  end
+
+  defp fmt(nil), do: "-"
+  defp fmt(%DateTime{} = at), do: at |> DateTime.truncate(:second) |> DateTime.to_iso8601()
+end

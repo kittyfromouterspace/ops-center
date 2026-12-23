@@ -14,6 +14,7 @@ defmodule OpsCenter.Domain do
   alias OpsCenter.Domain.Alert
   alias OpsCenter.Domain.AlertClaim
   alias OpsCenter.Domain.AlertDeferral
+  alias OpsCenter.Domain.CronControl
   alias OpsCenter.Domain.Database
   alias OpsCenter.Domain.Deployment
   alias OpsCenter.Domain.FleetControl
@@ -255,6 +256,33 @@ defmodule OpsCenter.Domain do
     tool :set_secret, FleetControl, :stage_secret,
       description:
         "Provision a Tier-2 secret the RIGHT way. This tool has NO value parameter — a secret value can never pass through MCP. It stages the env→secret binding as INACTIVE (no deploy, no broken boot) and returns step-by-step UI guidance for a human to set the value in ops-center, then activate. Reach for this whenever tempted to put a key/password/token/salt into env config. Args: project, env_key, secret_service, secret_key, via (optional), purpose (optional). Verify the binding with `get_env` (the value itself is never readable)."
+
+    # --- B-21: project crons (control plane runs them; MCP/UI is the source) ---
+    tool :list_crons, CronControl, :list_crons,
+      description:
+        "List a project's crons: schedule + time zone, path, next run, last run and its status, flags (paused/public/secret binding). Args: project. Details per run with `cron_runs`."
+
+    tool :cron_runs, CronControl, :cron_runs,
+      description:
+        "Recent runs of one project cron, newest first: slot, trigger (schedule/catch_up/manual), status, HTTP status, replica, duration, bounded error. Kept 30 days; response bodies are in VictoriaLogs (component:cron project:<slug> cron:<name>). Args: project, cron, limit (optional)."
+
+    tool :set_cron, CronControl, :set_cron,
+      description:
+        "Create or update a project cron by name. The control plane sends `method path` to a healthy replica on each slot of `schedule` (in `timezone`), failing over only when the request never reached the app. The trigger secret is a REFERENCE: secret_env names one of the project's bindings (e.g. CRON_SECRET); never pass a value. Optional fields keep their value on update. Defaults: timezone Etc/UTC, method post, timeout_s 60, overlap skip, catch_up none, public false (edge refuses the path). Args: project, name, schedule, path, timezone, method, secret_env, auth_header, timeout_s, overlap, catch_up, catch_up_window_s, retry, paused, public. Verify with `list_crons`."
+
+    tool :delete_cron, CronControl, :delete_cron,
+      description: "Delete a project cron and its run history. Args: project, cron. Verify with `list_crons`."
+
+    tool :run_cron_now, CronControl, :run_cron_now,
+      description:
+        "Queue one run of a project cron now (trigger manual), regardless of schedule or pause. Args: project, cron. Watch with `cron_runs`."
+
+    tool :pause_cron, CronControl, :pause_cron,
+      description:
+        "Pause a project cron; its slots are skipped silently (no catch-up of the pause). Args: project, cron. Verify with `list_crons`."
+
+    tool :resume_cron, CronControl, :resume_cron,
+      description: "Resume a paused project cron from its next slot. Args: project, cron. Verify with `list_crons`."
 
     tool :get_env, FleetControl, :get_env,
       description:
@@ -660,6 +688,7 @@ defmodule OpsCenter.Domain do
     resource OpsCenter.Domain.PublicEndpointStatus
     resource OpsCenter.Domain.Cron
     resource OpsCenter.Domain.CronRun
+    resource CronControl
     resource OpsCenter.Domain.CertificateStatus
     resource OpsCenter.Domain.MonitoringDispatchState
     resource LogFinding

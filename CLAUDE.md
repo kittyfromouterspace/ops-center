@@ -67,6 +67,7 @@ docs/                           # product documentation
 - [docs/profiles.md](docs/profiles.md) — stack profiles and the guest contract.
 - [docs/development.md](docs/development.md) — local setup and testing.
 - [docs/infrastructure.md](docs/infrastructure.md) — host services, networking, Ansible roles.
+- [docs/crons.md](docs/crons.md) — project crons run by the control plane (B-21).
 
 Your organisation's own runbooks, inventory and operational history belong in
 its private fork of `ops-center-mgmt`.

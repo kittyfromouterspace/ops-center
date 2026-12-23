@@ -134,6 +134,7 @@ platform step: done (✓), rolling out (with its hold), or waiting.
 - Team members (role management)
 - Provisioning status and controls
 - Env file regeneration button
+- **CRONS** tab (B-21): the project's crons with schedule, next run and last run; admins can run now, pause and resume (see [crons.md](crons.md))
 
 **Deployments** (`/deployments`) — History of all deployments, filterable by project. Progress bars show pipeline stages.
 

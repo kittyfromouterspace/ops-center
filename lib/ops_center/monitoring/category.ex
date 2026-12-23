@@ -44,6 +44,12 @@ defmodule OpsCenter.Monitoring.Category do
     ha_proxy_stale: :availability,
     haproxy_backend_stale: :availability,
     object_store_degraded: :availability,
+    # B-21: project crons. Failing/overrunning jobs are the app's own code;
+    # missed/no-replica slots are availability.
+    cron_failed: :application,
+    cron_missed: :availability,
+    cron_overrun: :application,
+    cron_no_replica: :availability,
 
     # --- deploy: getting the desired version/config onto running VMs
     stuck_deployment: :deploy,

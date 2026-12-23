@@ -1,0 +1,67 @@
+# Project crons
+
+The control plane runs project crons (B-21). A cron is a row in ops_center. On each slot, the leader sends one HTTP request to one healthy replica of the project and records the result. Nothing is scheduled inside a VM, so a stopped VM, a swap or a host reboot does not stop a project's crons. It works the same for every stack: the job is an ordinary route in the app (Laravel, Next.js, Phoenix or Python).
+
+Design: [plans/cron-design.md](plans/cron-design.md). This page is phase 1, kind A (HTTP). Check-ins (kind C), a repository file (`.opscenter/cron.yml`) and commands in the VM (kind B) come in later phases.
+
+## Declaring a cron
+
+MCP or the UI is the source of truth. Use `set_cron` (admin only):
+
+```
+set_cron(project: "example_app", name: "cleanup-sessions",
+         schedule: "*/10 * * * *", timezone: "Europe/Rome",
+         method: "post", path: "/api/cron/cleanup-sessions",
+         secret_env: "CRON_SECRET")
+```
+
+- **`schedule`**: a five-field cron expression, evaluated in `timezone` (IANA; default `Etc/UTC`). It handles DST: a 02:30 job in a zone that skips 02:00–03:00 does not run that night.
+- **`secret_env`**: the env-var name of one of the project's own bindings. The runner resolves it server-side and sends `Authorization: Bearer <value>`. With `auth_header: "x-cron-secret"` it sends the raw value in that header instead. **Never pass a secret value to `set_cron`**: create the binding with `set_secret` / `set_binding` first. `set_cron` warns when the binding is missing or inactive.
+- **`timeout_s`** (default 60, max 3600): how long to wait for the answer.
+- **`overlap`**: `skip` (default) skips a slot while the previous run is still in flight. `allow` runs them side by side.
+- **`catch_up`**: `none` (default) records slots missed while the scheduler was down as `skipped_missed`. `latest` runs the newest missed slot once, if it is within `catch_up_window_s` (default 3600). There is never a burst.
+- **`retry`**: `true` retries a failed or timed-out run up to 3 attempts on the same row. Use it only for idempotent jobs.
+- **`public`**: `false` (default) means the public edge refuses the path from outside. Only the control plane reaches it, over the internal network. Set it to `true` only for a path that must also be public.
+
+Optional fields keep their current value when `set_cron` updates a cron.
+
+## Running
+
+- `CronTick` runs every minute on the leader. It is an Oban Cron job, so it moves with leadership.
+- Each run is an Oban job on the `crons` queue, unique per (cron, slot, trigger). The first thing it does is insert a `CronRun` row with that identity, so a slot runs at most once even across a leader change.
+- **Replica choice and failover.** The runner picks replicas the same way the health checker does: a heartbeat in the last 5 minutes, an observed IP, and a passing HTTP check. It moves to the next replica only when the request never reached the app: connection refused, host unreachable, DNS failure, connection reset, or a 502/503 from the app's proxy. A timeout or any other answer is final, because the job may already be running.
+- **No replica serving:** the run is `no_replica` and `CronNoReplica` fires.
+- **Paused crons** advance silently, and there is no catch-up of the pause. `run_cron_now` still works on them.
+- **Logs:** one log line per run, with VictoriaLogs fields `component: cron`, `project`, `cron`, `cron_status` and a body excerpt of up to 200 characters.
+- **Retention:** run rows are kept for 30 days (`CronRunPruner`, daily).
+
+## Tools and UI
+
+| Tool | Does |
+|---|---|
+| `list_crons(project)` | Schedule, next run, last run, flags |
+| `cron_runs(project, cron, limit)` | Recent runs: status, HTTP status, replica, duration, error |
+| `set_cron(...)` | Create or update by name |
+| `delete_cron(project, cron)` | Delete the cron and its runs |
+| `run_cron_now(project, cron)` | Queue one manual run |
+| `pause_cron` / `resume_cron` | Pause or resume |
+
+All the write tools are admin only, and each writes an `OperatorAction` row (`cron_set`, `cron_delete`, `cron_pause`, `cron_resume`, `cron_run_now`). The project page has a **CRONS** tab with the same list. Admins also get Run now, Pause and Resume buttons there, and they go through the same actions.
+
+## Alerts
+
+| Rule | Fires when | Runbook |
+|---|---|---|
+| `CronFailed` | The newest finished runs are failed or timed out: 1 for hourly-or-slower crons, 3 in a row for more frequent ones | `infrastructure/runbooks/cron-failed.md` |
+| `CronMissed` | The scheduler has not acted on a due slot for 5 minutes, or the newest slot was `skipped_missed` | `cron-missed.md` |
+| `CronOverrun` | A run is still `running` past its timeout plus 2 minutes, or the newest slot was `skipped_overlap` | `cron-overrun.md` |
+| `CronNoReplica` | The newest run found no serving replica | `cron-no-replica.md` |
+
+All four notify. They are in shadow until 2027-01-07, while the first projects adopt crons. Paused crons never alert.
+
+## Adopting it
+
+1. Make sure the job is a route that does the work and returns 2xx, and checks the secret.
+2. Put the secret in a binding: `set_secret` + `set_binding`, or reuse the app's existing one.
+3. `set_cron` for each job, then `run_cron_now` and `cron_runs` to confirm.
+4. Remove the old scheduler, such as a host crontab or the platform's own scheduler, only after the first scheduled runs succeed. Otherwise both run the job.
