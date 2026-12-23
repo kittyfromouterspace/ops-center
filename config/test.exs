@@ -56,6 +56,11 @@ config :ops_center, OpsCenterWeb.Endpoint,
       "test-only-insecure-secret-key-base-do-not-use-in-production-0123456789abcdef",
   server: false
 
+# B-16: boot tokens commit in their own transaction in production. Under the
+# SQL sandbox every process shares the test's connection, so a second process
+# would deadlock on the caller's transaction: insert inline here.
+config :ops_center, :boot_token_own_transaction, false
+
 # A guaranteed-dead coding-agent URL so an un-stubbed test fails fast on
 # connect instead of hanging on DNS. Individual tests stub the HTTP layer via
 # :coding_agent_http_opts.
