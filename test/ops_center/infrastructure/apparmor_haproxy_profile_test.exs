@@ -25,10 +25,13 @@ defmodule OpsCenter.Infrastructure.AppArmorHaproxyProfileTest do
   sys.stdout.write(env.get_template(tmpl.rsplit('/', 1)[1]).render(**vars))
   """
 
-  defp renderer? do
-    System.find_executable("python3") != nil and
-      match?({_, 0}, System.cmd("python3", ["-c", "import jinja2, yaml"], stderr_to_stdout: true))
-  end
+  # Checked when the module compiles: without the renderer, the module is skipped.
+  @renderer? System.find_executable("python3") != nil and
+               match?(
+                 {_, 0},
+                 System.cmd("python3", ["-c", "import jinja2, yaml"], stderr_to_stdout: true)
+               )
+  if !@renderer?, do: @moduletag(skip: "python3 with jinja2 and yaml is missing")
 
   defp render(mode) do
     {out, 0} = System.cmd("python3", ["-c", @render, @defaults, @template, mode])
@@ -56,9 +59,8 @@ defmodule OpsCenter.Infrastructure.AppArmorHaproxyProfileTest do
   @proxy_cfg Path.join(@roles, "pg_replica_proxy/templates/pg-replica-proxy.cfg.j2")
 
   describe "the read-replica proxy's health check" do
-    @describetag :python_render
     setup do
-      if renderer?(), do: %{profile: render("complain")}, else: {:skip, "python3 jinja2/yaml missing"}
+      %{profile: render("complain")}
     end
 
     test "both scripts and their interpreters run under this profile", %{profile: p} do
@@ -98,13 +100,14 @@ defmodule OpsCenter.Infrastructure.AppArmorHaproxyProfileTest do
   end
 
   describe "parity with what the replica proxy actually runs" do
-    @describetag :python_render
     setup do
-      if renderer?(), do: %{profile: render("complain")}, else: {:skip, "python3 jinja2/yaml missing"}
+      %{profile: render("complain")}
     end
 
     test "the proxy's external-check command is the script the profile allows", %{profile: p} do
-      [cmd] = Regex.run(~r/external-check command (\S+)/, File.read!(@proxy_cfg), capture: :all_but_first)
+      [cmd] =
+        Regex.run(~r/external-check command (\S+)/, File.read!(@proxy_cfg), capture: :all_but_first)
+
       assert has_rule?(p, "#{cmd} rix,")
     end
 
