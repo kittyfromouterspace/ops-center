@@ -44,9 +44,16 @@ defmodule OpsCenter.Monitoring.FinchConnectLoggerTest do
   test "a successful connect (no error key) logs nothing" do
     meta = %{scheme: :http, host: "172.20.5.1", port: 9428, name: Req.Finch}
 
-    assert capture_log(fn ->
-             FinchConnectLogger.handle_event([:finch, :connect, :stop], %{}, meta, :no_state)
-           end) == ""
+    # capture_log sees every process's log lines, so an unrelated test's
+    # warning can land here under load (B-29). Assert that THIS logger wrote
+    # nothing, not that the whole node was silent.
+    log =
+      capture_log(fn ->
+        FinchConnectLogger.handle_event([:finch, :connect, :stop], %{}, meta, :no_state)
+      end)
+
+    refute log =~ "FinchConnectLogger"
+    refute log =~ "172.20.5.1:9428"
   end
 
   test "a request exception names the full request" do
