@@ -424,14 +424,19 @@ defmodule OpsCenter.ControlPlane.Secrets do
         do_reseal_for_replica(slug, artifact_hash, server_name, config_hash, own_txn?)
       end)
 
+    # B-34: an error, not a warning and :ok. apply_config restarts the VM
+    # right after; on a failed reseal that restart would read stale secrets,
+    # so the caller stops and retries instead.
     case result do
       :ok ->
         :ok
 
       {:error, reason} ->
-        Logger.warning("Secrets.reseal_for_replica failed slug=#{slug} server=#{server_name} reason=#{inspect(reason)}")
+        reason = with({:reseal_failed, inner} <- reason, do: inner)
 
-        :ok
+        Logger.error("Secrets.reseal_for_replica failed slug=#{slug} server=#{server_name} reason=#{inspect(reason)}")
+
+        {:error, {:reseal_failed, reason}}
     end
   end
 
@@ -441,15 +446,19 @@ defmodule OpsCenter.ControlPlane.Secrets do
         :ok
 
       {:ok, rows} ->
-        Enum.each(rows, &reseal_row(&1, config_hash, own_txn?))
-        :ok
+        case rows
+             |> Enum.map(&reseal_row(&1, config_hash, own_txn?))
+             |> Enum.reject(&(&1 == :ok)) do
+          [] -> :ok
+          [{:error, reason} | _] -> {:error, {:reseal_failed, reason}}
+        end
 
       {:error, reason} ->
         Logger.warning(
           "Secrets.reseal_for_replica read failed slug=#{slug} server=#{server_name} own_txn=#{own_txn?} reason=#{inspect(reason)}"
         )
 
-        :ok
+        {:error, {:reseal_failed, {:read, reason}}}
     end
   end
 
@@ -493,7 +502,7 @@ defmodule OpsCenter.ControlPlane.Secrets do
           "Secrets.reseal_for_replica reseal failed slug=#{row.slug} vm=#{row.vm_name} reason=#{inspect(reason)}"
         )
 
-        :ok
+        {:error, reason}
     end
   end
 

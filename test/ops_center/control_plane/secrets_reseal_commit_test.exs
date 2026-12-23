@@ -13,6 +13,7 @@ defmodule OpsCenter.ControlPlane.SecretsResealCommitTest do
   alias OpsCenter.ControlPlane.Secrets
   alias OpsCenter.Domain.ContainerBinding
   alias OpsCenter.Domain.Secret
+  alias OpsCenter.Domain.VmBootToken
   alias OpsCenter.Repo
 
   setup do
@@ -66,7 +67,10 @@ defmodule OpsCenter.ControlPlane.SecretsResealCommitTest do
 
     log =
       capture_log(fn ->
-        {:ok, :ok} =
+        # In the sandbox the reseal's own process cannot get the connection
+        # this transaction holds, so its read fails (an error, B-34); in
+        # production it takes its own pooled connection.
+        {:ok, _} =
           Repo.transaction(fn ->
             Secrets.reseal_for_replica(project.slug, "abc123", "server1", "cfg-new")
           end)
@@ -106,5 +110,29 @@ defmodule OpsCenter.ControlPlane.SecretsResealCommitTest do
       end)
 
     assert log =~ "own_txn=false"
+  end
+
+  test "a reseal that fails is an error, not a silent :ok (the restart would read stale secrets)",
+       %{
+         project: project,
+         token: token
+       } do
+    {:ok, row} =
+      :sha256
+      |> :crypto.hash(token)
+      |> Base.encode16(case: :lower)
+      |> VmBootToken.get_by_token_hash(authorize?: false)
+
+    {:ok, _} =
+      VmBootToken.reseal(row, %{sealed_bundle: "not-a-sealed-bundle"}, authorize?: false)
+
+    log =
+      capture_log(fn ->
+        assert {:error, {:reseal_failed, _}} =
+                 Secrets.reseal_for_replica(project.slug, "abc123", "server1", nil)
+      end)
+
+    assert log =~ "[error]"
+    assert log =~ "Secrets.reseal_for_replica"
   end
 end

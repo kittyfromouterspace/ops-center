@@ -740,10 +740,13 @@ defmodule OpsCenter.ControlPlane.Reconciler.Actuators.Fusebox do
     # bundle (`:bundle` bindings, e.g. build_agent's DEPLOY_KEY_*) is
     # otherwise re-sealed only on a full version swap. Re-seal it here, before
     # the restart, so a bundle-secret change converges to the running VM on
-    # this same tick. Best-effort; never blocks config convergence.
-    reseal_boot_bundle(project, server, intent, decision)
-
-    with {:ok, node} <- resolve_node(server),
+    # this same tick.
+    #
+    # B-34: the reseal commits on its own (Secrets.reseal_for_replica), and a
+    # failed one stops here: restarting would boot the VM on stale secrets
+    # while reporting success. The Loop retries; the failure shows as drift.
+    with :ok <- reseal_boot_bundle(project, server, intent, decision),
+         {:ok, node} <- resolve_node(server),
          :ok <- check_node_reachable(node) do
       ensure_restart_token(node, project, server, intent, ctx)
 
@@ -770,25 +773,22 @@ defmodule OpsCenter.ControlPlane.Reconciler.Actuators.Fusebox do
 
   # B-091: re-seal the running VM's boot-token bundle from current bindings
   # so apply_config's in-place restart delivers `:bundle` secret changes.
-  # Guarded + best-effort: a missing version/server or any failure is a
-  # no-op, never an apply_config blocker (Secrets.reseal_for_replica already
-  # swallows its own errors; the rescue covers arg/programming faults).
+  # A missing version or server is a no-op (:ok). B-34: a failed reseal is an
+  # error that stops apply_config before the restart.
   defp reseal_boot_bundle(project, server, intent, decision) do
     version = intent && intent.desired_version
     server_name = server && server.name
 
     if is_binary(version) and is_binary(server_name) do
       Secrets.reseal_for_replica(project.slug, version, server_name, decision.desired_config_hash)
+    else
+      :ok
     end
-
-    :ok
   rescue
     e ->
-      Logger.warning(
-        "Actuators.Fusebox reseal_boot_bundle failed project=#{slug(project)} reason=#{Exception.message(e)}"
-      )
+      Logger.error("Actuators.Fusebox reseal_boot_bundle failed project=#{slug(project)} reason=#{Exception.message(e)}")
 
-      :ok
+      {:error, {:reseal_failed, Exception.message(e)}}
   end
 
   # B-339: apply_config restarts the app in place, and the in-VM bootstrap then
