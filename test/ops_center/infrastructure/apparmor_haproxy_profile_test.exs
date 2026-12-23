@@ -87,7 +87,7 @@ defmodule OpsCenter.Infrastructure.AppArmorHaproxyProfileTest do
 
     test "the replica proxy's pid file and stats socket", %{profile: p} do
       assert has_rule?(p, "/run/pg-replica-proxy.pid rwk,")
-      assert has_rule?(p, "/run/pg-replica-proxy.sock rwk,")
+      assert has_rule?(p, "/run/pg-replica-proxy.sock{,.*} rwkl,")
     end
 
     test "HAProxy start-up reads", %{profile: p} do
@@ -99,6 +99,73 @@ defmodule OpsCenter.Infrastructure.AppArmorHaproxyProfileTest do
     test "both modes render; complain sets the flag, enforce does not" do
       assert render("complain") =~ "profile haproxy /usr/sbin/haproxy flags=(complain) {"
       assert render("enforce") =~ "profile haproxy /usr/sbin/haproxy {"
+    end
+  end
+
+  # B-5219: what a start, a reload or an Ansible deploy needs. These only show
+  # up on those events, so the steady state looked clean while enforce would
+  # have stopped HAProxy binding its sockets.
+  describe "start-up, reload and deploy paths" do
+    setup do
+      %{profile: render("complain")}
+    end
+
+    # Every unix socket a confined instance binds. `stats socket` lines in the
+    # role templates (the main one through `haproxy_stats_socket`), plus the
+    # master CLI socket Debian's unit passes as `-S /run/haproxy-master.sock`.
+    # AppArmor sees /var/run through its symlink as /run.
+    defp bound_sockets do
+      [main_socket] =
+        Regex.run(
+          ~r/^haproxy_stats_socket:\s*"?([^"\s]+)"?\s*$/m,
+          File.read!(Path.join(@roles, "haproxy/defaults/main.yml")),
+          capture: :all_but_first
+        )
+
+      @roles
+      |> Path.join("*/templates/*.j2")
+      |> Path.wildcard()
+      |> Enum.flat_map(fn tmpl ->
+        ~r/^\s*stats socket (\{\{\s*\w+\s*\}\}|\S+)/m
+        |> Regex.scan(File.read!(tmpl), capture: :all_but_first)
+        |> List.flatten()
+      end)
+      |> Enum.map(fn
+        "{{" <> _ = var ->
+          assert var =~ "haproxy_stats_socket", "unknown socket variable #{var}"
+          main_socket
+        path -> path
+      end)
+      |> Kernel.++(["/run/haproxy-master.sock"])
+      |> Enum.map(&String.replace_prefix(&1, "/var/run/", "/run/"))
+      |> Enum.uniq()
+    end
+
+    test "every bound socket, with its tmp/bak siblings and the hard link", %{profile: p} do
+      socks = bound_sockets()
+      assert "/run/haproxy.sock" in socks
+      assert "/run/pg-replica-proxy.sock" in socks
+      assert "/run/haproxy-master.sock" in socks
+
+      for sock <- socks do
+        assert has_rule?(p, "#{sock}{,.*} rwkl,"), "#{sock}{,.*} rwkl, missing"
+      end
+    end
+
+    test "start-up DMI reads", %{profile: p} do
+      assert has_rule?(p, "/sys/devices/virtual/dmi/id/* r,")
+    end
+
+    test "Ansible's haproxy -c validate reads its temp file as root", %{profile: p} do
+      validating =
+        @roles
+        |> Path.join("*/tasks/*.yml")
+        |> Path.wildcard()
+        |> Enum.filter(&(File.read!(&1) =~ ~r/validate:\s*"?haproxy -c/))
+
+      assert validating != [], "expected roles that validate with haproxy -c"
+      assert has_rule?(p, "@{HOME}/.ansible/tmp/ansible-tmp-*/.source* r,")
+      assert has_rule?(p, "capability dac_read_search,")
     end
   end
 

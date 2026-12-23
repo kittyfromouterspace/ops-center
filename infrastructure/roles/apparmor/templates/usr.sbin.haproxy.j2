@@ -53,6 +53,25 @@ profile haproxy /usr/sbin/haproxy{% if apparmor_profiles.haproxy.mode == 'compla
   /sys/devices/system/node/ r,
   /sys/devices/system/node/** r,
   /dev/shm/haproxy_startup_logs_* rwk,
+  # ... and the board/vendor strings for its build and host info.
+  /sys/devices/virtual/dmi/id/* r,
+
+  # B-5219: binding a unix socket. HAProxy creates <sock>.<pid>.tmp, hard-links
+  # the old socket to <sock>.<pid>.bak, renames the tmp over <sock> and removes
+  # the bak. Without these the bind fails under enforce and HAProxy does not
+  # start (or, for the master CLI socket, reload). The main stats socket
+  # (haproxy_stats_socket, under /var/run, which AppArmor resolves to /run) is
+  # re-bound only on a cold start; the master socket (Debian's unit,
+  # -S /run/haproxy-master.sock) on every reload.
+  /run/haproxy.sock{,.*} rwkl,
+  /run/haproxy-master.sock{,.*} rwkl,
+
+  # B-5219: Ansible's `validate: haproxy -c -f %s` runs this binary as root on
+  # a temp file in the remote user's 0700 ~/.ansible/tmp, so it needs
+  # dac_read_search. The capability only skips DAC read checks: the path rules
+  # in this profile still decide what may be read.
+  capability dac_read_search,
+  @{HOME}/.ansible/tmp/ansible-tmp-*/.source* r,
 
   # B-5198: the same binary runs the read-replica proxy
   # (roles/pg_replica_proxy): its pid file and stats socket, and its external
@@ -61,7 +80,7 @@ profile haproxy /usr/sbin/haproxy{% if apparmor_profiles.haproxy.mode == 'compla
   # script that execs a python3 -I helper (stdlib only), which asks the
   # Patroni voters over HTTP (network inet stream, above).
   /run/pg-replica-proxy.pid rwk,
-  /run/pg-replica-proxy.sock rwk,
+  /run/pg-replica-proxy.sock{,.*} rwkl,
   /usr/local/bin/pg-replica-check rix,
   /usr/local/bin/pg-replica-check-follower rix,
   /usr/local/bin/patroni-quorum-leader rix,

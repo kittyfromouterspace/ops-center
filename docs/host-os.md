@@ -71,6 +71,14 @@ read-replica proxy (`pg-replica-proxy.service`). It covers that proxy's pid
 file, stats socket and external health check (`pg-replica-check`, which runs
 `patroni-quorum-leader` under python3). The check runs under the haproxy
 profile itself, because HAProxy sets no_new_privs and the kernel refuses a
-switch to a child profile. Not covered yet: Ansible's `haproxy -c` config
-validation, which reads its temp file from `~/.ansible/tmp`. Handle that before
-enforce.
+switch to a child profile.
+
+Some accesses happen only on a start, a reload or a deploy, so a quiet steady
+state does not prove the profile complete (B-5219). The profile covers them:
+the socket bind sequence (`<sock>.<pid>.tmp`, a hard link to `<sock>.<pid>.bak`,
+then a rename) for the main stats socket, the master CLI socket and the replica
+proxy's socket; the start-up DMI reads; and Ansible's `validate: haproxy -c`,
+which reads its temp file in the remote user's `~/.ansible/tmp` as root
+(`capability dac_read_search`). Before enforce, restart each instance and run a
+validating play in complain mode, and check that no haproxy-profile ALLOWED
+lines appear.
