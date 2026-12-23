@@ -44,6 +44,31 @@ No database migrations. The Elixir libraries stay at v1.1.0.
   It needs a builder from v1.1.10 or later: an older builder ignores
   `verify_tag`, and the channel refuses its builds as unverified.
 
+## v1.1.35
+
+No migration. Builder and host should be updated together, as with every
+release.
+
+- **Project crons (B-21): the public edge refuses cron paths only after the
+  `haproxy` role has run.** The control plane writes
+  `/etc/haproxy/cron-deny.map` on every edge from the first boot of this
+  release, but HAProxy only uses it once the role from this tag has added the
+  rule to `ft_https` (`haproxy_cron_deny: true`, the default).
+  - Run `--tags haproxy` on every edge, one host at a time, after checking
+    `--list-tasks` and a dry run.
+  - Then open /drift: the "Edge: cron paths refused" panel must show every
+    edge in sync. "Not enforcing" means the edge has not loaded the rule (or
+    did not answer).
+  - Until then a non-public cron path is still served through the public
+    edge; the cron's trigger secret (`secret_env`) is what protects it. Set
+    `secret_env` on every non-public cron; `set_cron` warns when it is missing.
+- **Crons: no response bodies in logs or run rows.** The runner used to keep up
+  to 200 characters of the app's answer. It now keeps the HTTP status and the
+  error class only.
+- **Crons: a connection reset is final.** The runner no longer moves to the
+  next replica on `econnreset` or a closed connection, because the app may
+  already have run the job.
+
 ## v1.1.34
 
 No migration. Builder and host should be updated together, as with every

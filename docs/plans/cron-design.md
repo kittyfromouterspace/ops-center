@@ -48,7 +48,7 @@ A per-project cron spec names a path. The leader's per-minute tick finds due
 crons, enqueues one Oban job per (cron, scheduled slot), and the job sends
 `POST http://<healthy replica>:<port><path>` with a per-project bearer
 secret. On a connection failure or 502/503 it tries the next healthy replica.
-It records the status code, duration and a bounded body excerpt.
+It records the status code and duration; no response body (B-21 review, GDPR).
 
 - Runs when a VM or a host is down: any serving replica on any host takes it,
   and the scheduler itself moves with Oban leadership.

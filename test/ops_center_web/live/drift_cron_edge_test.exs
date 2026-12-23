@@ -28,6 +28,23 @@ defmodule OpsCenterWeb.DriftCronEdgeTest do
     assert render_async(view) =~ "Edge: cron paths refused"
   end
 
+  # B-21 review: a non-public cron with no derivable key is served by the
+  # edge; /drift must say so instead of dropping it silently.
+  test "a cron that can't be denied is shown as not enforcing", %{conn: conn} do
+    p = project!(%{domain: "u.example.test"})
+    cron!(p, %{name: "spacey", path: "/api/cron/a%20b"})
+
+    {:ok, _view, html} =
+      fn ->
+        conn |> log_in_user(Factory.create!(:admin)) |> live(~p"/drift")
+      end
+      |> ExUnit.CaptureLog.with_log()
+      |> elem(0)
+
+    assert html =~ "not enforcing"
+    assert html =~ "#{p.slug}/spacey"
+  end
+
   test "says so when nothing is declared", %{conn: conn} do
     {:ok, _view, html} = conn |> log_in_user(Factory.create!(:admin)) |> live(~p"/drift")
     assert html =~ "No non-public cron paths declared."

@@ -502,6 +502,23 @@ defmodule OpsCenterWeb.DriftLive do
       <p class="text-xs text-base-content/60 mb-2">
         Non-public project cron paths. ft_https answers 404 for these host+path prefixes; the control plane's runner calls replicas directly.
       </p>
+      <div
+        :if={@cron_edge_unreadable}
+        id="cron-edge-unreadable"
+        class="alert alert-error text-xs mb-2"
+      >
+        Crons could not be read: the edges keep their last deny map. Check the control plane log.
+      </div>
+      <div
+        :if={@cron_edge_undeniable != []}
+        id="cron-edge-undeniable"
+        class="alert alert-error text-xs mb-2"
+      >
+        <span>
+          <span class="badge badge-xs badge-error">not enforcing</span>
+          No edge deny key for {Enum.join(@cron_edge_undeniable, ", ")}: the public edge serves these cron paths. Fix the path, or set public: true if that is intended.
+        </span>
+      </div>
       <div :if={@cron_edge_rules == []} class="text-xs text-base-content/40">
         No non-public cron paths declared.
       </div>
@@ -989,8 +1006,19 @@ defmodule OpsCenterWeb.DriftLive do
   # map. The live read is RPC to every edge, so it runs async: /drift must
   # render even when an edge does not answer.
   defp load_cron_edge(socket) do
+    {rules, undeniable, unreadable} =
+      case HAProxyConfigSync.cron_deny_plan() do
+        {:ok, pairs, undeniable} -> {pairs, undeniable, false}
+        {:error, _} -> {[], [], true}
+      end
+
     socket =
-      assign(socket, cron_edge_rules: HAProxyConfigSync.cron_deny_pairs(), cron_edge_live: nil)
+      assign(socket,
+        cron_edge_rules: rules,
+        cron_edge_undeniable: undeniable,
+        cron_edge_unreadable: unreadable,
+        cron_edge_live: nil
+      )
 
     if connected?(socket),
       do: start_async(socket, :cron_edge_live, fn -> HAProxyConfigSync.cron_deny_edges() end),

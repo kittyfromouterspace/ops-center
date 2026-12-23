@@ -30,7 +30,7 @@ defmodule OpsCenter.Monitoring.Rules.CronFailed do
   @impl true
   def remediation_hint do
     "A project cron fails. Read the newest runs with cron_runs (HTTP status, error) and the app's " <>
-      "logs around the slot (get_logs, component:cron for the body excerpt). 401/403: the secret " <>
+      "own logs around the slot (get_logs, app_name:<slug>; OpsCenter keeps no response body). 401/403: the secret " <>
       "binding and the app's expected secret differ. Fix the job, then run_cron_now to confirm."
   end
 

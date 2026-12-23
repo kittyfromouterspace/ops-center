@@ -137,9 +137,9 @@ defmodule OpsCenter.Infrastructure.HAProxyConfigSync do
   # fusebox's assembled ACLs, but still takes add-on path mounts from
   # paths.map when `:addon_edge_mounts` is on (`haproxy_addon_mounts` in the
   # role).
-  @spec desired_maps() :: [{String.t(), [{String.t(), String.t()}]}]
-  def desired_maps do
-    edge_maps() ++ cron_deny_maps()
+  @spec desired_maps(keyword()) :: [{String.t(), [{String.t(), String.t()}]}]
+  def desired_maps(opts \\ []) do
+    edge_maps() ++ cron_deny_maps(opts)
   end
 
   defp edge_maps do
@@ -161,10 +161,15 @@ defmodule OpsCenter.Infrastructure.HAProxyConfigSync do
     end
   end
 
-  defp cron_deny_maps do
-    if Application.get_env(:ops_center, :cron_edge_deny, true),
-      do: [{@cron_deny_map_file, cron_deny_pairs()}],
-      else: []
+  # A failed read leaves the edges' cron map as it is: syncing an empty list
+  # would delete every live deny entry and make every cron path public.
+  defp cron_deny_maps(opts) do
+    with true <- Application.get_env(:ops_center, :cron_edge_deny, true),
+         {:ok, pairs, _undeniable} <- cron_deny_plan(opts) do
+      [{@cron_deny_map_file, pairs}]
+    else
+      _ -> []
+    end
   end
 
   @doc "The cron deny map's path on every edge (B-21)."
@@ -178,36 +183,78 @@ defmodule OpsCenter.Infrastructure.HAProxyConfigSync do
   """
   @spec cron_deny_pairs() :: [{String.t(), String.t()}]
   def cron_deny_pairs do
+    case cron_deny_plan() do
+      {:ok, pairs, _undeniable} -> pairs
+      {:error, _} -> []
+    end
+  end
+
+  @doc """
+  B-21 review: the deny map and what it can't cover. `{:ok, pairs, undeniable}`
+  where `undeniable` lists `"<slug>/<name>"` for every non-public cron that has
+  a concrete domain but no derivable key: such a cron is served by the edge, so
+  it is logged at error level and shown on /drift as not enforced, never
+  dropped silently. `{:error, reason}` when the crons can't be read; callers
+  must then leave the live map alone. `read:` replaces the query (tests).
+  """
+  @spec cron_deny_plan(keyword()) ::
+          {:ok, [{String.t(), String.t()}], [String.t()]} | {:error, term()}
+  def cron_deny_plan(opts \\ []) do
+    read = Keyword.get(opts, :read, &read_non_public_crons/0)
+
+    try do
+      {pairs, undeniable} =
+        Enum.reduce(read.(), {[], []}, fn c, {pairs, undeniable} ->
+          domains = (c.project && all_domains(c.project)) || []
+          concrete = Enum.reject(domains, &(is_nil(&1) or String.starts_with?(&1, "*")))
+          value = "cron:#{c.project.slug}/#{c.name}"
+          keys = for d <- concrete, do: cron_deny_key(d, c.path)
+
+          if Enum.any?(keys, &is_nil/1),
+            do: {pairs ++ for(k <- keys, k, do: {k, value}), ["#{c.project.slug}/#{c.name}" | undeniable]},
+            else: {pairs ++ Enum.map(keys, &{&1, value}), undeniable}
+        end)
+
+      undeniable = Enum.sort(undeniable)
+
+      if undeniable != [] do
+        Logger.error(
+          "HAProxyConfigSync.cron_deny_plan: no edge deny key for #{Enum.join(undeniable, ", ")}; " <>
+            "the public edge serves these cron paths (fix the path or set public: true)"
+        )
+      end
+
+      {:ok, pairs |> Enum.uniq_by(&elem(&1, 0)) |> Enum.sort(), undeniable}
+    rescue
+      e ->
+        Logger.error("HAProxyConfigSync.cron_deny_plan: crons unreadable, edge map left as is: #{Exception.message(e)}")
+
+        {:error, e}
+    end
+  end
+
+  defp read_non_public_crons do
     OpsCenter.Domain.Cron
     |> Ash.Query.filter(public == false)
     |> Ash.Query.load(:project)
     |> Ash.read!(authorize?: false)
-    |> Enum.flat_map(fn c ->
-      for d <- (c.project && all_domains(c.project)) || [],
-          key = cron_deny_key(d, c.path),
-          key != nil,
-          do: {key, "cron:#{c.project.slug}/#{c.name}"}
-    end)
-    |> Enum.uniq_by(&elem(&1, 0))
-    |> Enum.sort()
-  rescue
-    e ->
-      Logger.warning("HAProxyConfigSync.cron_deny_pairs: #{Exception.message(e)}")
-      []
   end
 
   @doc """
   Pure: the map key for a domain and a cron path, normalised exactly like
   `ft_https` normalises the request before the lookup (`base,url_dec,lower`,
-  port dropped, a trailing `/` added, slashes merged, `/./` removed). `nil`
-  for a missing or wildcard domain, or for anything outside the safe
-  character set (the key is sent as a stats-socket command).
+  port dropped, a trailing `/` added, slashes merged, `/./` removed). The
+  query and fragment are dropped first: the edge matches on HAProxy's `base`
+  (host + path), never the query. `nil` for a missing or wildcard domain, or
+  for anything outside the safe character set (the key is sent as a
+  stats-socket command).
   """
   @spec cron_deny_key(String.t() | nil, String.t()) :: String.t() | nil
   def cron_deny_key(domain, path) when is_binary(domain) and is_binary(path) do
     if String.starts_with?(domain, "*") do
       nil
     else
+      path = path |> String.split(["?", "#"], parts: 2) |> hd()
       decoded = try do: URI.decode(path), rescue: (_ -> path)
 
       key =

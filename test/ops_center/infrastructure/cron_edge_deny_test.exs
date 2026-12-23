@@ -43,6 +43,50 @@ defmodule OpsCenter.Infrastructure.CronEdgeDenyTest do
     end
   end
 
+  describe "query strings (B-21 review)" do
+    test "the key ignores the query and any fragment: the edge matches on host + path" do
+      assert Sync.cron_deny_key("a.test", "/api/cron/x?token=1&b=2") == "a.test/api/cron/x/"
+      assert Sync.cron_deny_key("a.test", "/api/cron/x?") == "a.test/api/cron/x/"
+      assert Sync.cron_deny_key("a.test", "/api/cron/x#frag") == "a.test/api/cron/x/"
+    end
+
+    test "a non-public cron whose path has a query is in the deny map" do
+      p = project!(%{domain: "q.example.test"})
+      cron!(p, %{name: "batch", path: "/api/cron/batch?size=50"})
+
+      assert Map.new(Sync.cron_deny_pairs())["q.example.test/api/cron/batch/"] ==
+               "cron:#{p.slug}/batch"
+    end
+  end
+
+  describe "cron_deny_plan/0: nothing is dropped silently (B-21 review)" do
+    test "a cron whose key can't be derived is reported, logged at error level, and not in the pairs" do
+      p = project!(%{domain: "u.example.test"})
+      # %20 decodes to a space: outside what the stats socket may carry.
+      cron!(p, %{name: "spacey", path: "/api/cron/a%20b"})
+      cron!(p, %{name: "fine", path: "/api/cron/fine"})
+
+      log =
+        ExUnit.CaptureLog.capture_log(fn ->
+          assert {:ok, pairs, undeniable} = Sync.cron_deny_plan()
+          assert {"u.example.test/api/cron/fine/", "cron:#{p.slug}/fine"} in pairs
+          refute Enum.any?(pairs, fn {_k, v} -> v == "cron:#{p.slug}/spacey" end)
+          assert "#{p.slug}/spacey" in undeniable
+        end)
+
+      assert log =~ "[error]"
+      assert log =~ "#{p.slug}/spacey"
+    end
+
+    test "a failed read is an error, never an empty map that would wipe the live deny entries" do
+      assert {:error, _} = Sync.cron_deny_plan(read: fn -> raise "db down" end)
+
+      refute Enum.any?(Sync.desired_maps(read: fn -> raise "db down" end), fn {f, _} ->
+               f == Sync.cron_deny_map_file()
+             end)
+    end
+  end
+
   describe "cron_deny_pairs/0" do
     test "every domain of the project, for each non-public cron", %{} do
       p =

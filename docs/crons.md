@@ -16,7 +16,7 @@ set_cron(project: "example_app", name: "cleanup-sessions",
 ```
 
 - **`schedule`**: a five-field cron expression, evaluated in `timezone` (IANA; default `Etc/UTC`). It handles DST: a 02:30 job in a zone that skips 02:00–03:00 does not run that night.
-- **`secret_env`**: the env-var name of one of the project's own bindings. The runner resolves it server-side and sends `Authorization: Bearer <value>`. With `auth_header: "x-cron-secret"` it sends the raw value in that header instead. **Never pass a secret value to `set_cron`**: create the binding with `set_secret` / `set_binding` first. `set_cron` warns when the binding is missing or inactive.
+- **`secret_env`**: the env-var name of one of the project's own bindings. The runner resolves it server-side and sends `Authorization: Bearer <value>`. With `auth_header: "x-cron-secret"` it sends the raw value in that header instead. **Never pass a secret value to `set_cron`**: create the binding with `set_secret` / `set_binding` first. `set_cron` warns when the binding is missing or inactive, and when a non-public cron has no `secret_env` at all. **Always set `secret_env` on a non-public cron:** the edge rule below is defense in depth only, and the secret is the job's real authentication.
 - **`timeout_s`** (default 60, max 3600): how long to wait for the answer.
 - **`overlap`**: `skip` (default) skips a slot while the previous run is still in flight. `allow` runs them side by side.
 - **`catch_up`**: `none` (default) records slots missed while the scheduler was down as `skipped_missed`. `latest` runs the newest missed slot once, if it is within `catch_up_window_s` (default 3600). There is never a burst.
@@ -29,20 +29,21 @@ Optional fields keep their current value when `set_cron` updates a cron.
 
 - `CronTick` runs every minute on the leader. It is an Oban Cron job, so it moves with leadership.
 - Each run is an Oban job on the `crons` queue, unique per (cron, slot, trigger). The first thing it does is insert a `CronRun` row with that identity, so a slot runs at most once even across a leader change.
-- **Replica choice and failover.** The runner picks replicas the same way the health checker does: a heartbeat in the last 5 minutes, an observed IP, and a passing HTTP check. It moves to the next replica only when the request never reached the app: connection refused, host unreachable, DNS failure, connection reset, or a 502/503 from the app's proxy. A timeout or any other answer is final, because the job may already be running.
+- **Replica choice and failover.** The runner picks replicas the same way the health checker does: a heartbeat in the last 5 minutes, an observed IP, and a passing HTTP check. It moves to the next replica only when the request never reached the app: connection refused, host unreachable, network unreachable, DNS failure, or a 502/503 from the app's proxy. A timeout, a connection reset, a closed connection or any other answer is final, because the app may already have the request and running the job twice is worse than one recorded failure.
 - **No replica serving:** the run is `no_replica` and `CronNoReplica` fires.
 - **Paused crons** advance silently, and there is no catch-up of the pause. `run_cron_now` still works on them.
-- **Logs:** one log line per run, with VictoriaLogs fields `component: cron`, `project`, `cron`, `cron_status` and a body excerpt of up to 200 characters.
+- **Logs:** one log line per run, with VictoriaLogs fields `component: cron`, `project`, `cron`, `cron_status`, the HTTP status and the replica. The app's response body is never stored or logged, because an app may echo personal data in it; run rows keep only the status code and the error class.
 - **Retention:** run rows are kept for 30 days (`CronRunPruner`, daily).
 
 ## The public edge
 
 A cron path is not served through the public edge unless the cron is `public: true` (owner decision 2026-12-23). The control plane keeps `/etc/haproxy/cron-deny.map` current on every edge over the HAProxy stats socket. Keys are `<host><path>/` for every domain of the project, and values are `cron:<slug>/<name>`. `ft_https` answers 404 when the normalised host+path of a request starts with a key. This works on both edge models (static edge and file model). The runner calls replicas directly, so the rule never blocks it.
 
-- **What counts as the same path.** The request is normalised the way the keys are: percent-decoded, lowercased, port dropped, a trailing `/` added, slashes merged, `/./` removed. So `/api/cron/job`, `/api/cron/job/x`, `//api/cron/job`, `/api/cron/%6Aob` and `/API/CRON/JOB` are refused, while `/api/cron/jobs` is served. The query string never counts.
+- **What counts as the same path.** The request is normalised the way the keys are: percent-decoded, lowercased, port dropped, a trailing `/` added, slashes merged, `/./` removed. So `/api/cron/job`, `/api/cron/job/x`, `//api/cron/job`, `/api/cron/%6Aob` and `/API/CRON/JOB` are refused, while `/api/cron/jobs` is served. The query string never counts: a cron declared as `/api/cron/job?batch=50` is denied as `/api/cron/job`, and the runner still calls it with its query.
 - **Not normalised:** `..` segments (for example `/x/../api/cron/job`). The trigger secret stays the job's authentication; the edge rule is defense in depth.
+- **Nothing is dropped silently.** `set_cron` refuses a non-public cron whose path can't become a deny key (for example one that decodes to a space). A cron already stored with such a path is logged at error level and listed on /drift as not enforced. If the crons can't be read at all, the deny map is left as it is on the edges instead of being emptied.
 - **Visible on /drift:** the "Edge: cron paths refused" panel lists every rule and, for each edge, whether its live map is in sync. "Not enforcing" means the edge did not answer, or its HAProxy has not loaded the map yet.
-- **Rollout:** the `haproxy` role seeds the map file and adds the rule (`haproxy_cron_deny: true` by default). Run the role on every edge first. Until then the map file is written but HAProxy does not use it, and /drift shows the edge as not enforcing.
+- **Rollout:** the `haproxy` role seeds the map file and adds the rule (`haproxy_cron_deny: true` by default). Run the role on every edge, one host at a time (`--tags haproxy`, check `--list-tasks` first), then open /drift: the "Edge: cron paths refused" panel must show each edge in sync. Until the role has run, the map file is written but HAProxy does not use it, and /drift shows the edge as not enforcing.
 - `set_cron` and `delete_cron` push the map at once. The regular edge-map sync (`HAProxyConfigSync.sync_domain_maps/0`) also keeps it current, for example after a domain change.
 
 ## Tools and UI
