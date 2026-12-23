@@ -247,6 +247,8 @@ config :ops_center, Oban,
        {"1-59/2 * * * *", OpsCenter.ReleaseChannel.Worker},
        # B-5140: projects following `latest`: poll tags, apply approved ones.
        {"*/2 * * * *", OpsCenter.ControlPlane.LatestTagWorker},
+       # B-5261: apply go-live / add-test proposals a person approved.
+       {"* * * * *", OpsCenter.Environments.GoLiveWorker},
        # B-1816: the restart_units rung, one unit per tick, offset from the
        # reboot campaign (off unless UNIT_RESTART_CAMPAIGN_MODE=propose).
        {"5-55/10 * * * *", OpsCenter.Maintenance.UnitRestartCampaign},
