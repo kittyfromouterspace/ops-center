@@ -221,7 +221,7 @@ Note: blog_app's repo is "blog-site" and its release name is "blog" (not "blog_a
 - **Patroni Raft** (built-in) is the distributed consensus store for leader election (port 5010 via WireGuard, data in `/var/lib/patroni/raft/`)
 - Server1 is typically the primary; Server2 is the synchronous replica
 - Connection pooling via **PgBouncer** (port 6432)
-- Read replica endpoint via **pg-replica-proxy** (port 6433 on the bridge, B-596). A project gets it as `REPLICA_DATABASE_URL` with `config["enable_read_replica"]`. Ops Center itself uses it for lag-tolerant reports and statistics through `OpsCenter.ReadRepo`. Those reads fall back to the primary when the replica is not configured or cannot be reached; telemetry `[:ops_center, :read_repo, :query | :fallback]` (B-5196).
+- Read replica endpoint via **pg-replica-proxy** (port 6433 on the bridge, B-596). A project gets it as `REPLICA_DATABASE_URL` with `config["enable_read_replica"]`. Ops Center itself uses it through `OpsCenter.ReadRepo` for reads that only display history: the change-failure report, step-timing statistics, MCP tool usage, the insight replay and the project metrics panel. The traffic dashboard stays on the primary, because it re-reads right after each rollup is written. Those reads fall back to the primary when the replica is not configured or cannot be reached; telemetry `[:ops_center, :read_repo, :query | :fallback]` (B-5196).
 - Database password contains `/` characters — URL-encoded as `%2F` in DATABASE_URL
 
 ### Databases
