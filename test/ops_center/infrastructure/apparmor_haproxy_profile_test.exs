@@ -134,7 +134,9 @@ defmodule OpsCenter.Infrastructure.AppArmorHaproxyProfileTest do
         "{{" <> _ = var ->
           assert var =~ "haproxy_stats_socket", "unknown socket variable #{var}"
           main_socket
-        path -> path
+
+        path ->
+          path
       end)
       |> Kernel.++(["/run/haproxy-master.sock"])
       |> Enum.map(&String.replace_prefix(&1, "/var/run/", "/run/"))
