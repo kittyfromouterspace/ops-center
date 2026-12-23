@@ -29,6 +29,7 @@ JIRA_EMAIL=ops-bot@your-org.example
 JIRA_API_TOKEN=…
 TICKET_JIRA_PROJECTS='{"my-app":"ENG","other":"OPS"}'
 TICKET_JIRA_DEFAULT_PROJECT=ENG
+TICKET_JIRA_ISSUE_TYPE=Task   # optional; issue type for created issues (default Task)
 
 # or GitHub:
 TICKET_PROVIDER=github

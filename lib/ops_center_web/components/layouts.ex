@@ -130,6 +130,14 @@ defmodule OpsCenterWeb.Layouts do
               <div class="text-xs truncate text-primary/80">{@current_user.email}</div>
             </div>
           </div>
+          <div
+            :if={assigns[:current_user] && @current_user}
+            data-running-version
+            title={running_version_title()}
+            class="text-[0.65rem] tracking-wider text-primary/40 truncate"
+          >
+            {running_version_label()}
+          </div>
           <div class="flex items-center justify-between">
             <span class="system-ticker">
               <span class="animate-cyber-pulse">SYS::ACTIVE</span>
@@ -150,6 +158,16 @@ defmodule OpsCenterWeb.Layouts do
 
     <.flash_group flash={@flash} />
     """
+  end
+
+  # B-5229: the release this VM runs (cached in RunningVersion).
+  defp running_version_label, do: OpsCenter.RunningVersion.label(OpsCenter.RunningVersion.current())
+
+  defp running_version_title do
+    case OpsCenter.RunningVersion.current() do
+      %{artifact: a} when is_binary(a) -> "artifact #{a}"
+      _ -> "no artifact (development build)"
+    end
   end
 
   defp nav_sections(assigns) do

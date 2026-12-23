@@ -1165,6 +1165,7 @@ if config_env() == :prod do
     ticketing_jira_token: System.get_env("JIRA_API_TOKEN"),
     ticketing_jira_projects: decode_json_map.(System.get_env("TICKET_JIRA_PROJECTS")),
     ticketing_jira_default_project: System.get_env("TICKET_JIRA_DEFAULT_PROJECT"),
+    ticketing_jira_issue_type: System.get_env("TICKET_JIRA_ISSUE_TYPE"),
     ticketing_webhook_secret: System.get_env("TICKET_WEBHOOK_SECRET"),
     ticketing_webhook_token: System.get_env("TICKET_WEBHOOK_TOKEN")
 
