@@ -212,6 +212,16 @@
     state: directory
     mode: "0755"
 
+# B-5194: the unit's ExecReload runs this before every reload (see
+# haproxy.service.j2), so it must exist before the drop-in that calls it.
+- name: Install the server-state save script
+  ansible.builtin.template:
+    src: haproxy-save-server-state.sh.j2
+    dest: /usr/local/sbin/haproxy-save-server-state
+    owner: root
+    group: root
+    mode: "0755"
+
 - name: Deploy HAProxy systemd override
   ansible.builtin.template:
     src: haproxy.service.j2
