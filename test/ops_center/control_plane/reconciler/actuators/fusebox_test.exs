@@ -5,7 +5,9 @@ defmodule OpsCenter.ControlPlane.Reconciler.Actuators.FuseboxTest do
 
   alias OpsCenter.ControlPlane.Reconciler.Actuators.Fusebox, as: FuseboxActuator
   alias OpsCenter.ControlPlane.Reconciler.Decision
+  alias OpsCenter.ControlPlane.Secrets
   alias OpsCenter.Domain.ProjectIntent
+  alias OpsCenter.Domain.VmBootToken
   alias OpsCenter.Factory
   alias OpsCenter.Infrastructure.FirecrackerManager
 
@@ -641,6 +643,32 @@ defmodule OpsCenter.ControlPlane.Reconciler.Actuators.FuseboxTest do
         )
 
       assert {:error, :unknown_server} = FuseboxActuator.apply_config(ctx)
+    end
+
+    test "a failed reseal fails apply_config before any RPC (B-34)" do
+      project = Factory.create!(:project, %{slug: "reseal-#{int()}"})
+      server = Factory.create!(:server, %{name: "server1"})
+      ctx = build_ctx(project, server, artifact_status: :ready, present_on_servers: ["server1"])
+      version = ctx.intent.desired_version
+
+      {:ok, %{token: token, token_row: row}} =
+        Secrets.issue_boot_token(
+          project,
+          "server1",
+          version,
+          "#{project.slug}-vm",
+          ttl_seconds: 60
+        )
+
+      {:ok, _} = Secrets.consume_token(token, "10.0.0.1")
+      {:ok, row} = Ash.get(VmBootToken, row.id, authorize?: false)
+
+      {:ok, _} =
+        VmBootToken.reseal(row, %{sealed_bundle: "corrupt"}, authorize?: false)
+
+      # Not :node_unreachable: the reseal is checked first, so a VM is never
+      # restarted onto a bundle that could not be refreshed.
+      assert {:error, {:reseal_failed, _}} = FuseboxActuator.apply_config(ctx)
     end
 
     test "does not require an artifact (apply_config is env-only)" do

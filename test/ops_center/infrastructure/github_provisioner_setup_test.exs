@@ -484,6 +484,37 @@ defmodule OpsCenter.Infrastructure.GitHubProvisionerSetupTest do
     end
   end
 
+  test "an inactive (staged) build-agent binding to the project's key is activated (B-34)", %{
+    project: project
+  } do
+    connect!()
+    env = "DEPLOY_KEY_" <> String.upcase(project.slug)
+
+    {:ok, _} =
+      ContainerBinding.create_binding(
+        %{
+          project_slug: "build_agent",
+          env_var_name: env,
+          secret_service: project.slug,
+          secret_key: "deploy_ssh_key",
+          via: :bundle,
+          is_active: false
+        },
+        authorize?: false
+      )
+
+    assert {:ok, result} = GitHubProvisioner.setup(project)
+    assert result.binding == :activated
+
+    assert [%{is_active: true}] =
+             ContainerBinding
+             |> Ash.Query.filter(project_slug == "build_agent" and env_var_name == ^env)
+             |> Ash.read!(authorize?: false)
+
+    assert {:ok, again} = GitHubProvisioner.setup(project)
+    assert again.binding == :ok
+  end
+
   test "provision/1 (first provisioning) goes through setup and keeps its return shape", %{
     project: project
   } do

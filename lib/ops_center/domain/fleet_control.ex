@@ -934,6 +934,8 @@ defmodule OpsCenter.Domain.FleetControl do
 
   defp binding_line(:ok), do: nil
 
+  defp binding_line(:activated), do: "build agent's deploy-key binding was staged (inactive); it is active now"
+
   defp binding_line({:elsewhere, service, key}),
     do: "note: the build agent's deploy-key binding points at #{service}/#{key}, not the key set up here"
 
