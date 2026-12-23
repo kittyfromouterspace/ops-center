@@ -107,7 +107,7 @@ frontend ft_https
     http-request del-header CF-Connecting-IP unless { src -f {{ haproxy_cloudflare_ips_file }} }
 {% if haproxy_internal_api_fleet_only | default(true) %}
 {%   set haproxy_internal_api_sources = ['127.0.0.1'] %}
-{%   for h in groups['all'] %}
+{%   for h in (groups | default({})).get('all', []) %}
 {%     set hv = hostvars[h] %}
 {%     if hv.ansible_host is defined and hv.ansible_host is match('^[0-9.:a-fA-F]+$') %}
 {%       set _ = haproxy_internal_api_sources.append(hv.ansible_host) %}

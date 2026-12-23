@@ -70,7 +70,12 @@ defmodule OpsCenterWeb.Plugs.VerifyInternalTokenTest do
 
   describe "audit address" do
     test "a rejected request is logged with the peer address, not a forged X-Forwarded-For" do
-      conn = Plug.Conn.put_req_header(%{build_conn() | remote_ip: {192, 0, 2, 10}}, "x-forwarded-for", "203.0.113.99")
+      conn =
+        Plug.Conn.put_req_header(
+          %{build_conn() | remote_ip: {192, 0, 2, 10}},
+          "x-forwarded-for",
+          "203.0.113.99"
+        )
 
       log = capture_log(fn -> call("not-a-valid-bearer", conn) end)
 
