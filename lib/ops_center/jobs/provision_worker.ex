@@ -352,9 +352,8 @@ defmodule OpsCenter.Jobs.ProvisionWorker do
       {:ok, existing} ->
         case OpsCenter.Vault.decrypt(existing.encrypted_value) do
           {:ok, value} when is_binary(value) ->
-            if too_short?(generator, value),
-              do: replace_short_secret(project_slug, key, description, generator),
-              else: {:ok, value}
+            warn_if_short(project_slug, key, value)
+            {:ok, value}
 
           _ ->
             {:error, {:undecryptable_secret, key}}
@@ -397,26 +396,22 @@ defmodule OpsCenter.Jobs.ProvisionWorker do
 
   # B-15: Phoenix's cookie session store refuses a secret_key_base under 64
   # bytes and raises on every response that writes the session. Keys generated
-  # before the fix were 43 characters. Replacing one only invalidates sessions
-  # it could never have issued.
+  # before the fix were 43 characters. An existing short key is NOT replaced
+  # here: Phoenix.Token, signed or encrypted values and any app data encrypted
+  # with a key derived from it would stop working. It is reported, and the
+  # owner sets a new value on the secrets screen when the app can take it.
   @min_secret_key_base 64
 
-  defp too_short?(:generate_secret_key_base, value), do: byte_size(value) < @min_secret_key_base
-  defp too_short?(_generator, _value), do: false
-
-  defp replace_short_secret(project_slug, key, description, generator) do
-    value = apply_generator(generator)
-
+  defp warn_if_short(project_slug, "secret_key_base" = key, value) when byte_size(value) < @min_secret_key_base do
     Logger.warning(
-      "ProvisionWorker: #{project_slug}/#{key} was shorter than #{@min_secret_key_base} bytes; replaced it (B-15)"
+      "ProvisionWorker: #{project_slug}/#{key} is #{byte_size(value)} bytes; Phoenix's cookie " <>
+        "session store needs at least #{@min_secret_key_base}. Not rotated automatically (tokens " <>
+        "and data derived from it would break): set a new value on the secrets screen and restart " <>
+        "the project (B-15)."
     )
-
-    case Secret.set_secret(project_slug, key, value, "#{description} for #{project_slug}", authorize?: false) do
-      :ok -> {:ok, value}
-      {:ok, _} -> {:ok, value}
-      {:error, reason} -> {:error, {:secret_write_failed, key, reason}}
-    end
   end
+
+  defp warn_if_short(_project_slug, _key, _value), do: :ok
 
   defp apply_generator(:generate_secret), do: generate_secret()
   defp apply_generator(:generate_secret_key_base), do: generate_secret_key_base()

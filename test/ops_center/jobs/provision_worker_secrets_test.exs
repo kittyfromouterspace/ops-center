@@ -79,22 +79,21 @@ defmodule OpsCenter.Jobs.ProvisionWorkerSecretsTest do
       assert byte_size(skb) >= 64
     end
 
-    test "an existing too-short key is replaced; the other secrets are kept" do
+    test "an existing too-short key is kept, with a warning that names it" do
+      # Never rotated automatically: tokens, signed values and any data
+      # encrypted with a key derived from it would stop working.
       short = String.duplicate("s", 43)
       :ok = put_secret("secret_key_base", short)
-      :ok = put_secret("token_signing_secret", short)
 
-      assert {:ok, values} = ProvisionWorker.ensure_project_secrets(@slug)
+      log =
+        ExUnit.CaptureLog.capture_log(fn ->
+          assert {:ok, %{secret_key_base: ^short}} =
+                   ProvisionWorker.ensure_project_secrets(@slug)
+        end)
 
-      assert byte_size(values.secret_key_base) >= 64
-      assert {:ok, stored} = OpsCenter.Vault.decrypt(secret("secret_key_base").encrypted_value)
-      assert stored == values.secret_key_base
-      # Only secret_key_base has a length rule; nothing else is rotated.
-      assert values.token_signing_secret == short
-
-      # The new key is kept on the next run.
-      assert {:ok, again} = ProvisionWorker.ensure_project_secrets(@slug)
-      assert again.secret_key_base == values.secret_key_base
+      assert log =~ "#{@slug}/secret_key_base is 43 bytes"
+      assert log =~ "64"
+      refute log =~ short
     end
 
     test "an existing key of 64 bytes or more is kept" do
