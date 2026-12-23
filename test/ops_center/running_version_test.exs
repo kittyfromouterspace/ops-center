@@ -108,36 +108,27 @@ defmodule OpsCenter.RunningVersionTest do
     end
   end
 
-  describe "current/0" do
-    setup do
-      previous = System.get_env("ARTIFACT_HASH")
-      RunningVersion.reset_cache()
-
-      on_exit(fn ->
-        if previous,
-          do: System.put_env("ARTIFACT_HASH", previous),
-          else: System.delete_env("ARTIFACT_HASH")
-
-        RunningVersion.reset_cache()
-      end)
-    end
-
-    test "reads the running artifact and caches the answer" do
+  describe "compute/1 and current/0" do
+    test "compute/1 resolves the artifact named by the environment" do
       project = Factory.create!(:project)
 
-      row =
-        artifact!(project, %{
-          artifact_hash: hash("c0ffee000001"),
-          source_ref: commit("12345678"),
-          release_tag: "v9.9.9"
-        })
+      artifact!(project, %{
+        artifact_hash: hash("c0ffee000001"),
+        source_ref: commit("12345678"),
+        release_tag: "v9.9.9"
+      })
 
-      System.put_env("ARTIFACT_HASH", hash("c0ffee000001"))
-      assert %{tag: "v9.9.9"} = RunningVersion.current()
+      assert %{tag: "v9.9.9", artifact: "c0ffee000001"} =
+               RunningVersion.compute(%{"RELEASE_NODE" => "ops_center_c0ffee000001@10.0.0.1"})
 
-      # Cached: a later change is not read again inside the TTL.
-      Ash.destroy!(row, authorize?: false)
-      assert %{tag: "v9.9.9"} = RunningVersion.current()
+      assert RunningVersion.compute(%{}) == %{tag: nil, commit: nil, artifact: nil}
+    end
+
+    test "current/0 serves the cached answer" do
+      on_exit(&RunningVersion.reset_cache/0)
+      value = %{tag: "v9.9.9", commit: commit("12345678"), artifact: "c0ffee000001"}
+      RunningVersion.put_cache(value)
+      assert RunningVersion.current() == value
     end
   end
 end

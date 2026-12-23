@@ -36,14 +36,21 @@ defmodule OpsCenter.RunningVersion do
         value
 
       _ ->
-        value = System.get_env() |> short_hash() |> resolve()
+        value = compute(System.get_env())
         :persistent_term.put(@cache_key, {now, value})
         value
     end
   end
 
+  @doc "The running release from an environment map, uncached."
+  @spec compute(map()) :: t()
+  def compute(env), do: env |> short_hash() |> resolve()
+
   @doc false
-  # Tests: forget the cached answer.
+  # Tests: set or forget the cached answer (the cache is global, so tests
+  # set it instead of changing the process environment).
+  def put_cache(value), do: :persistent_term.put(@cache_key, {System.monotonic_time(:millisecond), value})
+
   def reset_cache, do: :persistent_term.erase(@cache_key)
 
   @doc "The running artifact's 12-hex short hash from the environment, or nil."
