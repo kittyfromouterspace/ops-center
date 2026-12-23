@@ -207,6 +207,7 @@ defmodule OpsCenter.ControlPlane.EnvBuilder do
     |> Map.merge(observation_map(opts))
     |> Map.merge(fusebox_map(project))
     |> Map.merge(heartbeat_map(project, server_name, Keyword.get(opts, :placement_name, "default")))
+    |> keep_bound_internal_token(env_file_bindings)
     |> Map.merge(domains_map(project))
     |> Map.merge(step_timings_map(project))
     |> Map.merge(ssh_cert_map(project))
@@ -693,6 +694,18 @@ defmodule OpsCenter.ControlPlane.EnvBuilder do
   defp maybe_put_value(map, key, value) when is_binary(value) and value != "", do: Map.put(map, key, value)
 
   defp maybe_put_value(map, _key, _), do: map
+
+  # heartbeat_map/3 writes INTERNAL_API_TOKEN from the RUNNING ops_center's own
+  # OS env, after the bindings. For ops_center that handed its old value back
+  # to itself on every env build, so a rotated binding never arrived. An
+  # explicit binding is the source of truth and wins. Before a rotation both
+  # hold the same value, so the output does not move.
+  defp keep_bound_internal_token(map, bindings) do
+    case Map.get(bindings, "INTERNAL_API_TOKEN") do
+      value when is_binary(value) and value != "" -> Map.put(map, "INTERNAL_API_TOKEN", value)
+      _ -> map
+    end
+  end
 
   defp internal_api_token do
     System.get_env("INTERNAL_API_TOKEN") || System.get_env("HEARTBEAT_TOKEN")
