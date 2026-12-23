@@ -38,24 +38,24 @@ defmodule OpsCenter.Infrastructure.GitHubProvisioner do
   # B-4729 scrub: supplied by the installation, not baked in — which repos
   # the coding agent may push to is a per-org decision (your ops-center-mgmt
   # fork carries your map). Example:
-  # (the branch-overrides table here was emptied and is now retired entirely —
   #
-  # with nothing to look up, callers pass the default branch straight through)
-
   #     config :ops_center, :agent_target_repos, %{
   #       "my_app" => "my-org/my_app"
-  # (B-2167) The private-dependency-repo read-key machinery
   #     }
-  # (`@agent_dep_repos` + `provision_agent_dep_access/1`) is gone: its only
   #
-  # entry was a retired harvester, which is retired (the harvest pipeline moved into
   # (The forge must map slugs the same way — its :git repo_names config.)
-  # recollect, B-2163..B-2165; example_app no longer depends on it). If a future
-  # private dep appears, reintroduce read-only keys per repo then.
-
   defp agent_target_repos_all do
     Application.get_env(:ops_center, :agent_target_repos, %{})
   end
+
+  # (the branch-overrides table here was emptied and is now retired entirely —
+  # with nothing to look up, callers pass the default branch straight through)
+
+  # (B-2167) The private-dependency-repo read-key machinery
+  # (`@agent_dep_repos` + `provision_agent_dep_access/1`) is gone: its only
+  # entry was a retired harvester, which is retired (the harvest pipeline moved into
+  # recollect, B-2163..B-2165; example_app no longer depends on it). If a future
+  # private dep appears, reintroduce read-only keys per repo then.
 
   @doc """
   Provision GitHub integration for a project (first provisioning). Goes
