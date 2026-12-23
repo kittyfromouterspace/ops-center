@@ -44,6 +44,44 @@ No database migrations. The Elixir libraries stay at v1.1.0.
   It needs a builder from v1.1.10 or later: an older builder ignores
   `verify_tag`, and the channel refuses its builds as unverified.
 
+## v1.1.30
+
+No migration. Builder and host should be updated together, as with every
+release. The builder has no changes besides its version.
+
+- **VM console logs, per project (B-5179):**
+  - Since v1.1.29 each VM's serial console was forwarded to the log store
+    raw, with ANSI codes, unredacted, and mostly as a second copy of what BEAM
+    apps already ship. Fusebox now forwards it only as the control plane
+    decides, per VM, and redacts every forwarded line (ANSI and control
+    characters, password/secret/token values, `Authorization` headers, URL
+    passwords, common token shapes, key lines). Redaction is best effort.
+  - Three modes: `all` (every line), `system` (everything except the app's
+    own logger lines: kernel, start-script and crash output still arrive) and
+    `off`. Defaults by stack: phoenix/otp get `system`, every other stack gets
+    `all`. Set `console_logs` in a project's plain config (`"all"`,
+    `"system"`, `"off"`, or `true`/`false`) to override.
+  - The mode takes effect at each VM's next start. `FUSEBOX_FORWARD_SERIAL_LOGS=on`
+    on a host still forwards every line of every VM there.
+  - The console's `service` tag no longer carries the artifact hash, so its
+    lines sit under their project.
+- **Add-on path mounts without the static edge (B-13):**
+  - New HAProxy role variable `haproxy_addon_mounts` (default `false`).
+    Set it to `true` and run the haproxy play to mount add-ons (for example
+    `/agents`) on the file-model edge; ops center fills `paths.map` when
+    `ADDON_EDGE_MOUNTS=true`. The static edge keeps its mounts as before.
+  - Fusebox now also writes runtime maps to their files, so a reload keeps
+    them.
+  - With mounts on, the sidebar shows an add-on's links only while its mount
+    is live, and Settings → Add-ons shows "mounted at /x" or why not (mounts
+    off, no edge project, invalid path, path used by ops center, not healthy).
+- **The tap pruner skips a tick it cannot trust (B-5177):** when the VM scan
+  or the registry lookup fails, it deletes nothing and keeps its two-strike
+  count, instead of treating every tap as unowned.
+- **SSH connect timeout (B-5178):** `ssh_exec`, `ssh_exec_streaming` and
+  `scp_to` connect within the caller's timeout (at most 10 s), not always
+  10 s.
+
 ## v1.1.29
 
 No migration. Builder and host should be updated together, as with every
