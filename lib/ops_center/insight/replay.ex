@@ -43,7 +43,8 @@ defmodule OpsCenter.Insight.Replay do
   alias OpsCenter.Insight.EntityGraph
   alias OpsCenter.Insight.Replay.Incidents
   alias OpsCenter.Insight.Scorer
-  alias OpsCenter.Repo
+  # B-5196: the replay only reads history; the read replica when it runs.
+  alias OpsCenter.ReadRepo
 
   @band_rank %{"P1" => 1, "P2" => 2, "P3" => 3, "P4" => 4}
   @finding_fresh_s 30 * 60
@@ -115,7 +116,7 @@ defmodule OpsCenter.Insight.Replay do
 
   defp alert_signals(to) do
     %{rows: rows} =
-      Repo.query!(
+      ReadRepo.query!(
         """
         SELECT kind, source_ref, entities, facts, observed_at FROM signals
         WHERE kind IN ('alert_fired', 'alert_resolved') AND observed_at <= $1
@@ -140,7 +141,7 @@ defmodule OpsCenter.Insight.Replay do
 
   defp alert_rows(ids) do
     %{rows: rows} =
-      Repo.query!(
+      ReadRepo.query!(
         """
         SELECT id::text, alert_type, service_name, severity, category, message, metadata, status, resolved_at
         FROM alerts WHERE id::text = ANY($1)
@@ -176,12 +177,12 @@ defmodule OpsCenter.Insight.Replay do
 
   defp findings(from, to) do
     slug =
-      Map.new(Repo.query!("SELECT id, slug FROM projects").rows, fn [id, s] ->
+      Map.new(ReadRepo.query!("SELECT id, slug FROM projects").rows, fn [id, s] ->
         {Ecto.UUID.cast!(id), s}
       end)
 
     %{rows: rows} =
-      Repo.query!(
+      ReadRepo.query!(
         """
         SELECT id::text, project_id, rule_name, scope_key, severity, message, metadata, category,
                status, detected_at, updated_at, resolved_at, evidence
@@ -228,7 +229,7 @@ defmodule OpsCenter.Insight.Replay do
 
   defp change_signals(from, to) do
     %{rows: rows} =
-      Repo.query!(
+      ReadRepo.query!(
         "SELECT id::text, entities, facts, observed_at FROM signals WHERE kind = 'change' AND observed_at BETWEEN $1 AND $2",
         [from, to],
         timeout: 60_000

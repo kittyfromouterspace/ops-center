@@ -228,7 +228,8 @@ defmodule OpsCenter.Domain.McpToolCall do
     GROUP BY tool_name
     ORDER BY count(*) DESC
     """
-    |> OpsCenter.Repo.query!([since_days])
+    # B-5196: a report over days of calls; the read replica when it runs.
+    |> OpsCenter.ReadRepo.query!([since_days])
     |> Map.get(:rows)
     |> Enum.map(fn [tool, calls, errors, classes, p50_bytes, max_bytes, p50_ms, last] ->
       %{

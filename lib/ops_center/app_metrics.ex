@@ -32,13 +32,14 @@ defmodule OpsCenter.AppMetrics do
   user-development charts.
   """
 
+  # B-5196: latest/series/daily feed the metrics panel; the read replica when it runs.
+  alias OpsCenter.ReadRepo
   alias OpsCenter.Repo
 
+  # --- write ---------------------------------------------------------------------
   require Logger
 
   @retention_days 35
-
-  # --- write ---------------------------------------------------------------------
 
   @doc """
   Store one validated payload's metrics for `{project_slug, server, placement}`
@@ -82,6 +83,9 @@ defmodule OpsCenter.AppMetrics do
 
   @doc "The canonical, order-independent text key of a label map."
   @spec labels_key(map()) :: String.t()
+
+  # --- read ----------------------------------------------------------------------
+
   def labels_key(labels) when map_size(labels) == 0, do: ""
 
   def labels_key(labels) do
@@ -89,8 +93,6 @@ defmodule OpsCenter.AppMetrics do
   end
 
   defp minute(%DateTime{} = t), do: usec(%{DateTime.truncate(t, :second) | second: 0})
-
-  # --- read ----------------------------------------------------------------------
 
   @doc """
   The most recent value of every series a project reported in the last
@@ -113,7 +115,7 @@ defmodule OpsCenter.AppMetrics do
     WHERE project_slug = $1 AND bucket >= $2
     ORDER BY name, labels_key, server, placement, bucket DESC
     """
-    |> Repo.query!([slug, usec(since)])
+    |> ReadRepo.query!([slug, usec(since)])
     |> to_maps()
   end
 
@@ -121,6 +123,7 @@ defmodule OpsCenter.AppMetrics do
   Per-`step_s` averages across replicas of one series over `[from, to)`,
   oldest first: `[%{bucket, value}]`.
   """
+  # --- daily history (B-3244) -----------------------------------------------------
   @spec series(String.t(), String.t(), String.t(), DateTime.t(), DateTime.t(), pos_integer()) :: [
           map()
         ]
@@ -131,11 +134,9 @@ defmodule OpsCenter.AppMetrics do
     WHERE project_slug = $1 AND name = $2 AND labels_key = $3 AND bucket >= $4 AND bucket < $5
     GROUP BY 1 ORDER BY 1
     """
-    |> Repo.query!([slug, name, labels_key, usec(from), usec(to), step_s])
+    |> ReadRepo.query!([slug, name, labels_key, usec(from), usec(to), step_s])
     |> to_maps()
   end
-
-  # --- daily history (B-3244) -----------------------------------------------------
 
   @doc """
   Fold one UTC day of project series into `app_metrics_daily`: each replica's
@@ -199,7 +200,7 @@ defmodule OpsCenter.AppMetrics do
     WHERE project_slug = $1 AND day >= $2 AND day <= $3
     ORDER BY name, labels_key, day
     """
-    |> Repo.query!([slug, from, to])
+    |> ReadRepo.query!([slug, from, to])
     |> to_maps()
   end
 
@@ -223,6 +224,7 @@ defmodule OpsCenter.AppMetrics do
     from = Date.add(today, 1 - Map.fetch!(@trend_ranges, range))
     days = Enum.to_list(Date.range(from, today))
 
+    # --- partitions + retention ------------------------------------------------------
     series =
       slug
       |> daily(from, today)
@@ -249,8 +251,6 @@ defmodule OpsCenter.AppMetrics do
     keys = Enum.map(cols, &String.to_existing_atom/1)
     Enum.map(rows, fn row -> keys |> Enum.zip(row) |> Map.new() end)
   end
-
-  # --- partitions + retention ------------------------------------------------------
 
   @doc """
   Create day partitions yesterday..+3, fold yesterday and today into the daily
