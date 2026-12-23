@@ -22,6 +22,9 @@ real personal data.
 | Versions after go-live | Test keeps deploying every build. Live runs only builds that test has run, and moves on a **promote to live** approval. |
 | Test after go-live | Stays up as staging. |
 | Production-like data | Live → test refresh, always through anonymisation, never a raw copy. |
+| Live without test | Possible. A project can be created as live directly, and a test environment can be added to it later. |
+| First database engine | MySQL/MariaDB first; Postgres follows. |
+| Where rules live | In the app's repo, next to its migrations, so a schema change and its rule land in the same commit. |
 
 ## What exists today (core main, 2026-12-23)
 
@@ -56,6 +59,13 @@ already works per slug keeps working. Two attributes are added:
 - `environment_of`: on a live project, the slug of its test project. A live
   project has exactly one test project and the other way round
   (identity `[environment_of]` where `environment == :live`).
+
+**Live without test.** A project can be created with `environment: :live` and
+no `environment_of`: it behaves like a project today, with the LIVE side
+only. Its mission page offers **Add test environment**, the go-live wizard
+in reverse: it creates a test project (`test.` prepended to the domains, one
+small instance by default, new secrets, an empty database), makes test the
+build source, and links the two. From then on the pair works as below.
 
 Slugs: test keeps its slug. Live gets the base name, or a slug chosen in the
 go-live wizard (default: the test slug without a `_test` suffix, if it has
@@ -137,8 +147,12 @@ instances are healthy. Until then the page shows the open items.
 The point is production-like data on test **without real personal data
 leaving live**. A raw copy never reaches test.
 
-**Rules.** A project carries anonymisation rules, edited on the DATABASE tab
-and stored in Ops Center. Each rule is `table.column → strategy`:
+**Rules.** The rules live in the app's repository, next to its migrations,
+in `.opscenter/anonymise.yml`. A migration that adds a column and the rule
+for that column land in the same commit and are reviewed together. Ops
+Center reads the file from the artifact that **live** runs, because the dump
+comes from live's schema. The DATABASE tab shows the rules and the coverage
+result read-only. Each rule is `table.column → strategy`:
 
 | Strategy | What it does |
 |---|---|
@@ -155,13 +169,18 @@ and stored in Ops Center. Each rule is `table.column → strategy`:
   iban, tax, note, comment, ip, health, diet, ...) and every free-text column
   need a rule.
 - A refresh with an uncovered column is refused, and the list is shown. A new
-  migration that adds a personal column blocks the next refresh until someone
-  writes its rule.
+  migration that adds a personal column blocks the next refresh until its
+  rule is committed.
+- The build already runs this check against the migrated test schema and
+  shows uncovered columns on the PIPELINE tab, so the gap shows up at commit
+  time rather than at the next refresh.
 - Columns that hold special-category data (health, religion and the like)
   default to `null`. `keep` is refused for them.
 
 **Flow** (`RefreshTestWorker`, behind an `/approvals` proposal):
 1. Dump live from the **replica** where there is one, so live isn't loaded.
+   MySQL/MariaDB first (`mariadb-dump --single-transaction`), Postgres
+   (`pg_dump`) in a later phase.
 2. Restore into a scratch database. Only the worker's role can reach it; it's
    never routed or bound to any app.
 3. Apply the rules in one transaction. Then check: every `keep` column
@@ -195,22 +214,22 @@ and stored in Ops Center. Each rule is `table.column → strategy`:
 
 ## Phases
 
-1. **Model and page:** the two attributes, linking an existing pair by hand
-   (MCP), and the TEST | LIVE switch.
-2. **Go-live wizard and checklist.**
+1. **Model and page:** the two attributes, live-only projects, linking an
+   existing pair by hand (MCP), and the TEST | LIVE switch.
+2. **Go-live wizard and checklist**, and its reverse, **Add test
+   environment**, for live-only projects.
 3. **Promote to live**, with config drift.
-4. **Anonymisation rules and the coverage check**, without a refresh. Useful
-   on its own: it shows where personal data lives.
-5. **Refresh test from live.**
+4. **Anonymisation rules file and the coverage check** (build-time and on the
+   DATABASE tab), without a refresh. Useful on its own: it shows where
+   personal data lives.
+5. **Refresh test from live**, MySQL/MariaDB first, then Postgres.
 
 Each phase is its own ticket and PR, test-first.
 
-## Open questions
+## Answered questions
 
-- Should a project be able to go live **without** a test environment (live
-  only)? The model allows `environment: nil` for that.
-- MariaDB and Postgres both need dump/restore paths. Which engine comes first
-  depends on the first project to go live.
-- Where do anonymisation rules live long term: in Ops Center only, or also as
-  a file in the app's repo next to its migrations, so a schema change and its
-  rule land together?
+- **Live without test:** possible (see Model), with "Add test environment"
+  later.
+- **First engine:** MySQL/MariaDB; Postgres in a later phase.
+- **Rules:** `.opscenter/anonymise.yml` in the app's repo, next to the
+  migrations; checked at build time and enforced at refresh time.
