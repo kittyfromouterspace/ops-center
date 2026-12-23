@@ -42,12 +42,14 @@ defmodule OpsCenterWeb.Components.EnvironmentSwitch do
   end
 
   defp status(project) do
+    # authz: the viewer can open this project (can_open? checked in side/3).
     project = Ash.load!(project, :live_replica_count, authorize?: false)
 
+    query = Ash.Query.filter(ProjectIntent, project_id == ^project.id)
+
+    # authz: same project as above, already access-checked.
     version =
-      case ProjectIntent
-           |> Ash.Query.filter(project_id == ^project.id)
-           |> Ash.read_one(authorize?: false) do
+      case Ash.read_one(query, authorize?: false) do
         {:ok, %{desired_version: v}} when is_binary(v) -> v
         _ -> nil
       end

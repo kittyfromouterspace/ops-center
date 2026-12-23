@@ -64,6 +64,9 @@ defmodule OpsCenter.Domain do
     :domain,
     :domains,
     :mission_group,
+    # B-5260: test/live environment and the live project's test slug.
+    :environment,
+    :environment_of,
     :database_name,
     :memory_mb,
     :disk_size_mb,
