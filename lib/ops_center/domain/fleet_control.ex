@@ -892,6 +892,10 @@ defmodule OpsCenter.Domain.FleetControl do
         {:ok, result} ->
           {:ok, github_setup_summary(project.slug, result)}
 
+        {:error, :rotate_and_prune} ->
+          {:error,
+           "rotate_key and prune_previous together would remove the key the build agent still uses: rotate, build once, then prune_previous"}
+
         {:error, :github_not_connected} ->
           {:error, "GitHub is not connected: connect an account under Settings → GitHub first"}
 
@@ -913,6 +917,9 @@ defmodule OpsCenter.Domain.FleetControl do
         r.previous_keys != [] &&
           "previous OpsCenter keys kept (prune_previous once a build used the new key): #{Enum.join(r.previous_keys, ", ")}",
         r.removed_keys != [] && "removed OpsCenter keys: #{Enum.join(r.removed_keys, ", ")}",
+        r.duplicate_hooks != [] &&
+          "other hooks to OpsCenter on the repo (old secrets, their deliveries fail; prune_previous removes them): #{Enum.join(r.duplicate_hooks, ", ")}",
+        r.removed_hooks != [] && "removed duplicate hooks: #{Enum.join(r.removed_hooks, ", ")}",
         r.other_keys != [] &&
           "other deploy keys on the repo (not touched): " <>
             Enum.map_join(r.other_keys, ", ", &"#{&1.title} (#{&1.id})"),

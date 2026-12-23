@@ -59,6 +59,23 @@ per-repo key, and the OAuth token never leaves OpsCenter.
 
 `provision/1` (first provisioning) calls `setup/2` and keeps its return shape.
 
+After review:
+
+- A failed vault write returns `{:error, {:store_secrets, reason}}` and is
+  never reported as "created" or "updated". The next run removes the unstored
+  key as an orphan; `rotate_key` lines a hook up again.
+- `rotate_key` together with `prune_previous` is refused, because the build
+  agent needs the new key first.
+- **Hooks:** a kept hook that is inactive, or doesn't include push, is
+  updated. Extra hooks for OpsCenter's URL are reported, and removed with
+  `prune_previous`.
+- **Deliveries:** `VerifyGitHubWebhook` and `GitHubWebhookController` find the
+  project through `GitHubProvisioner.project_for_repo/1`. It matches a git@ or
+  https repo by owner/repo, case-insensitively, then falls back to slug ==
+  repo name. Before this, a project whose slug differs from the repo name
+  never matched, and its deliveries got 401.
+- `deprovision/1` uses owner/repo and removes every OpsCenter-titled key.
+
 The new admin MCP tool `setup_github` (FleetControl action) takes `project`,
 `rotate_key`, `prune_previous` and `webhook`, and returns a readable summary.
 It is listed with the other admin-gated FleetControl tools.

@@ -86,6 +86,13 @@ defmodule OpsCenter.Infrastructure.GitHubProvisionerSetupTest do
         Agent.update(gh, &%{&1 | hooks: &1.hooks ++ [hook]})
         conn |> Plug.Conn.put_status(201) |> Req.Test.json(hook)
 
+      {"DELETE", ["repos", "acme", "web-app", "hooks", id]} ->
+        Agent.update(gh, fn s ->
+          %{s | hooks: Enum.reject(s.hooks, &(to_string(&1["id"]) == id))}
+        end)
+
+        Plug.Conn.send_resp(conn, 204, "")
+
       {"PATCH", ["repos", "acme", "web-app", "hooks", id]} ->
         Agent.update(gh, fn s ->
           %{
@@ -300,6 +307,128 @@ defmodule OpsCenter.Infrastructure.GitHubProvisionerSetupTest do
     assert result.webhook == :skipped
     assert state(gh).hooks == []
     refute Enum.any?(state(gh).requests, fn {_, path, _} -> String.contains?(path, "/hooks") end)
+  end
+
+  test "a failed vault write is an error, and the next run recovers", %{gh: gh, project: project} do
+    connect!()
+    failing = fn _svc, _key, _val, _desc, _opts -> {:error, :vault_down} end
+
+    assert {:error, {:store_secrets, :vault_down}} =
+             GitHubProvisioner.setup(project, store_fun: failing)
+
+    # the key reached GitHub but not the vault: the next run treats it as an orphan
+    [%{"id" => orphan}] = state(gh).keys
+    assert {:ok, result} = GitHubProvisioner.setup(project)
+    assert {:created, new_id} = result.deploy_key
+    assert result.removed_keys == [orphan]
+    assert Enum.map(state(gh).keys, & &1["id"]) == [new_id]
+  end
+
+  test "a failed vault write after a hook update is an error, not 'updated'", %{
+    gh: gh,
+    project: project
+  } do
+    connect!()
+    {:ok, _} = GitHubProvisioner.setup(project)
+    real = &Secret.set_secret/5
+
+    only_hook_fails = fn svc, key, val, desc, opts ->
+      if key == "github_webhook_secret",
+        do: {:error, :vault_down},
+        else: real.(svc, key, val, desc, opts)
+    end
+
+    assert {:error, {:store_secrets, :vault_down}} =
+             GitHubProvisioner.setup(project, rotate_key: true, store_fun: only_hook_fails)
+
+    # a plain re-run cannot tell, so a rotation is how to recover; it lines both up again
+    assert {:ok, _} = GitHubProvisioner.setup(project, rotate_key: true)
+    [hook] = state(gh).hooks
+    assert hook["config"]["secret"] == secret(project.slug, "github_webhook_secret")
+  end
+
+  test "rotate_key with prune_previous is refused (the build agent needs the new key first)", %{
+    gh: gh,
+    project: project
+  } do
+    connect!()
+
+    assert GitHubProvisioner.setup(project, rotate_key: true, prune_previous: true) ==
+             {:error, :rotate_and_prune}
+
+    assert state(gh).requests == []
+  end
+
+  test "an inactive kept hook, or one without push, is updated", %{gh: gh, project: project} do
+    connect!()
+    {:ok, _} = GitHubProvisioner.setup(project)
+
+    Agent.update(gh, fn s ->
+      %{s | hooks: Enum.map(s.hooks, &Map.put(&1, "active", false))}
+    end)
+
+    assert {:ok, result} = GitHubProvisioner.setup(project)
+    assert {:updated, _} = result.webhook
+    assert [%{"active" => true, "events" => ["push"]}] = state(gh).hooks
+  end
+
+  test "duplicate hooks for our URL are reported, and removed with prune_previous", %{
+    gh: gh,
+    project: project
+  } do
+    connect!()
+    {:ok, first} = GitHubProvisioner.setup(project)
+    {:created, kept} = first.webhook
+
+    dup = %{
+      "id" => 900,
+      "events" => ["push"],
+      "active" => true,
+      "config" => %{"url" => webhook_url()}
+    }
+
+    Agent.update(gh, &%{&1 | hooks: &1.hooks ++ [dup]})
+
+    assert {:ok, r} = GitHubProvisioner.setup(project)
+    assert {:kept, ^kept} = r.webhook
+    assert r.duplicate_hooks == [900]
+
+    assert {:ok, r2} = GitHubProvisioner.setup(project, prune_previous: true)
+    assert r2.duplicate_hooks == []
+    assert r2.removed_hooks == [900]
+    assert Enum.map(state(gh).hooks, & &1["id"]) == [kept]
+  end
+
+  test "deprovision addresses owner/repo and removes every OpsCenter key", %{
+    gh: gh,
+    project: project
+  } do
+    connect!()
+    {:ok, _} = GitHubProvisioner.setup(project)
+    {:ok, _} = GitHubProvisioner.setup(project, rotate_key: true)
+    Agent.update(gh, &%{&1 | keys: &1.keys ++ [%{"id" => 1, "title" => "manual build key"}]})
+    assert length(state(gh).keys) == 3
+
+    GitHubProvisioner.deprovision(project)
+
+    assert Enum.map(state(gh).keys, & &1["id"]) == [1]
+    assert state(gh).hooks == []
+
+    for {m, path, _} <- state(gh).requests,
+        m == "DELETE",
+        do: assert(String.starts_with?(path, "/repos/acme/web-app/"))
+  end
+
+  describe "project_for_repo/1 (webhook lookup)" do
+    test "matches a git@ or https repo by owner/repo, case-insensitively", %{project: project} do
+      assert GitHubProvisioner.project_for_repo("acme/web-app").id == project.id
+      assert GitHubProvisioner.project_for_repo("Acme/Web-App").id == project.id
+    end
+
+    test "falls back to slug == repo name, and nil when nothing matches", %{project: project} do
+      assert GitHubProvisioner.project_for_repo("other/#{project.slug}").id == project.id
+      assert GitHubProvisioner.project_for_repo("acme/nothing") == nil
+    end
   end
 
   test "provision/1 (first provisioning) goes through setup and keeps its return shape", %{

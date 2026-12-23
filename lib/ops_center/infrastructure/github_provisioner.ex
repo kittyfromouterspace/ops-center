@@ -38,24 +38,24 @@ defmodule OpsCenter.Infrastructure.GitHubProvisioner do
   # B-4729 scrub: supplied by the installation, not baked in — which repos
   # the coding agent may push to is a per-org decision (your ops-center-mgmt
   # fork carries your map). Example:
+  # (the branch-overrides table here was emptied and is now retired entirely —
   #
+  # with nothing to look up, callers pass the default branch straight through)
+
   #     config :ops_center, :agent_target_repos, %{
   #       "my_app" => "my-org/my_app"
+  # (B-2167) The private-dependency-repo read-key machinery
   #     }
+  # (`@agent_dep_repos` + `provision_agent_dep_access/1`) is gone: its only
   #
+  # entry was a retired harvester, which is retired (the harvest pipeline moved into
   # (The forge must map slugs the same way — its :git repo_names config.)
+  # recollect, B-2163..B-2165; example_app no longer depends on it). If a future
+  # private dep appears, reintroduce read-only keys per repo then.
+
   defp agent_target_repos_all do
     Application.get_env(:ops_center, :agent_target_repos, %{})
   end
-
-  # (the branch-overrides table here was emptied and is now retired entirely —
-  # with nothing to look up, callers pass the default branch straight through)
-
-  # (B-2167) The private-dependency-repo read-key machinery
-  # (`@agent_dep_repos` + `provision_agent_dep_access/1`) is gone: its only
-  # entry was a retired harvester, which is retired (the harvest pipeline moved into
-  # recollect, B-2163..B-2165; example_app no longer depends on it). If a future
-  # private dep appears, reintroduce read-only keys per repo then.
 
   @doc """
   Provision GitHub integration for a project (first provisioning). Goes
@@ -102,19 +102,26 @@ defmodule OpsCenter.Infrastructure.GitHubProvisioner do
     rotate? = Keyword.get(opts, :rotate_key, false)
     prune? = Keyword.get(opts, :prune_previous, false)
     webhook? = Keyword.get(opts, :webhook, true)
+    # Test seam: the vault write (Secret.set_secret/5).
+    store = Keyword.get(opts, :store_fun, &Secret.set_secret/5)
 
-    with {:token, {:ok, token}} <- {:token, load_github_token()},
+    with {:combo, false} <- {:combo, rotate? and prune?},
+         {:token, {:ok, token}} <- {:token, load_github_token()},
          {:repo, {:ok, owner_repo}} <- {:repo, GitHubClient.owner_repo(project.repo)},
-         {:ok, key_result} <- ensure_project_key(token, project, owner_repo, rotate?, prune?),
-         {:ok, webhook} <- maybe_ensure_webhook(webhook?, token, project, owner_repo, rotate?) do
+         {:ok, key_result} <-
+           ensure_project_key(token, project, owner_repo, rotate?, prune?, store),
+         {:ok, hooks} <-
+           maybe_ensure_webhook(webhook?, token, project, owner_repo, rotate?, prune?, store) do
       binding = ensure_build_agent_binding(project.slug)
+      webhook = hooks.webhook
 
       Logger.info(
         "GitHub setup for #{project.slug}: key=#{inspect(key_result.deploy_key)} webhook=#{inspect(webhook)} removed=#{inspect(key_result.removed_keys)}"
       )
 
-      {:ok, Map.merge(key_result, %{webhook: webhook, binding: binding})}
+      {:ok, key_result |> Map.merge(hooks) |> Map.put(:binding, binding)}
     else
+      {:combo, true} -> {:error, :rotate_and_prune}
       {:token, _} -> {:error, :github_not_connected}
       {:repo, :error} -> {:error, {:not_github, project.repo}}
       {:error, _} = err -> err
@@ -123,7 +130,29 @@ defmodule OpsCenter.Infrastructure.GitHubProvisioner do
 
   defp project_key_title(slug), do: "OpsCenter deploy (#{slug})"
 
-  defp ensure_project_key(token, project, owner_repo, rotate?, prune?) do
+  @doc """
+  B-24: the project a GitHub delivery is for, from its `repository.full_name`.
+  Matches the project's repo as owner/repo in any URL form (case-insensitive:
+  GitHub's casing can differ from the URL's), then the raw repo string, then
+  slug == repo name. `nil` when nothing matches.
+  """
+  def project_for_repo(full_name) when is_binary(full_name) do
+    wanted = String.downcase(full_name)
+    # authz: webhook lookup, the request is authenticated by HMAC afterwards
+    projects = Ash.read!(Project, authorize?: false)
+
+    Enum.find(projects, fn p ->
+      case GitHubClient.owner_repo(p.repo) do
+        {:ok, o} -> String.downcase(o) == wanted
+        :error -> p.repo == full_name
+      end
+    end) ||
+      Enum.find(projects, &(&1.slug == full_name |> String.split("/") |> List.last()))
+  end
+
+  def project_for_repo(_), do: nil
+
+  defp ensure_project_key(token, project, owner_repo, rotate?, prune?, store) do
     title = project_key_title(project.slug)
 
     with {:ok, keys} <- list_keys(token, owner_repo) do
@@ -155,7 +184,7 @@ defmodule OpsCenter.Infrastructure.GitHubProvisioner do
         orphans_removed = if stored?, do: [], else: delete_keys(token, owner_repo, managed)
         kept_previous = if stored?, do: managed, else: []
 
-        with {:ok, new_id} <- add_project_key(token, project, owner_repo, title) do
+        with {:ok, new_id} <- add_project_key(token, project, owner_repo, title, store) do
           {:ok,
            %{
              deploy_key: {:created, new_id},
@@ -180,17 +209,21 @@ defmodule OpsCenter.Infrastructure.GitHubProvisioner do
     for id <- ids, GitHubClient.delete_deploy_key(token, owner_repo, id) == :ok, do: id
   end
 
-  defp add_project_key(token, project, owner_repo, title) do
+  defp add_project_key(token, project, owner_repo, title, store) do
     {:ok, {private_key_pem, public_key_openssh}} = generate_ssh_keypair()
 
     case GitHubClient.add_deploy_key(token, owner_repo, title, public_key_openssh, true) do
       {:ok, %{"id" => id}} when is_integer(id) ->
-        store_project_secrets(project.slug, %{
-          deploy_ssh_key: private_key_pem,
-          github_deploy_key_id: to_string(id)
-        })
-
-        {:ok, id}
+        # The pem first: a failure after it leaves pem-without-id, which the
+        # next run treats as unstored (the GitHub key becomes an orphan).
+        with :ok <-
+               store_project_secrets(
+                 project.slug,
+                 [deploy_ssh_key: private_key_pem, github_deploy_key_id: to_string(id)],
+                 store
+               ) do
+          {:ok, id}
+        end
 
       {:ok, other} ->
         {:error, {:add_deploy_key, {:unexpected, other}}}
@@ -200,55 +233,79 @@ defmodule OpsCenter.Infrastructure.GitHubProvisioner do
     end
   end
 
-  defp maybe_ensure_webhook(false, _token, _project, _owner_repo, _rotate?), do: {:ok, :skipped}
+  defp maybe_ensure_webhook(false, _token, _project, _owner_repo, _rotate?, _prune?, _store),
+    do: {:ok, %{webhook: :skipped, duplicate_hooks: [], removed_hooks: []}}
 
-  defp maybe_ensure_webhook(true, token, project, owner_repo, rotate?) do
+  defp maybe_ensure_webhook(true, token, project, owner_repo, rotate?, prune?, store) do
     url = webhook_url()
 
     with {:ok, hooks} <- list_hooks(token, owner_repo) do
-      ours = for %{"id" => id, "config" => %{"url" => ^url}} <- hooks, do: id
+      ours = for %{"config" => %{"url" => ^url}} = h <- hooks, do: h
       stored? = secret_present?(project.slug, "github_webhook_secret")
 
-      case ours do
-        [id | _] when stored? and not rotate? ->
-          {:ok, {:kept, id}}
+      result =
+        case ours do
+          [hook | _] ->
+            if stored? and not rotate? and healthy_hook?(hook),
+              do: {:ok, {:kept, hook["id"]}},
+              else: update_hook(token, project, owner_repo, hook["id"], url, store)
 
-        [id | _] ->
-          webhook_secret = generate_webhook_secret()
+          [] ->
+            create_hook(token, project, owner_repo, url, store)
+        end
 
-          case GitHubClient.update_webhook(token, owner_repo, id, url, webhook_secret) do
-            {:ok, _} ->
-              store_project_secrets(project.slug, %{
-                github_webhook_secret: webhook_secret,
-                github_webhook_id: to_string(id)
-              })
+      with {:ok, webhook} <- result do
+        # Every extra hook for our URL holds an old secret and fails each delivery.
+        dups = ours |> Enum.drop(1) |> Enum.map(& &1["id"])
 
-              {:ok, {:updated, id}}
+        removed =
+          if prune?,
+            do: for(id <- dups, GitHubClient.delete_webhook(token, owner_repo, id) == :ok, do: id),
+            else: []
 
-            {:error, reason} ->
-              {:error, {:update_webhook, reason}}
-          end
-
-        [] ->
-          webhook_secret = generate_webhook_secret()
-
-          case GitHubClient.create_webhook(token, owner_repo, url, webhook_secret) do
-            {:ok, %{"id" => id}} when is_integer(id) ->
-              store_project_secrets(project.slug, %{
-                github_webhook_secret: webhook_secret,
-                github_webhook_id: to_string(id)
-              })
-
-              {:ok, {:created, id}}
-
-            {:ok, other} ->
-              {:error, {:create_webhook, {:unexpected, other}}}
-
-            {:error, reason} ->
-              {:error, {:create_webhook, reason}}
-          end
+        {:ok, %{webhook: webhook, duplicate_hooks: dups -- removed, removed_hooks: removed}}
       end
     end
+  end
+
+  defp healthy_hook?(hook),
+    do: Map.get(hook, "active", true) != false and "push" in List.wrap(Map.get(hook, "events", ["push"]))
+
+  defp update_hook(token, project, owner_repo, id, url, store) do
+    webhook_secret = generate_webhook_secret()
+
+    case GitHubClient.update_webhook(token, owner_repo, id, url, webhook_secret) do
+      {:ok, _} ->
+        with :ok <- store_hook_secrets(project.slug, webhook_secret, id, store),
+             do: {:ok, {:updated, id}}
+
+      {:error, reason} ->
+        {:error, {:update_webhook, reason}}
+    end
+  end
+
+  defp create_hook(token, project, owner_repo, url, store) do
+    webhook_secret = generate_webhook_secret()
+
+    case GitHubClient.create_webhook(token, owner_repo, url, webhook_secret) do
+      {:ok, %{"id" => id}} when is_integer(id) ->
+        with :ok <- store_hook_secrets(project.slug, webhook_secret, id, store),
+             do: {:ok, {:created, id}}
+
+      {:ok, other} ->
+        {:error, {:create_webhook, {:unexpected, other}}}
+
+      {:error, reason} ->
+        {:error, {:create_webhook, reason}}
+    end
+  end
+
+  defp store_hook_secrets(slug, webhook_secret, id, store) do
+    store_project_secrets(
+      slug,
+      [github_webhook_secret: webhook_secret, github_webhook_id: to_string(id)],
+      store
+    )
   end
 
   defp list_hooks(token, owner_repo) do
@@ -307,22 +364,23 @@ defmodule OpsCenter.Infrastructure.GitHubProvisioner do
     if match?({:ok, _}, token_result) do
       {:ok, token} = token_result
 
-      # Delete deploy key
-      case load_secret(project.slug, "github_deploy_key_id") do
-        {:ok, key_id} ->
-          GitHubClient.delete_deploy_key(token, project.repo, key_id)
+      with {:ok, owner_repo} <- GitHubClient.owner_repo(project.repo) do
+        # B-24: every OpsCenter key for the project (a rotation without prune
+        # leaves more than the stored one); keys added by hand stay.
+        title = project_key_title(project.slug)
 
-        _ ->
-          :ok
-      end
+        case GitHubClient.list_deploy_keys(token, owner_repo) do
+          {:ok, keys} when is_list(keys) ->
+            for %{"title" => ^title, "id" => id} <- keys,
+                do: GitHubClient.delete_deploy_key(token, owner_repo, id)
 
-      # Delete webhook
-      case load_secret(project.slug, "github_webhook_id") do
-        {:ok, hook_id} ->
-          GitHubClient.delete_webhook(token, project.repo, hook_id)
+          _ ->
+            with {:ok, key_id} <- load_secret(project.slug, "github_deploy_key_id"),
+                 do: GitHubClient.delete_deploy_key(token, owner_repo, key_id)
+        end
 
-        _ ->
-          :ok
+        with {:ok, hook_id} <- load_secret(project.slug, "github_webhook_id"),
+             do: GitHubClient.delete_webhook(token, owner_repo, hook_id)
       end
     end
 
@@ -377,8 +435,6 @@ defmodule OpsCenter.Infrastructure.GitHubProvisioner do
     end
   end
 
-  # ── Private ──────────────────────────────────────────────────────────
-
   defp load_github_token do
     load_secret("github", "access_token")
   end
@@ -402,6 +458,8 @@ defmodule OpsCenter.Infrastructure.GitHubProvisioner do
 
     # Format private key as OpenSSH PEM
     private_key_pem = encode_openssh_private_key(pub, priv)
+
+    # ── Private ──────────────────────────────────────────────────────────
 
     # Format public key as OpenSSH format: "ssh-ed25519 <base64-blob>"
     public_key_openssh = encode_openssh_public_key(pub)
@@ -489,16 +547,17 @@ defmodule OpsCenter.Infrastructure.GitHubProvisioner do
     32 |> :crypto.strong_rand_bytes() |> Base.encode16(case: :lower)
   end
 
-  defp store_project_secrets(project_slug, secrets) do
-    for {key, value} <- secrets do
-      Secret.set_secret(
-        project_slug,
-        to_string(key),
-        value,
-        "GitHub integration: #{key}",
-        authorize?: false
-      )
-    end
+  # :ok, or {:error, {:store_secrets, reason}} at the first failed write
+  # (later ones are not attempted).
+  defp store_project_secrets(project_slug, secrets, store) do
+    Enum.reduce_while(secrets, :ok, fn {key, value}, :ok ->
+      case store.(project_slug, to_string(key), value, "GitHub integration: #{key}", authorize?: false) do
+        :ok -> {:cont, :ok}
+        {:ok, _} -> {:cont, :ok}
+        {:error, reason} -> {:halt, {:error, {:store_secrets, reason}}}
+        other -> {:halt, {:error, {:store_secrets, other}}}
+      end
+    end)
   end
 
   # B-1206: how the build VM gets a project's read-only deploy key.
@@ -585,8 +644,6 @@ defmodule OpsCenter.Infrastructure.GitHubProvisioner do
     end
   end
 
-  # ── coding-agent service write-access provisioning (B-468) ─────────────────────
-
   @doc """
   Default target-repo map for coding-agent service write access (`slug => "owner/repo"`).
   """
@@ -628,6 +685,9 @@ defmodule OpsCenter.Infrastructure.GitHubProvisioner do
   usable secret) are pruned before a fresh one is minted, so duplicates can't
   accumulate.
   """
+
+  # ── coding-agent service write-access provisioning (B-468) ─────────────────────
+
   def provision_agent_write_access(opts \\ []) do
     target_repos = Keyword.get(opts, :repos, agent_target_repos_all())
     agent_slug = Keyword.get(opts, :agent_project_slug, agent_project_slug())
