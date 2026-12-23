@@ -91,13 +91,17 @@ defmodule OpsCenter.ControlPlane.NetworkPoolPlanner do
   # (see the sizing table in @moduledoc).
   import Bitwise
 
+  alias Ecto.Adapters.SQL
   alias OpsCenter.ControlPlane.Composition
   alias OpsCenter.Domain.Placement
   alias OpsCenter.Domain.Project
   alias OpsCenter.Domain.ReplicaState
   alias OpsCenter.Domain.Server
   alias OpsCenter.Domain.ServerNetworkPool
+  alias OpsCenter.Repo
   alias OpsCenter.Topology
+
+  # --- Pure sizing helpers -------------------------------------------------
 
   # B-798: raised 6 -> 14 on 2026-07-29. See "Why 14 and not 16" in @moduledoc —
   # this is not a freely tunable number, and 16 makes allocation fail.
@@ -111,8 +115,6 @@ defmodule OpsCenter.ControlPlane.NetworkPoolPlanner do
   # (project, server).
   @prefixes [29, 28, 27, 26]
 
-  # --- Pure sizing helpers -------------------------------------------------
-
   @doc "Usable IPs in a prefix (`2^(32-prefix) - 2`, excluding network + broadcast)."
   @spec usable_for(pos_integer()) :: pos_integer()
   def usable_for(prefix) when prefix in 1..31, do: block_span(prefix) - 2
@@ -125,6 +127,7 @@ defmodule OpsCenter.ControlPlane.NetworkPoolPlanner do
   @spec target_usable(non_neg_integer()) :: pos_integer()
   def target_usable(count), do: @usable_per_placement * max(count, 1)
 
+  # --- Reconciliation ------------------------------------------------------
   @doc "Hard floor: the fewest usable IPs a pool may ever have for `count` placements."
   @spec min_usable(non_neg_integer()) :: pos_integer()
   def min_usable(count), do: @min_usable_per_placement * max(count, 1)
@@ -146,8 +149,6 @@ defmodule OpsCenter.ControlPlane.NetworkPoolPlanner do
     max(1, Enum.count(placements, &(&1.server_name == server_name)))
   end
 
-  # --- Reconciliation ------------------------------------------------------
-
   @doc """
   Ensure every `(project, target_server)` pair has a correctly-sized pool.
 
@@ -167,7 +168,10 @@ defmodule OpsCenter.ControlPlane.NetworkPoolPlanner do
   @spec reconcile_all(keyword()) :: {:ok, [tuple()]} | {:error, term()}
   def reconcile_all(opts \\ []) do
     dry_run? = Keyword.get(opts, :dry_run, false)
+    with_carve_lock(fn -> do_reconcile_all(dry_run?) end)
+  end
 
+  defp do_reconcile_all(dry_run?) do
     # B-798: `read_all(ReplicaState)` is inside the `with` DELIBERATELY, so a
     # failed read aborts the whole reconcile rather than carving blind. Occupancy
     # is a safety input: without it the planner can place a block over an address
@@ -215,6 +219,10 @@ defmodule OpsCenter.ControlPlane.NetworkPoolPlanner do
   """
   @spec ensure_pool_for(Ecto.UUID.t(), Ecto.UUID.t()) :: {:ok, tuple()} | {:error, term()}
   def ensure_pool_for(project_id, server_id) do
+    with_carve_lock(fn -> do_ensure_pool_for(project_id, server_id) end)
+  end
+
+  defp do_ensure_pool_for(project_id, server_id) do
     with {:ok, projects} <- read_all(Project),
          {:ok, servers} <- read_all(Server),
          {:ok, pools} <- read_all(ServerNetworkPool),
@@ -241,6 +249,28 @@ defmodule OpsCenter.ControlPlane.NetworkPoolPlanner do
         {{_action, desc}, _pools} ->
           {:error, desc}
       end
+    end
+  end
+
+  # B-37: one transaction-scoped advisory lock serializes every carve (the hourly
+  # backstop, an actuator's on-demand ensure, a second dispatch). Without it two
+  # carvers read the same free block and both create it: unique_per_replica only
+  # covers (project_id, server_id), so blocks of different projects could
+  # overlap. The reads happen AFTER the lock, so each carver sees the other's
+  # committed pool. Transaction-scoped: released at commit on the same backend
+  # (PgBouncer transaction pooling, see Reconciler.Dispatch).
+  @carve_lock_key "network_pool_carve"
+
+  @doc false
+  def carve_lock_key, do: @carve_lock_key
+
+  defp with_carve_lock(fun) do
+    case Repo.transaction(fn ->
+           SQL.query!(Repo, "SELECT pg_advisory_xact_lock(hashtext($1::text))", [@carve_lock_key])
+           fun.()
+         end) do
+      {:ok, result} -> result
+      {:error, reason} -> {:error, reason}
     end
   end
 
@@ -371,6 +401,7 @@ defmodule OpsCenter.ControlPlane.NetworkPoolPlanner do
         {{:error, "#{label}: no free /#{prefix} block to widen into"}, pools}
 
       base_int ->
+        # --- Block allocation (pure) --------------------------------------------
         base_ip = int_to_ip(base_int)
         widened = pool_map(existing.project_id, server.id, base_ip, prefix, usable)
         updated_pools = [widened | others]
@@ -393,8 +424,6 @@ defmodule OpsCenter.ControlPlane.NetworkPoolPlanner do
         end
     end
   end
-
-  # --- Block allocation (pure) --------------------------------------------
 
   @doc """
   First free block of `span` addresses on `server_id`'s fc-bridge `/24`, aligned
@@ -460,6 +489,7 @@ defmodule OpsCenter.ControlPlane.NetworkPoolPlanner do
     |> Enum.filter(&(is_binary(Map.get(&1, :observed_ip)) and Map.get(&1, :observed_ip) != ""))
     |> Enum.group_by(& &1.server_id, &ip_to_int(&1.observed_ip))
     |> Map.new(fn {server_id, ints} ->
+      # --- Small helpers -------------------------------------------------------
       {server_id, ints |> Enum.reject(&is_nil/1) |> MapSet.new()}
     end)
   end
@@ -486,8 +516,6 @@ defmodule OpsCenter.ControlPlane.NetworkPoolPlanner do
 
     MapSet.union(statics, vm_ips)
   end
-
-  # --- Small helpers -------------------------------------------------------
 
   defp subnet_int(server_name) do
     case Topology.fc_bridge_subnet(server_name) do
