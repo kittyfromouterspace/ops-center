@@ -1,0 +1,43 @@
+---
+# Mailpit host service (B-25): a test-mail catcher for guests. Opt-in.
+#
+# One Mailpit container on `mailpit_host` (default: the first compute host)
+# catches everything apps send. Guests on EVERY compute host dial their LOCAL
+# fc-bridge gateway :1025; an HAProxy TCP frontend (services.d snippet, like
+# Redis) forwards to the Mailpit host's direct port, locally or over wg0.
+#
+# The web UI and API listen on loopback of the Mailpit host only: they show
+# every caught mail and have no sign-in by default. Reach them through an SSH
+# tunnel (see docs/infrastructure.md).
+#
+# Test data only: a mail catcher is not a mail server and keeps what it
+# catches readable to anyone with host access.
+#
+# Needs nftables_mailpit_enabled: true (nftables role) so guests may reach
+# :1025 and the compute hosts the direct port.
+#
+# Retirement: `mailpit_enabled: false` stops it and removes the unit and the
+# frontend; the data directory is kept.
+mailpit_enabled: false
+
+# Which host runs the container. Every compute host runs the frontend.
+mailpit_host: "{{ groups['compute'] | first }}"
+
+# Pinned by tag AND multi-arch index digest; bump both together.
+mailpit_image: "docker.io/axllent/mailpit:v1.35.1@sha256:1f1a10999bb1ff72519f4d2693b1e08d878dd90f3beeb6abb5ecf1889f960721"
+mailpit_container_name: "mailpit"
+mailpit_data_dir: "/var/lib/mailpit"
+
+# Guests: <fc-bridge gateway>:{{ mailpit_smtp_port }} (the HAProxy frontend).
+mailpit_smtp_port: 1025
+# The container's own SMTP listener on the Mailpit host's bridge gateway;
+# only the compute hosts' frontends connect to it.
+mailpit_direct_smtp_port: 1026
+# Web UI and API, on 127.0.0.1 of the Mailpit host.
+mailpit_ui_port: 8025
+
+# Retention: whichever limit is hit first prunes the oldest mail.
+mailpit_max_messages: 1000
+mailpit_max_age: "7d"
+
+mailpit_memory_max: "512M"

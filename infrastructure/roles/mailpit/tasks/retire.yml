@@ -1,0 +1,20 @@
+---
+# B-25 retirement (mailpit_enabled: false): stop the container, remove the
+# unit and the SMTP frontend. The caught mail in the data directory stays.
+- name: Stop Mailpit
+  ansible.builtin.systemd:
+    name: "{{ mailpit_container_name }}.service"
+    state: stopped
+  failed_when: false
+
+- name: Remove the Mailpit quadlet
+  ansible.builtin.file:
+    path: "/etc/containers/systemd/{{ mailpit_container_name }}.container"
+    state: absent
+  notify: Reload systemd after retiring mailpit
+
+- name: Remove the Mailpit SMTP frontend
+  ansible.builtin.file:
+    path: /etc/haproxy/services.d/mailpit.cfg
+    state: absent
+  notify: Reassemble and reload haproxy

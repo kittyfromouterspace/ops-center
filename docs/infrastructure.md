@@ -78,6 +78,18 @@ failing the next boot of the control plane.
 | Fusebox | BEAM | 0.0.0.0 | BEAM-native host daemon (VM management via Erlang RPC) |
 | WireGuard | 51820 | 0.0.0.0 | Server-to-server VPN |
 | EPMD | 4369 | 0.0.0.0 | Erlang Port Mapper Daemon |
+| HAProxy (Mailpit SMTP), opt-in | 1025 | fc-bridge gateway, every compute host | Test-mail catcher frontend for guests (role `mailpit`, B-25) |
+| Mailpit, opt-in | 1026 (SMTP), 8025 (UI/API) | fc-bridge gateway of `mailpit_host` (SMTP); 127.0.0.1 (UI) | Catches all mail guests send; retention 1000 messages / 7 days |
+
+### Mailpit (test-mail catcher, opt-in)
+
+For test sites that must never send real mail. Enable with `mailpit_enabled: true` (role `mailpit`) and `nftables_mailpit_enabled: true` (role `nftables`), then run the nftables play first and the `mailpit` tag second.
+
+- **Guests** send to their local bridge gateway, port 1025, with or without credentials: any login is accepted. An optional fixed name answers each host's own gateway:
+  `unbound_internal_hosts: {"mailpit.internal": "{{ fc_bridge_ip }}"}`. Then apps use `mailpit.internal:1025` on every host.
+- **One container** on `mailpit_host` (default: the first compute host). The other hosts' frontends forward over wg0, so a guest on any host lands in the same inbox.
+- **UI** only on loopback of `mailpit_host`: `ssh -L 8025:127.0.0.1:8025 <admin>@<mailpit_host>`, then open `http://localhost:8025`. An edge mount under OpsCenter's sign-in would need the add-on to speak OAuth, which Mailpit doesn't.
+- **Test data only.** Caught mail is readable to anyone with access to the host; never point a production app at it.
 
 ## Networking
 

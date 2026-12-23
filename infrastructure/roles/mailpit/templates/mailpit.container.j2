@@ -1,0 +1,24 @@
+[Unit]
+Description=Mailpit (OpsCenter test-mail catcher host service, B-25)
+After=network.target
+
+[Container]
+Image={{ mailpit_image }}
+ContainerName={{ mailpit_container_name }}
+Network=host
+Volume={{ mailpit_data_dir }}:/data:Z
+Environment=MP_DATABASE=/data/mailpit.db
+Environment=MP_SMTP_BIND_ADDR={{ fc_bridge_ip }}:{{ mailpit_direct_smtp_port }}
+Environment=MP_UI_BIND_ADDR=127.0.0.1:{{ mailpit_ui_port }}
+Environment=MP_MAX_MESSAGES={{ mailpit_max_messages }}
+Environment=MP_MAX_AGE={{ mailpit_max_age }}
+Environment=MP_SMTP_AUTH_ACCEPT_ANY=true
+Environment=MP_SMTP_AUTH_ALLOW_INSECURE=true
+
+[Service]
+Restart=always
+RestartSec=5
+MemoryMax={{ mailpit_memory_max }}
+
+[Install]
+WantedBy=multi-user.target

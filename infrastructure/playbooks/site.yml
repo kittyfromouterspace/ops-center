@@ -316,6 +316,15 @@
   roles:
     - redis
 
+- name: Setup Mailpit (test-mail catcher host service, B-25)
+  hosts: compute   # container on mailpit_host; SMTP frontend on every compute host
+  serial: 1
+  become: true
+  tags:
+    - mailpit
+  roles:
+    - mailpit
+
 - name: Setup Fusebox (BEAM host daemon)
   hosts: firecracker_hosts   # compute + build_hosts (B-264) — a build host runs Fusebox too
   become: true

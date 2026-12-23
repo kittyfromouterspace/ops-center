@@ -33,3 +33,9 @@ nftables_guest_l2_app_ports: "4000, 4001"
 # true = ENFORCE (since 2026-11-14). false = OBSERVE: other guest<->guest frames are accepted, counted
 # (`b2715-guest-l2-other`) and their tap pair recorded in @denied_pairs.
 nftables_guest_l2_enforce: true
+
+# B-25: Mailpit test-mail catcher (roles/mailpit). Off by default; when on,
+# guests may reach the local SMTP frontend and compute hosts the direct port.
+nftables_mailpit_enabled: false
+nftables_mailpit_smtp_port: 1025
+nftables_mailpit_direct_port: 1026
