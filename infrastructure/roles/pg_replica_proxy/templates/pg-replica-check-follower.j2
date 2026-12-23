@@ -1,0 +1,8 @@
+#!/bin/sh
+# {{ ansible_managed }}
+# B-5210: the follower tier's external health check (pg_replica_proxy_prefer_replica).
+# Same as pg-replica-check, plus --replica-only: a majority-confirmed streaming
+# replica within the lag bound passes; the confirmed leader fails, so the proxy
+# prefers replicas and keeps the leader for its fallback backend `pg_replica`.
+exec /usr/local/bin/patroni-quorum-leader --member-ok "$3" --max-lag {{ pg_replica_proxy_max_lag }} --replica-only{% for host in (groups['compute'] + (groups['db_voters'] | default([]))) | unique %} http://{{ hostvars[host].wireguard_ip }}:8008{% endfor %}
+

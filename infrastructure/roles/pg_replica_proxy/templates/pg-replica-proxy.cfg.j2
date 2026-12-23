@@ -51,8 +51,16 @@ defaults
     timeout server  1h
     timeout check   3s
 
+{% set prefer = pg_replica_proxy_prefer_replica | default('off') %}
+{% set members = groups['compute'] + groups['db_voters'] %}
+{% set my_site = hostvars[inventory_hostname].site | default('') %}
 frontend pg_replica_in
     bind {{ pg_replica_proxy_bind_ip }}:{{ pg_replica_proxy_port }}
+{% if prefer in ['in_site', 'any_site'] %}
+    # B-5210: replicas first. While any follower is UP reads go there; with
+    # none, `pg_replica` serves them (in-site leader, then cross-site backups).
+    use_backend pg_replica_followers if { nbsrv(pg_replica_followers) gt 0 }
+{% endif %}
     default_backend pg_replica
 
 backend pg_replica
@@ -69,9 +77,32 @@ backend pg_replica
    core also contains build_hosts (server6/7), which run no Postgres/:8008 and
    would sit as permanently-DOWN backends spamming refused health checks.
    Their `site` is still read below for the proxy host's own locality. #}
-{% for host in (groups['compute'] + groups['db_voters']) %}
-    server {{ host }} {{ hostvars[host].wireguard_ip }}:5432 check{{ ' backup' if (hostvars[host].site | default('')) != (hostvars[inventory_hostname].site | default('')) else '' }}
+{% for host in members %}
+    server {{ host }} {{ hostvars[host].wireguard_ip }}:5432 check{{ ' backup' if (hostvars[host].site | default('')) != my_site else '' }}
 {% endfor %}
+{% if prefer in ['in_site', 'any_site'] %}
+
+backend pg_replica_followers
+    # B-5210 (pg_replica_proxy_prefer_replica: {{ prefer }}): confirmed streaming
+    # replicas only, the leader fails this check. A replica promoted on
+    # failover drops out here and its sessions are shut down; clients
+    # reconnect to another follower or, with none UP, to `pg_replica`.
+{% if prefer == 'any_site' %}
+    # any_site: cross-site replicas are backups here, used before the in-site
+    # leader.
+{% endif %}
+    option external-check
+    external-check path "/usr/bin:/bin"
+    external-check command /usr/local/bin/pg-replica-check-follower
+    timeout check 5s
+    default-server inter 3s fall 2 rise 1 on-marked-down shutdown-sessions
+{% for host in members %}
+{% set in_site = (hostvars[host].site | default('')) == my_site %}
+{% if in_site or prefer == 'any_site' %}
+    server {{ host }} {{ hostvars[host].wireguard_ip }}:5432 check{{ '' if in_site else ' backup' }}
+{% endif %}
+{% endfor %}
+{% endif %}
 
 # --- Local stats (host-only; distinct port from the serving haproxy's :8404) ---
 listen stats

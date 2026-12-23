@@ -958,6 +958,11 @@ PgBouncer stayed on its read-only local PostgreSQL for 7.5 h. Two guards:
 The same helper drives `pg-replica-proxy`'s health check
 (`/usr/local/bin/pg-replica-check`): a member serves reads only if the majority
 lists it and it is the leader or a streaming replica within the lag bound.
+With `pg_replica_proxy_prefer_replica` set to `in_site` or `any_site` (B-5210),
+a second backend, `pg_replica_followers`, checked by
+`/usr/local/bin/pg-replica-check-follower`, admits replicas only. Reads go
+there while one is UP and fall back to `pg_replica` (which admits the leader)
+otherwise.
 
 ```bash
 # Check which host PgBouncer is routing to
@@ -977,7 +982,9 @@ journalctl -u pgbouncer-leader-update --since "1 hour ago" --no-pager
 
 # Would the read-replica proxy admit a member? (0 = yes)
 /usr/local/bin/pg-replica-check x x 10.80.5.1 5432; echo $?
-curl -s "127.0.0.1:8405/;csv" | awk -F, '$1=="pg_replica"{print $2, $18, $37}'
+# ... as a follower (replicas only, B-5210)? The leader answers 1.
+/usr/local/bin/pg-replica-check-follower x x 10.80.5.1 5432; echo $?
+curl -s "127.0.0.1:8405/;csv" | awk -F, '$1 ~ /^pg_replica/{print $1, $2, $18, $5}'
 
 # If PgBouncer is routing to wrong host after failover
 /usr/local/bin/pgbouncer-leader-update && systemctl reload pgbouncer
