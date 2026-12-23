@@ -251,7 +251,7 @@ defmodule OpsCenter.Domain.FleetControl do
     end
 
     action :set_binding, :string do
-      description ~s{Map an env var to an ops_center-stored secret (Tier 2): env_key -> (secret_service, secret_key). Takes NO secret value — the value already lives encrypted; this only wires the mapping. via="bundle" (default) delivers it through the token-gated sealed bundle at boot (off disk); "env_file" writes it on disk. Bootstrap vars (OPS_CENTER_URL, RELEASE_NODE, ...) are validated to env_file. Fires the config-hash recompute.}
+      description ~s{Map an env var to an ops_center-stored secret (Tier 2): env_key -> (secret_service, secret_key). Takes NO secret value — the value already lives encrypted; this only wires the mapping. via="bundle" (default) delivers it through the token-gated sealed bundle at boot (off disk); "env_file" writes it on disk. Bootstrap vars (OPS_CENTER_URL, RELEASE_NODE, ...) are validated to env_file. Fires the config-hash recompute. An existing binding for the env var is updated in place: this activates a binding staged by set_secret.}
 
       argument :project, :string do
         allow_nil? false
@@ -305,7 +305,7 @@ defmodule OpsCenter.Domain.FleetControl do
     end
 
     action :stage_secret, :string do
-      description "Provision a Tier-2 secret the RIGHT way. This tool has NO value parameter — a secret value can never pass through MCP or an agent transcript. It stages the env->secret binding as INACTIVE (no deploy, no broken boot) and returns step-by-step UI guidance for a human to set the value in ops-center (Settings -> Secrets), then activate. Reach for this whenever you are tempted to put a key/password/token/salt into env config."
+      description "Provision a Tier-2 secret the RIGHT way. This tool has NO value parameter — a secret value can never pass through MCP or an agent transcript. It stages the env->secret binding as INACTIVE (no deploy, no broken boot) and returns step-by-step UI guidance for a human to set the value in ops-center (Settings -> Secrets); then set_binding with the same arguments activates it. Reach for this whenever you are tempted to put a key/password/token/salt into env config."
 
       argument :project, :string do
         allow_nil? false
@@ -972,27 +972,67 @@ defmodule OpsCenter.Domain.FleetControl do
 
   # --- Tier 2: secret bindings (mapping only, never a value) ---
 
+  # B-20: an existing binding for (project, env var) is updated in place, so
+  # set_binding activates what set_secret staged (and re-points a live one)
+  # in one write and one config-hash recompute. Creating it again hit the
+  # unique_project_env_var identity and surfaced as an internal error.
   defp set_binding(slug, env_key, service, key, via, active?) do
     with {:ok, _project} <- fetch_project(slug) do
-      ContainerBinding
-      |> Ash.Changeset.for_create(:create, %{
-        project_slug: slug,
-        env_var_name: env_key,
+      attrs = %{
         secret_service: service,
         secret_key: key,
         via: parse_via(via),
         is_active: active?
-      })
-      |> Ash.create(authorize?: false)
-      |> case do
+      }
+
+      {result, verb} =
+        case find_binding(slug, env_key) do
+          nil ->
+            {ContainerBinding
+             |> Ash.Changeset.for_create(
+               :create,
+               Map.merge(attrs, %{project_slug: slug, env_var_name: env_key})
+             )
+             |> Ash.create(authorize?: false), "bound"}
+
+          existing ->
+            verb = if existing.is_active, do: "updated", else: "activated"
+
+            {existing
+             |> Ash.Changeset.for_update(:update, attrs)
+             |> Ash.update(authorize?: false), verb}
+        end
+
+      case result do
         {:ok, _} ->
           staged = if active?, do: "", else: ", staged inactive"
 
-          {:ok, "#{slug}: bound #{env_key} → #{service}/#{key} (via #{via}#{staged}); config-hash recompute fired."}
+          pending =
+            if secret_value_fingerprint(service, key) == nil,
+              do: " Note: the secret value is not set yet (Settings → Secrets).",
+              else: ""
+
+          {:ok,
+           "#{slug}: #{verb} #{env_key} → #{service}/#{key} (via #{via}#{staged}); config-hash recompute fired.#{pending}"}
 
         {:error, e} ->
-          {:error, "binding create failed: #{Exception.message(to_ash_error(e))}"}
+          {:error, "binding #{verb} failed for #{env_key} on #{slug}: #{binding_error(e)}"}
       end
+    end
+  end
+
+  # A refusal names the field and reason, never Ash breadcrumbs or a trace.
+  defp binding_error(e) do
+    case to_ash_error(e) do
+      %{errors: [_ | _] = errors} ->
+        Enum.map_join(errors, "; ", fn err ->
+          field = Map.get(err, :field)
+          msg = Map.get(err, :message) || Exception.message(err)
+          if field, do: "#{field}: #{msg}", else: msg
+        end)
+
+      other ->
+        Exception.message(other)
     end
   end
 
@@ -1050,7 +1090,7 @@ defmodule OpsCenter.Domain.FleetControl do
 
     To set the value (human, in the ops-center UI):
       1. Settings → Secrets → add service "#{service}", key "#{key}", paste the value#{note}
-      2. Activate the binding for #{env_key} on #{slug} (or set_binding to (re)create it active).
+      2. Activate it: set_binding(project: "#{slug}", env_key: "#{env_key}", secret_service: "#{service}", secret_key: "#{key}", via: "#{via}") (same arguments; it activates the staged binding).
       3. Run regen_env("#{slug}") to converge.
 
     The value never passes through this agent or the MCP channel.

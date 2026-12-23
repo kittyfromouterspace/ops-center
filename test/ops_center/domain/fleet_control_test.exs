@@ -8,6 +8,7 @@ defmodule OpsCenter.Domain.FleetControlTest do
 
   alias Ash.Error.Forbidden
   alias OpsCenter.Domain.BuildArtifact
+  alias OpsCenter.Domain.ContainerBinding
   alias OpsCenter.Domain.FleetControl
   alias OpsCenter.Domain.ProjectIntent
   alias OpsCenter.Domain.ReplicaState
@@ -358,9 +359,15 @@ defmodule OpsCenter.Domain.FleetControlTest do
   defp reload_project(id), do: Ash.get!(OpsCenter.Domain.Project, id, authorize?: false)
 
   defp binding_for(slug, env_key) do
-    OpsCenter.Domain.ContainerBinding
+    ContainerBinding
     |> Ash.Query.filter(project_slug == ^slug and env_var_name == ^env_key)
     |> Ash.read_one!(authorize?: false)
+  end
+
+  defp bindings_for(slug, env_key) do
+    ContainerBinding
+    |> Ash.Query.filter(project_slug == ^slug and env_var_name == ^env_key)
+    |> Ash.read!(authorize?: false)
   end
 
   describe "set_config_key (Tier 3 plaintext) + the secret guard" do
@@ -492,6 +499,57 @@ defmodule OpsCenter.Domain.FleetControlTest do
                run(:remove_binding, %{project: project.slug, env_key: "POSTMARK_API_KEY"}, admin)
 
       refute binding_for(project.slug, "POSTMARK_API_KEY")
+    end
+
+    # B-20: set_secret stages INACTIVE and its guidance says to activate with
+    # set_binding; that used to crash on the unique (project, env var) index.
+    test "activates a binding staged by set_secret: same row, active (admin)", %{
+      admin: admin,
+      project: project
+    } do
+      args = %{
+        project: project.slug,
+        env_key: "POSTMARK_API_KEY",
+        secret_service: "email",
+        secret_key: "postmark",
+        via: "env_file"
+      }
+
+      assert {:ok, guidance} = run(:stage_secret, args, admin)
+      assert guidance =~ "set_binding"
+      staged = binding_for(project.slug, "POSTMARK_API_KEY")
+      assert staged.is_active == false
+
+      assert {:ok, msg} = run(:set_binding, args, admin)
+      assert msg =~ "activated"
+      assert msg =~ "secret value is not set yet"
+
+      b = binding_for(project.slug, "POSTMARK_API_KEY")
+      assert b.id == staged.id
+      assert b.is_active == true
+      assert b.via == :env_file
+      assert length(bindings_for(project.slug, "POSTMARK_API_KEY")) == 1
+    end
+
+    test "re-pointing an existing binding updates it in place (admin)", %{
+      admin: admin,
+      project: project
+    } do
+      base = %{project: project.slug, env_key: "POSTMARK_API_KEY", secret_key: "postmark"}
+      assert {:ok, _} = run(:set_binding, Map.put(base, :secret_service, "email"), admin)
+
+      assert {:ok, msg} =
+               run(
+                 :set_binding,
+                 base |> Map.put(:secret_service, "mail") |> Map.put(:via, "env_file"),
+                 admin
+               )
+
+      assert msg =~ "updated"
+      b = binding_for(project.slug, "POSTMARK_API_KEY")
+      assert b.secret_service == "mail"
+      assert b.via == :env_file
+      assert length(bindings_for(project.slug, "POSTMARK_API_KEY")) == 1
     end
   end
 
