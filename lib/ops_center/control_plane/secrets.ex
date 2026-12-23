@@ -117,20 +117,31 @@ defmodule OpsCenter.ControlPlane.Secrets do
   config: under the SQL sandbox every process shares the test's connection,
   so a second process would wait for the caller's transaction and deadlock.
   """
-  @spec outside_transaction((-> result), boolean()) :: result when result: term()
-  def outside_transaction(fun, enabled \\ boot_token_own_transaction?()) when is_function(fun, 0) do
+  @spec outside_transaction((-> result), boolean(), timeout()) ::
+          result | {:error, :timeout | {:boot_token_insert, term()}}
+        when result: term()
+  def outside_transaction(fun, enabled \\ boot_token_own_transaction?(), timeout \\ 30_000) when is_function(fun, 0) do
     if enabled and OpsCenter.Repo.in_transaction?() do
       # Keep the caller's pool (the reconciler routes through
       # ControlPlaneRepo via put_dynamic_repo, which a new process does not
       # inherit).
       repo = OpsCenter.Repo.get_dynamic_repo()
 
-      fn ->
-        OpsCenter.Repo.put_dynamic_repo(repo)
-        fun.()
+      # Not linked: the caller is the reconciler Loop, which does not trap
+      # exits. A crash in a linked task (pool checkout timeout, Ash raise)
+      # would kill it with an uncatchable exit signal. A slow insert is
+      # stopped, so it cannot land after we reported failure.
+      task =
+        Task.Supervisor.async_nolink(OpsCenter.TaskSupervisor, fn ->
+          OpsCenter.Repo.put_dynamic_repo(repo)
+          fun.()
+        end)
+
+      case Task.yield(task, timeout) || Task.shutdown(task, :brutal_kill) do
+        {:ok, result} -> result
+        {:exit, reason} -> {:error, {:boot_token_insert, reason}}
+        nil -> {:error, :timeout}
       end
-      |> Task.async()
-      |> Task.await(30_000)
     else
       fun.()
     end

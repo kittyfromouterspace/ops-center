@@ -46,6 +46,18 @@ Config `boot_token_own_transaction` (default `true`), set to `false` in
 `config/test.exs`. Under the SQL sandbox every process shares one connection,
 so a second process would wait for the caller's transaction and deadlock.
 
+The separate process is started with `Task.Supervisor.async_nolink` on
+`OpsCenter.TaskSupervisor` and waited for with `Task.yield` (30 s), then
+`Task.shutdown`. The caller is the reconciler Loop, which does not trap exits,
+so a linked task that crashed would kill it. A crash comes back as
+`{:error, {:boot_token_insert, reason}}`, a timeout as `{:error, :timeout}`, and
+a slow insert is stopped instead of landing late.
+
+`Repo.in_transaction?/0` checks the current dynamic repo, so it sees the
+dispatch transaction on the control-plane pool. Each dispatch briefly holds a
+second control-plane connection: at most 2 of the 5 per node for the Loop,
+plus ShadowRun.
+
 Not done here: moving the actuator call out of the lock transaction
 (B-1462 steps 1.4/1.5). That is the broader fix, and it changes the locking
 model.
@@ -55,5 +67,7 @@ model.
 - `Secrets.outside_transaction/2` inside a `Repo.transaction`, enabled: the
   function runs in another process, which is not in a transaction.
 - Outside a transaction, or disabled: it runs inline in the caller.
+- A raise inside returns an error and the caller stays alive; a timeout
+  returns `{:error, :timeout}` and stops the worker.
 - `issue_boot_token/5` writes through it. The test config keeps the existing
   behaviour.

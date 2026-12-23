@@ -31,6 +31,38 @@ defmodule OpsCenter.ControlPlane.SecretsCommitTest do
       assert repo == Repo.get_dynamic_repo()
     end
 
+    test "a raise inside the function returns an error; the caller is not linked and lives" do
+      Process.flag(:trap_exit, false)
+
+      {:ok, result} =
+        Repo.transaction(fn ->
+          Secrets.outside_transaction(fn -> raise "insert blew up" end, true)
+        end)
+
+      assert {:error, {:boot_token_insert, _reason}} = result
+      assert Process.alive?(self())
+    end
+
+    test "a function slower than the timeout is stopped and returns :timeout" do
+      parent = self()
+
+      {:ok, result} =
+        Repo.transaction(fn ->
+          Secrets.outside_transaction(
+            fn ->
+              send(parent, {:worker, self()})
+              Process.sleep(5_000)
+            end,
+            true,
+            50
+          )
+        end)
+
+      assert result == {:error, :timeout}
+      assert_received {:worker, worker}
+      refute Process.alive?(worker)
+    end
+
     test "not in a transaction: runs inline" do
       refute Repo.in_transaction?()
       assert Secrets.outside_transaction(fn -> self() end, true) == self()
