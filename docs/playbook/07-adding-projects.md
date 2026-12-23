@@ -473,6 +473,15 @@ control-plane secrets and `run_project_query` hard-refuses it.
 > creates the build_agent `:bundle` binding `DEPLOY_KEY_<SLUG>` pointing at it.
 > The reconciler then delivers it to the build VM. The manual steps below are
 > only for a project provisioned outside that path.
+>
+> **For a project that already exists (B-24):** run the `setup_github` MCP tool
+> (admin) with `project: <slug>`. It needs GitHub connected under Settings, with
+> an account that is admin on the repo. It is safe to run again: a key or hook
+> that is already there is kept. It also creates or fixes the push webhook,
+> which builds on pushes to the project's branch (`webhook: false` skips it).
+> The result lists deploy keys added by hand; remove those on GitHub once a
+> build has cloned with the new key. To rotate: `rotate_key: true`, build once,
+> then `prune_previous: true`.
 
 Manual fallback: the `add-deploy-key` Ansible playbook:
 

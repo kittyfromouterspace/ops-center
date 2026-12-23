@@ -14,8 +14,6 @@ defmodule OpsCenterWeb.Plugs.VerifyGitHubWebhook do
 
   import Plug.Conn
 
-  alias OpsCenter.Domain.Project
-
   require Logger
 
   def init(opts), do: opts
@@ -100,25 +98,11 @@ defmodule OpsCenterWeb.Plugs.VerifyGitHubWebhook do
 
   def global_secrets(_), do: []
 
+  # B-24: shared with the controller; matches git@ and https repo URLs too.
   defp find_project_by_repo(repo_full_name) do
-    case Project
-         # authz: HMAC verification itself; runs before any actor exists
-         |> Ash.read!(authorize?: false)
-         |> Enum.find(fn p -> p.repo == repo_full_name end) do
-      nil ->
-        repo_name = repo_full_name |> String.split("/") |> List.last()
-
-        case Project.by_slug(repo_name,
-               # authz: HMAC verification itself; runs before any actor exists
-               authorize?: false,
-               not_found_error?: false
-             ) do
-          {:ok, project} -> {:ok, project}
-          _ -> {:error, :not_found}
-        end
-
-      project ->
-        {:ok, project}
+    case OpsCenter.Infrastructure.GitHubProvisioner.project_for_repo(repo_full_name) do
+      nil -> {:error, :not_found}
+      project -> {:ok, project}
     end
   end
 

@@ -2,7 +2,6 @@ defmodule OpsCenterWeb.Api.GitHubWebhookController do
   use OpsCenterWeb, :controller
 
   alias OpsCenter.ControlPlane.BuildIntake
-  alias OpsCenter.Domain.Project
 
   require Logger
 
@@ -95,26 +94,7 @@ defmodule OpsCenterWeb.Api.GitHubWebhookController do
 
   defp find_project_by_repo(nil), do: nil
 
-  defp find_project_by_repo(repo_full_name) do
-    case Project
-         # authz: webhook, request authenticated by HMAC (VerifyGitHubWebhook)
-         |> Ash.read!(authorize?: false)
-         |> Enum.find(fn p -> p.repo == repo_full_name end) do
-      nil ->
-        # Fallback: try matching just the repo name part (e.g., "ops_center" from "org/ops_center")
-        repo_name = repo_full_name |> String.split("/") |> List.last()
-
-        case Project.by_slug(repo_name,
-               # authz: webhook, request authenticated by HMAC (VerifyGitHubWebhook)
-               authorize?: false,
-               not_found_error?: false
-             ) do
-          {:ok, project} -> project
-          _ -> nil
-        end
-
-      project ->
-        project
-    end
-  end
+  # B-24: same lookup as VerifyGitHubWebhook (git@ and https repo URLs too).
+  defp find_project_by_repo(repo_full_name),
+    do: OpsCenter.Infrastructure.GitHubProvisioner.project_for_repo(repo_full_name)
 end

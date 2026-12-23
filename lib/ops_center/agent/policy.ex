@@ -158,6 +158,8 @@ defmodule OpsCenter.Agent.Policy do
     :add_project,
     :provision_project,
     :build_project,
+    # B-24: GitHub deploy key + webhook through the connected account (admin).
+    :setup_github,
     # B-5130: bounded cpu/memory/disk change (FleetControl, admin).
     :set_project_resources,
     :reevaluate,
