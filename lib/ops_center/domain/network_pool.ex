@@ -37,6 +37,7 @@ defmodule OpsCenter.Domain.NetworkPool do
   project's own static `vm_ip` (its own address is never a collision).
   """
 
+  alias Ash.Error.Query.NotFound
   alias OpsCenter.Domain.Project
   alias OpsCenter.Domain.ReplicaState
   alias OpsCenter.Domain.ServerNetworkPool
@@ -50,8 +51,15 @@ defmodule OpsCenter.Domain.NetworkPool do
       {:ok, pool} ->
         resolve_placement_ip(pool, project_id, server_id, artifact_hash, placement_name)
 
-      {:error, %Ash.Error.Query.NotFound{}} ->
+      {:error, %NotFound{}} ->
         {:error, :no_pool}
+
+      # B-37: Ash wraps a get's NotFound in an Invalid error class, so the clause
+      # above never matched and callers saw an opaque error, not :no_pool.
+      {:error, %Ash.Error.Invalid{errors: errors} = err} ->
+        if Enum.any?(errors, &match?(%NotFound{}, &1)),
+          do: {:error, :no_pool},
+          else: {:error, err}
 
       {:error, _} = err ->
         err

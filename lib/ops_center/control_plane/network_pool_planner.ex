@@ -203,6 +203,47 @@ defmodule OpsCenter.ControlPlane.NetworkPoolPlanner do
     end
   end
 
+  @doc """
+  B-37: ensure the pool for exactly one `(project, server)`, with the same reads,
+  sizing, carving and occupancy rules as `reconcile_all/1` (all pools, reserved
+  static IPs, live VM addresses: B-798). Idempotent.
+
+  For the actuator: a server added to `target_servers` after provisioning has no
+  pool until the hourly backstop, but its VM is started at once.
+
+  Returns `{:ok, {action, description}}` or `{:error, reason}`.
+  """
+  @spec ensure_pool_for(Ecto.UUID.t(), Ecto.UUID.t()) :: {:ok, tuple()} | {:error, term()}
+  def ensure_pool_for(project_id, server_id) do
+    with {:ok, projects} <- read_all(Project),
+         {:ok, servers} <- read_all(Server),
+         {:ok, pools} <- read_all(ServerNetworkPool),
+         {:ok, placements} <- read_all(Placement),
+         {:ok, replicas} <- read_all(ReplicaState),
+         %{} = project <-
+           Enum.find(projects, &(&1.id == project_id)) || {:error, :project_not_found},
+         %{} = server <- Enum.find(servers, &(&1.id == server_id)) || {:error, :server_not_found},
+         true <- provisionable?(project) || {:error, :not_provisionable} do
+      placements_for = Enum.filter(placements, &(&1.project_id == project.id))
+
+      case ensure_pool(
+             project,
+             server,
+             placements_for,
+             pools,
+             projects,
+             false,
+             live_ips_by_server(replicas)
+           ) do
+        {{action, _} = result, _pools} when action in [:created, :widened, :unchanged] ->
+          {:ok, result}
+
+        {{_action, desc}, _pools} ->
+          {:error, desc}
+      end
+    end
+  end
+
   # A project only needs pools if it places VMs. Bare-metal projects (fusebox)
   # run on the host itself and never draw an fc-bridge IP from a pool.
   defp provisionable?(%{deploy_strategy: :bare_metal}), do: false

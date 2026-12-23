@@ -68,6 +68,7 @@ defmodule OpsCenter.ControlPlane.Reconciler.Actuators.Fusebox do
 
   alias OpsCenter.Ash.SafeRead
   alias OpsCenter.ControlPlane.HostCapacity
+  alias OpsCenter.ControlPlane.NetworkPoolPlanner
   alias OpsCenter.ControlPlane.Placements
   alias OpsCenter.ControlPlane.Secrets
   alias OpsCenter.Domain.BuildArtifact
@@ -351,28 +352,89 @@ defmodule OpsCenter.ControlPlane.Reconciler.Actuators.Fusebox do
   fix (give the placement a pool) rather than a thing to guess. Public so the
   policy is unit-testable without a live Fusebox node.
   """
-  def resolve_vm_ip(project, server, artifact_hash, placement_name) do
-    case resolve_pool_ip(project.id, server.id, artifact_hash, placement_name) do
+  def resolve_vm_ip(project, server, artifact_hash, placement_name, opts \\ []) do
+    case resolve_pool_ip_ensuring(project, server, artifact_hash, placement_name, opts) do
       {:ok, ip} ->
         {:ok, ip}
 
       {:error, reason} ->
-        case project.vm_ip do
-          ip when is_binary(ip) and ip != "" ->
-            Logger.info(
-              "Actuators.Fusebox pool IP unavailable project=#{slug(project)} server=#{name(server)} reason=#{inspect(reason)} — using static vm_ip=#{ip}"
-            )
-
-            {:ok, ip}
-
-          _ ->
-            Logger.error(
-              "Actuators.Fusebox no pool IP and no static vm_ip project=#{slug(project)} server=#{name(server)} reason=#{inspect(reason)} — failing closed (:no_ip) to avoid an unreserved self-derive (B-463)"
-            )
-
-            {:error, :no_ip}
-        end
+        static_fallback(project, server, reason)
     end
+  end
+
+  # B-37: a server added to `target_servers` after provisioning has no pool until
+  # the hourly NetworkPoolBackstop runs, yet the reconciler starts its VM at once.
+  # Ensure that one (project, server) pool here, where the address is needed, so
+  # every path that places a VM (UI, MCP, composition) is covered. Same carving
+  # and occupancy rules as the backstop; idempotent.
+  defp resolve_pool_ip_ensuring(project, server, artifact_hash, placement_name, opts) do
+    case resolve_pool_ip(project.id, server.id, artifact_hash, placement_name) do
+      {:error, :no_pool} = no_pool ->
+        if Keyword.get(opts, :ensure_pool, true) do
+          case NetworkPoolPlanner.ensure_pool_for(project.id, server.id) do
+            {:ok, result} ->
+              Logger.info(
+                "Actuators.Fusebox ensured pool project=#{slug(project)} server=#{name(server)} result=#{inspect(result)} (B-37)"
+              )
+
+              resolve_pool_ip(project.id, server.id, artifact_hash, placement_name)
+
+            {:error, reason} ->
+              Logger.warning(
+                "Actuators.Fusebox could not ensure a pool project=#{slug(project)} server=#{name(server)} reason=#{inspect(reason)} (B-37)"
+              )
+
+              no_pool
+          end
+        else
+          no_pool
+        end
+
+      other ->
+        other
+    end
+  end
+
+  # B-079/B-463 fallback to the project's own static vm_ip, now only when that
+  # address is on THIS server's fc-bridge /24 (B-37): an address from another
+  # server's subnet can never be reached through this host's gateway.
+  defp static_fallback(project, server, reason) do
+    ip = project.vm_ip
+
+    cond do
+      is_binary(ip) and ip != "" and in_server_subnet?(ip, server) ->
+        Logger.info(
+          "Actuators.Fusebox pool IP unavailable project=#{slug(project)} server=#{name(server)} reason=#{inspect(reason)} — using static vm_ip=#{ip}"
+        )
+
+        {:ok, ip}
+
+      is_binary(ip) and ip != "" ->
+        Logger.error(
+          "Actuators.Fusebox no pool IP and static vm_ip=#{ip} is outside #{name(server)}'s fc-bridge subnet project=#{slug(project)} reason=#{inspect(reason)} — failing closed (:no_ip) (B-37)"
+        )
+
+        {:error, :no_ip}
+
+      true ->
+        Logger.error(
+          "Actuators.Fusebox no pool IP and no static vm_ip project=#{slug(project)} server=#{name(server)} reason=#{inspect(reason)} — failing closed (:no_ip) to avoid an unreserved self-derive (B-463)"
+        )
+
+        {:error, :no_ip}
+    end
+  end
+
+  defp in_server_subnet?(ip, server) do
+    case Topology.fc_bridge_subnet(name(server)) do
+      subnet when is_binary(subnet) -> same_slash24?(ip, subnet)
+      _ -> false
+    end
+  end
+
+  defp same_slash24?(a, b) do
+    prefix = fn ip -> ip |> String.split(".") |> Enum.take(3) end
+    prefix.(a) == prefix.(b)
   end
 
   defp deploy_opts(project, server, intent, placement_name, vm_name, vm_ip) do
