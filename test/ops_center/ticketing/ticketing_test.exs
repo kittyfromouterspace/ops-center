@@ -24,6 +24,7 @@ defmodule OpsCenter.TicketingTest do
     :ticketing_jira_token,
     :ticketing_jira_projects,
     :ticketing_jira_default_project,
+    :ticketing_jira_issue_type,
     :ticketing_http_opts
   ]
 
@@ -213,6 +214,32 @@ defmodule OpsCenter.TicketingTest do
       assert Application.get_env(:ops_center, :test_jira_transitioned) == "ENG-7"
     end
 
+    # B-28: Jira Cloud rejects a create without fields.issuetype
+    # ("Specify an issue type"); the stub enforces that like the real API.
+    test "create sends issuetype Task by default" do
+      stub_jira()
+      put_jira_env()
+      Factory.create!(:project, %{slug: "demo"})
+
+      item = create_item()
+      assert :ok = perform(item)
+
+      assert Application.get_env(:ops_center, :test_jira_issuetype) == %{"name" => "Task"}
+      assert Ash.get!(BacklogItem, item.id, authorize?: false).external_key == "ENG-7"
+    end
+
+    test "create sends the configured issue type" do
+      stub_jira()
+      put_jira_env()
+      Application.put_env(:ops_center, :ticketing_jira_issue_type, "Bug")
+      Factory.create!(:project, %{slug: "demo"})
+
+      item = create_item()
+      assert :ok = perform(item)
+
+      assert Application.get_env(:ops_center, :test_jira_issuetype) == %{"name" => "Bug"}
+    end
+
     test "ADF conversion round-trips paragraphs" do
       adf = Jira.text_to_adf("First para\n\nSecond para")
       assert length(adf["content"]) == 2
@@ -226,11 +253,24 @@ defmodule OpsCenter.TicketingTest do
 
       cond do
         conn.method == "POST" and path == "/rest/api/3/issue" ->
-          Req.Test.json(conn, %{
-            "id" => "10001",
-            "key" => "ENG-7",
-            "self" => "https://acme.atlassian.net/rest/api/3/issue/10001"
-          })
+          {:ok, body, conn} = Plug.Conn.read_body(conn)
+          issuetype = get_in(Jason.decode!(body), ["fields", "issuetype"])
+          Application.put_env(:ops_center, :test_jira_issuetype, issuetype)
+
+          if is_map(issuetype) and issuetype != %{} do
+            Req.Test.json(conn, %{
+              "id" => "10001",
+              "key" => "ENG-7",
+              "self" => "https://acme.atlassian.net/rest/api/3/issue/10001"
+            })
+          else
+            conn
+            |> Plug.Conn.put_status(400)
+            |> Req.Test.json(%{
+              "errorMessages" => [],
+              "errors" => %{"issuetype" => "Specify an issue type"}
+            })
+          end
 
         conn.method == "GET" and String.ends_with?(path, "/transitions") ->
           Req.Test.json(conn, %{
