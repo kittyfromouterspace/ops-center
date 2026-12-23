@@ -33,6 +33,7 @@ defmodule OpsCenter.StepTimings do
   import Ecto.Query
 
   alias OpsCenter.Domain.StepTiming
+  alias OpsCenter.ReadRepo
   alias OpsCenter.Repo
 
   @total "total"
@@ -49,6 +50,7 @@ defmodule OpsCenter.StepTimings do
           required(:kind) => atom(),
           required(:step) => String.t(),
           required(:duration_ms) => non_neg_integer(),
+          # --- write ---------------------------------------------------------------
           required(:run_ref) => String.t(),
           required(:occurred_at) => DateTime.t(),
           optional(:outcome) => atom(),
@@ -59,8 +61,6 @@ defmodule OpsCenter.StepTimings do
 
   @doc "The reserved step name for a whole run."
   def total_step, do: @total
-
-  # --- write ---------------------------------------------------------------
 
   @doc """
   Insert timing rows, skipping any `(run_ref, step)` already present.
@@ -93,6 +93,7 @@ defmodule OpsCenter.StepTimings do
       kind: Atom.to_string(validate!(row.kind, StepTiming.kinds(), :kind)),
       step: row.step,
       duration_ms: row.duration_ms,
+      # --- builds --------------------------------------------------------------
       outcome: Atom.to_string(validate!(Map.get(row, :outcome, :ok), StepTiming.outcomes(), :outcome)),
       cold: Map.get(row, :cold, false),
       source_ref: Map.get(row, :source_ref),
@@ -108,8 +109,6 @@ defmodule OpsCenter.StepTimings do
       do: value,
       else: raise(ArgumentError, "invalid #{field}: #{inspect(value)}")
   end
-
-  # --- builds --------------------------------------------------------------
 
   @doc """
   Record the timings of every build that finished (done or failed) at or
@@ -241,7 +240,6 @@ defmodule OpsCenter.StepTimings do
   defp build_outcome(_, _), do: :failed
 
   # --- gates ---------------------------------------------------------------
-
   @max_gate_steps 50
   @slug ~r/\A[a-z0-9_\-]{1,64}\z/
   @step_name ~r/\A[A-Za-z0-9_.:\-]{1,64}\z/
@@ -403,8 +401,9 @@ defmodule OpsCenter.StepTimings do
 
     params = [project, kind, outcome, cold, days, last]
 
-    %{rows: step_rows} = Repo.query!(@step_stats_sql, params)
-    %{rows: [[gap_p50, gap_p90]]} = Repo.query!(@gap_stats_sql, params)
+    # B-5196: statistics over days of history tolerate replica lag.
+    %{rows: step_rows} = ReadRepo.query!(@step_stats_sql, params)
+    %{rows: [[gap_p50, gap_p90]]} = ReadRepo.query!(@gap_stats_sql, params)
 
     steps =
       Map.new(step_rows, fn [step, n, p50, p90, max] ->
@@ -441,6 +440,8 @@ defmodule OpsCenter.StepTimings do
               t.outcome == "ok" and t.occurred_at >= ^since,
           select: max(t.occurred_at)
         )
+
+        # --- helpers -------------------------------------------------------------
       )
 
     after_ts = if last_ok, do: to_utc(last_ok), else: since
@@ -457,8 +458,6 @@ defmodule OpsCenter.StepTimings do
 
     %{n: n, max_ms: max_ms}
   end
-
-  # --- helpers -------------------------------------------------------------
 
   defp round_ms(nil), do: nil
   defp round_ms(n) when is_float(n), do: round(n)

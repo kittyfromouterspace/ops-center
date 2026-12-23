@@ -62,9 +62,10 @@ defmodule OpsCenter.Application do
       [
         {AshAuthentication.Oauth2Server.Supervisor, [otp_app: :ops_center]},
         OpsCenterWeb.Telemetry,
-        OpsCenter.Repo,
-        OpsCenter.Startup.MigrationRunner
+        OpsCenter.Repo
       ] ++
+        replica_repo_child() ++
+        [OpsCenter.Startup.MigrationRunner] ++
         oauth_clients_child() ++
         [
           OpsCenter.Vault,
@@ -307,6 +308,15 @@ defmodule OpsCenter.Application do
       start: {OpsCenter.Startup.ObanStarter, :start_link, [[]]},
       type: :supervisor
     }
+  end
+
+  @doc false
+  # B-5196: the read replica, only when REPLICA_DATABASE_URL configured it.
+  # A replica that cannot be reached at boot does not stop the start: its
+  # connections retry in the background and OpsCenter.ReadRepo reads from the
+  # primary meanwhile.
+  def replica_repo_child do
+    if OpsCenter.ReplicaRepo.configured?(), do: [OpsCenter.ReplicaRepo], else: []
   end
 
   @doc false

@@ -35,7 +35,8 @@ defmodule OpsCenter.ChangeFailure do
   close of a swap that succeeded but never ended itself).
   """
 
-  alias OpsCenter.Repo
+  # B-5196: report reads, lag-tolerant: the read replica when it runs.
+  alias OpsCenter.ReadRepo
 
   @default_days 30
   @default_window_hours 24
@@ -268,7 +269,7 @@ defmodule OpsCenter.ChangeFailure do
     WHERE s.started_at >= $1 AND s.outcome IN ('converged', 'rolled_back', 'abandoned')
       AND ($2::text IS NULL OR p.slug = $2::text)
     """
-    |> Repo.query!([since, project])
+    |> ReadRepo.query!([since, project])
     |> Map.get(:rows)
     |> Enum.flat_map(fn [slug, version, outcome, phase, server, started, ended] ->
       case swap_outcome(outcome, phase) do
@@ -306,7 +307,7 @@ defmodule OpsCenter.ChangeFailure do
     SELECT artifact_hash, source_ref, source_ref_from, commit_count, changed_paths, tickets
     FROM build_artifacts WHERE artifact_hash = ANY($1)
     """
-    |> Repo.query!([hashes])
+    |> ReadRepo.query!([hashes])
     |> Map.get(:rows)
     |> Enum.map(fn [hash, ref, from, count, paths, tickets] ->
       %{
@@ -325,7 +326,7 @@ defmodule OpsCenter.ChangeFailure do
     SELECT id::text, scope_key, opened_at, severity_peak::text
     FROM incidents WHERE opened_at >= $1
     """
-    |> Repo.query!([since])
+    |> ReadRepo.query!([since])
     |> Map.get(:rows)
     |> Enum.map(fn [id, scope, opened, severity] ->
       %{id: id, scope_key: scope, opened_at: utc(opened), severity: severity}
