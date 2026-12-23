@@ -110,6 +110,16 @@ haproxy_traffic_captures: true
 # everything beneath it.
 haproxy_edge_denied_paths:
   - /metrics
+  # The hot-upgrade endpoint is triggered from inside the VM (vm_exec + curl to
+  # localhost), never through the edge; its bearer is shared across projects.
+  - /runtime-upgrade
+# /api/internal is served through the public edge only to fleet machines:
+# every inventory host's ansible_host, every fc_bridge_subnet, the mesh CIDR
+# and loopback, plus haproxy_internal_api_extra_sources. Turn it off only when
+# internal callers reach the edge through a proxy that hides their address and
+# you cannot list that proxy's ranges.
+haproxy_internal_api_fleet_only: true
+haproxy_internal_api_extra_sources: []
 # Redirect every www.<domain> to https://<domain> (301, path + query kept) on
 # both frontends, ACME challenges excepted. Fleet rule: www is never served.
 haproxy_www_to_apex: true
