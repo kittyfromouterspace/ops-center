@@ -70,7 +70,10 @@ defmodule OpsCenter.Infrastructure.PgReplicaProxyTemplateTest do
       for mode <- ["default", "off"] do
         c = cfg(mode)
         refute c =~ "pg_replica_followers"
-        assert c |> section("frontend pg_replica_in") |> Enum.member?("default_backend pg_replica")
+
+        assert c
+               |> section("frontend pg_replica_in")
+               |> Enum.member?("default_backend pg_replica")
 
         refute Enum.any?(
                  section(c, "frontend pg_replica_in"),
