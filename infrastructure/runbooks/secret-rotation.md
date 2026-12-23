@@ -126,8 +126,28 @@ Rotate by class, least risky first. Measured on 2026-11-25 for ops_center.
    V1 row allowed to remain when you drop V1 at step 4.
 
 5. **Not routine, needs its own window:**
-   - `INTERNAL_API_TOKEN`: only after B-1452's grant migration. Every guest holds
-     a copy, and rotating first would break heartbeats fleet-wide.
+   - `INTERNAL_API_TOKEN`: every guest without a grant and every host service
+     (fusebox `OPS_CENTER_INTERNAL_TOKEN`, db-backup, sandbox guard, guest-path
+     canary, external monitor, host-facts reporter; Ansible vault
+     `vault_internal_api_token`) holds a copy. Rotate through a switchover,
+     never in one step:
+     1. In one rpc script inside the ops_center VM: copy the current value to
+        `ops_center/internal_api_token_previous` and bind it to ops_center as
+        `INTERNAL_API_TOKEN_PREVIOUS`, then set `ops_center/internal_api_token`
+        (and any project secret holding the same value) to a new random value.
+        ops_center restarts accepting both; guests get the new value with
+        their env. The config hash fingerprints a secret by `id + updated_at`,
+        so a project whose env was built before ops_center restarted needs its
+        secret re-set (same value) to pick the new one up.
+     2. Write the new value into the vault from a mode-600 file that is
+        shredded afterwards, and run the playbooks for the host services.
+        Search the hosts for the OLD value by hash, under every key name, not
+        only `INTERNAL_API_TOKEN`.
+     3. When `/api/internal` shows no 401 from fleet addresses, destroy the
+        `INTERNAL_API_TOKEN_PREVIOUS` binding and its secret, and watch for 401s.
+     The public edge serves `/api/internal` to fleet addresses only
+     (`haproxy_internal_api_fleet_only`), so a leaked value is not usable from
+     outside in the meantime.
    - `DB_PASSWORD`: `ALTER ROLE` on the Patroni leader + PgBouncer `userlist`
      + the secret, in that order. Schedule it with the database work.
    - `GITHUB_CLIENT_SECRET`, `POSTMARK_SERVER_TOKEN`, `BREVO_API_KEY`: issued
