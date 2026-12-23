@@ -33,6 +33,9 @@ config :ash_oban, pro?: false
 # layer, not the primary access control.
 config :cors_plug, origin: ["*"]
 
+# B-21: per-cron time zones (Oban.Cron.Expression next_at/last_at).
+config :elixir, :time_zone_database, Tz.TimeZoneDatabase
+
 # Configure esbuild (the version is required)
 config :esbuild,
   version: "0.25.4",
@@ -80,7 +83,9 @@ config :ops_center, Oban,
   # 2026-06-04). Global never touches the DB for leadership. Forced again in
   # `OpsCenter.Application.oban_opts/1` so AshOban.config can't drop it.
   peer: Oban.Peers.Global,
-  queues: [default: 10, backups: 1],
+  # B-21: project crons get their own queue so an hour-long run never holds a
+  # :default slot the platform ticks need.
+  queues: [default: 10, backups: 1, crons: 5],
   repo: OpsCenter.Repo,
   plugins: [
     # B-154: bound `oban_jobs` growth. ~534k completed rows (377 MB) had
@@ -106,6 +111,11 @@ config :ops_center, Oban,
        {"*/1 * * * *", OpsCenter.Jobs.HealthChecker},
        {"*/1 * * * *", OpsCenter.Jobs.DatabaseMonitor},
        {"*/1 * * * *", OpsCenter.Jobs.MonitoringTick},
+       # B-21: project crons — due slots become CronRunner jobs (queue :crons).
+       # Leader-inserted like every entry here, so crons move with leadership.
+       {"*/1 * * * *", OpsCenter.Jobs.CronTick},
+       # B-21: CronRun retention, 30 days.
+       {"45 4 * * *", OpsCenter.Jobs.CronRunPruner},
        # B-2483: sustained host-metric anomalies (EWMA/MAD vs the 6 h baseline)
        # become `metric_anomaly` signals — see Insight.MetricAnomaly for the
        # 2 h re-assert + daily cap budget. Leader-only.

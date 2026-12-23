@@ -658,6 +658,8 @@ defmodule OpsCenter.Domain do
     resource MaintenancePlan
     resource RebootWave
     resource OpsCenter.Domain.PublicEndpointStatus
+    resource OpsCenter.Domain.Cron
+    resource OpsCenter.Domain.CronRun
     resource OpsCenter.Domain.CertificateStatus
     resource OpsCenter.Domain.MonitoringDispatchState
     resource LogFinding
