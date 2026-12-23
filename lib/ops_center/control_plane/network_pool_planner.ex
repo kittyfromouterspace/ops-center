@@ -127,7 +127,6 @@ defmodule OpsCenter.ControlPlane.NetworkPoolPlanner do
   @spec target_usable(non_neg_integer()) :: pos_integer()
   def target_usable(count), do: @usable_per_placement * max(count, 1)
 
-  # --- Reconciliation ------------------------------------------------------
   @doc "Hard floor: the fewest usable IPs a pool may ever have for `count` placements."
   @spec min_usable(non_neg_integer()) :: pos_integer()
   def min_usable(count), do: @min_usable_per_placement * max(count, 1)
@@ -148,6 +147,8 @@ defmodule OpsCenter.ControlPlane.NetworkPoolPlanner do
   def placement_count(placements, server_name) do
     max(1, Enum.count(placements, &(&1.server_name == server_name)))
   end
+
+  # --- Reconciliation ------------------------------------------------------
 
   @doc """
   Ensure every `(project, target_server)` pair has a correctly-sized pool.
@@ -401,7 +402,6 @@ defmodule OpsCenter.ControlPlane.NetworkPoolPlanner do
         {{:error, "#{label}: no free /#{prefix} block to widen into"}, pools}
 
       base_int ->
-        # --- Block allocation (pure) --------------------------------------------
         base_ip = int_to_ip(base_int)
         widened = pool_map(existing.project_id, server.id, base_ip, prefix, usable)
         updated_pools = [widened | others]
@@ -424,6 +424,8 @@ defmodule OpsCenter.ControlPlane.NetworkPoolPlanner do
         end
     end
   end
+
+  # --- Block allocation (pure) --------------------------------------------
 
   @doc """
   First free block of `span` addresses on `server_id`'s fc-bridge `/24`, aligned
@@ -489,7 +491,6 @@ defmodule OpsCenter.ControlPlane.NetworkPoolPlanner do
     |> Enum.filter(&(is_binary(Map.get(&1, :observed_ip)) and Map.get(&1, :observed_ip) != ""))
     |> Enum.group_by(& &1.server_id, &ip_to_int(&1.observed_ip))
     |> Map.new(fn {server_id, ints} ->
-      # --- Small helpers -------------------------------------------------------
       {server_id, ints |> Enum.reject(&is_nil/1) |> MapSet.new()}
     end)
   end
@@ -516,6 +517,8 @@ defmodule OpsCenter.ControlPlane.NetworkPoolPlanner do
 
     MapSet.union(statics, vm_ips)
   end
+
+  # --- Small helpers -------------------------------------------------------
 
   defp subnet_int(server_name) do
     case Topology.fc_bridge_subnet(server_name) do
