@@ -116,6 +116,8 @@ defmodule OpsCenter.MixProject do
       {:telemetry_poller, "~> 1.0"},
       {:gettext, "~> 1.0"},
       {:jason, "~> 1.2"},
+      # B-5263: .opscenter/anonymise.yml (already locked via reactor).
+      {:yaml_elixir, "~> 2.11"},
       {:cors_plug, "~> 3.0"},
       {:libcluster, "~> 3.5"},
       {:bandit, "~> 1.5"},

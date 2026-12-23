@@ -165,6 +165,48 @@ defmodule OpsCenterWeb.Api.ArtifactControllerTest do
       assert artifact.release_tag_signer == "SHA256:abc"
     end
 
+    test "B-5263: stores the app's anonymisation rules; absent stays nil", %{
+      conn: conn,
+      project: project
+    } do
+      rules = "version: 1\ntables:\n  sessions: truncate_table\n"
+
+      base = %{
+        "project_slug" => project.slug,
+        "source_ref" => String.duplicate("a", 40),
+        "status" => "building"
+      }
+
+      conn
+      |> authed()
+      |> post(
+        "/api/internal/artifacts",
+        Map.merge(base, %{"artifact_hash" => "b5263a", "anonymise_rules" => rules})
+      )
+
+      conn
+      |> authed()
+      |> post("/api/internal/artifacts", Map.put(base, "artifact_hash", "b5263b"))
+
+      assert {:ok, %{anonymise_rules: ^rules}} =
+               BuildArtifact.for_hash(project.id, "b5263a", authorize?: false)
+
+      assert {:ok, %{anonymise_rules: nil}} =
+               BuildArtifact.for_hash(project.id, "b5263b", authorize?: false)
+    end
+
+    test "B-5263: refuses a rules file over the size cap", %{conn: conn, project: project} do
+      body = %{
+        "project_slug" => project.slug,
+        "artifact_hash" => "b5263c",
+        "status" => "building",
+        "anonymise_rules" => String.duplicate("#", 300_000)
+      }
+
+      conn = conn |> authed() |> post("/api/internal/artifacts", body)
+      assert json_response(conn, 400)["error"] =~ "anonymise_rules"
+    end
+
     test "is idempotent on (project, hash)", %{conn: conn, project: project} do
       body = %{
         "project_slug" => project.slug,

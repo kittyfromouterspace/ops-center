@@ -86,6 +86,8 @@ defmodule OpsCenter.ControlPlane.Changes.MirrorArtifactToDependents do
           source_branch: artifact.source_branch,
           size_bytes: artifact.size_bytes,
           present_on_servers: artifact.present_on_servers || [],
+          # B-5263: live checks and refreshes with the rules of the build it runs.
+          anonymise_rules: artifact.anonymise_rules,
           status: :ready
         }
 
