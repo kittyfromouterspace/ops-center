@@ -1,0 +1,122 @@
+defmodule OpsCenter.Infrastructure.AppArmorHaproxyProfileTest do
+  @moduledoc """
+  B-5198: the `haproxy` AppArmor profile (roles/apparmor, B-2720) attaches to
+  `/usr/sbin/haproxy`, which also runs the read-replica proxy
+  (roles/pg_replica_proxy). Its external health check must be in the profile,
+  or enforce mode marks every replica DOWN.
+
+  HAProxy sets no_new_privs, so the check cannot switch to a child profile:
+  it runs under this one (`ix`).
+
+  Rendering needs python3 with jinja2 and yaml.
+  """
+  use ExUnit.Case, async: true
+
+  @roles Path.expand("../../../infrastructure/roles", __DIR__)
+  @template Path.join(@roles, "apparmor/templates/usr.sbin.haproxy.j2")
+  @defaults Path.join(@roles, "apparmor/defaults/main.yml")
+
+  @render ~S"""
+  import json, sys, yaml, jinja2
+  defaults, tmpl, mode = sys.argv[1:4]
+  env = jinja2.Environment(loader=jinja2.FileSystemLoader(tmpl.rsplit('/', 1)[0]))
+  vars = yaml.safe_load(open(defaults))
+  vars['apparmor_profiles']['haproxy']['mode'] = mode
+  sys.stdout.write(env.get_template(tmpl.rsplit('/', 1)[1]).render(**vars))
+  """
+
+  defp renderer? do
+    System.find_executable("python3") != nil and
+      match?({_, 0}, System.cmd("python3", ["-c", "import jinja2, yaml"], stderr_to_stdout: true))
+  end
+
+  defp render(mode) do
+    {out, 0} = System.cmd("python3", ["-c", @render, @defaults, @template, mode])
+    out
+  end
+
+  # Rules, one per line, without comments.
+  defp rules(profile) do
+    profile
+    |> String.split("\n")
+    |> Enum.map(&(&1 |> String.replace(~r/#.*$/, "") |> String.trim()))
+    |> Enum.reject(&(&1 == ""))
+  end
+
+  defp has_rule?(profile, rule), do: rule in rules(profile)
+
+  defp shebang_interpreter(path) do
+    [first | _] = path |> File.read!() |> String.split("\n", parts: 2)
+    "#!" <> rest = first
+    rest |> String.split(" ") |> hd()
+  end
+
+  @check_script Path.join(@roles, "pg_replica_proxy/templates/pg-replica-check.j2")
+  @quorum_helper Path.join(@roles, "pgbouncer/files/patroni-quorum-leader")
+  @proxy_cfg Path.join(@roles, "pg_replica_proxy/templates/pg-replica-proxy.cfg.j2")
+
+  describe "the read-replica proxy's health check" do
+    @describetag :python_render
+    setup do
+      if renderer?(), do: %{profile: render("complain")}, else: {:skip, "python3 jinja2/yaml missing"}
+    end
+
+    test "both scripts and their interpreters run under this profile", %{profile: p} do
+      assert has_rule?(p, "/usr/local/bin/pg-replica-check rix,")
+      assert has_rule?(p, "/usr/local/bin/patroni-quorum-leader rix,")
+
+      for sh <- ~w(/bin/sh /usr/bin/sh /usr/bin/dash /bin/dash) do
+        assert has_rule?(p, "#{sh} ix,"), "#{sh} missing"
+      end
+
+      assert has_rule?(p, "/usr/bin/python3* ix,")
+      assert has_rule?(p, "include <abstractions/python>")
+      assert has_rule?(p, "/usr/local/lib/python3*/dist-packages/ r,")
+    end
+
+    test "nothing leaves the profile or switches to another one", %{profile: p} do
+      for r <- rules(p), String.match?(r, ~r/^\/\S+\s+\S*[uUcCpP]x\b/) do
+        flunk("unexpected transition rule: #{r}")
+      end
+    end
+
+    test "the replica proxy's pid file and stats socket", %{profile: p} do
+      assert has_rule?(p, "/run/pg-replica-proxy.pid rwk,")
+      assert has_rule?(p, "/run/pg-replica-proxy.sock rwk,")
+    end
+
+    test "HAProxy start-up reads", %{profile: p} do
+      assert has_rule?(p, "/sys/kernel/mm/transparent_hugepage/enabled r,")
+      assert has_rule?(p, "/sys/devices/system/node/ r,")
+      assert has_rule?(p, "/dev/shm/haproxy_startup_logs_* rwk,")
+    end
+
+    test "both modes render; complain sets the flag, enforce does not" do
+      assert render("complain") =~ "profile haproxy /usr/sbin/haproxy flags=(complain) {"
+      assert render("enforce") =~ "profile haproxy /usr/sbin/haproxy {"
+    end
+  end
+
+  describe "parity with what the replica proxy actually runs" do
+    @describetag :python_render
+    setup do
+      if renderer?(), do: %{profile: render("complain")}, else: {:skip, "python3 jinja2/yaml missing"}
+    end
+
+    test "the proxy's external-check command is the script the profile allows", %{profile: p} do
+      [cmd] = Regex.run(~r/external-check command (\S+)/, File.read!(@proxy_cfg), capture: :all_but_first)
+      assert has_rule?(p, "#{cmd} rix,")
+    end
+
+    test "the check script execs the helper the profile allows", %{profile: p} do
+      [target] = Regex.run(~r/^exec (\S+)/m, File.read!(@check_script), capture: :all_but_first)
+      assert has_rule?(p, "#{target} rix,")
+    end
+
+    test "the scripts' interpreters are allowed", %{profile: p} do
+      assert shebang_interpreter(@check_script) in ~w(/bin/sh /usr/bin/sh /usr/bin/dash /bin/dash)
+      assert has_rule?(p, "#{shebang_interpreter(@check_script)} ix,")
+      assert String.starts_with?(shebang_interpreter(@quorum_helper), "/usr/bin/python3")
+    end
+  end
+end

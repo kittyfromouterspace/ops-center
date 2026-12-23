@@ -65,3 +65,12 @@ A host whose distro is not one of these, or that reports no codename, is
 outside the profile are logged, not denied. Review the denials (journald /
 VictoriaLogs, `apparmor="ALLOWED"`), then set
 `apparmor_profiles.haproxy.mode: enforce`.
+
+The profile attaches to `/usr/sbin/haproxy`, so it also confines the
+read-replica proxy (`pg-replica-proxy.service`). It covers that proxy's pid
+file, stats socket and external health check (`pg-replica-check`, which runs
+`patroni-quorum-leader` under python3). The check runs under the haproxy
+profile itself, because HAProxy sets no_new_privs and the kernel refuses a
+switch to a child profile. Not covered yet: Ansible's `haproxy -c` config
+validation, which reads its temp file from `~/.ansible/tmp`. Handle that before
+enforce.

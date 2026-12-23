@@ -47,5 +47,30 @@ profile haproxy /usr/sbin/haproxy{% if apparmor_profiles.haproxy.mode == 'compla
   @{PROC}/sys/net/** r,
   @{PROC}/sys/kernel/random/uuid r,
 
+  # Start-up: HAProxy reads the THP and NUMA layout and keeps its start-up
+  # log in shared memory until the master is ready.
+  /sys/kernel/mm/transparent_hugepage/enabled r,
+  /sys/devices/system/node/ r,
+  /sys/devices/system/node/** r,
+  /dev/shm/haproxy_startup_logs_* rwk,
+
+  # B-5198: the same binary runs the read-replica proxy
+  # (roles/pg_replica_proxy): its pid file and stats socket, and its external
+  # health check. HAProxy sets no_new_privs, so the kernel refuses a switch to
+  # a child profile: the check runs under this one (ix). It is a /bin/sh
+  # script that execs a python3 -I helper (stdlib only), which asks the
+  # Patroni voters over HTTP (network inet stream, above).
+  /run/pg-replica-proxy.pid rwk,
+  /run/pg-replica-proxy.sock rwk,
+  /usr/local/bin/pg-replica-check rix,
+  /usr/local/bin/patroni-quorum-leader rix,
+  /bin/sh ix,
+  /usr/bin/sh ix,
+  /bin/dash ix,
+  /usr/bin/dash ix,
+  /usr/bin/python3* ix,
+  include <abstractions/python>
+  /usr/local/lib/python3*/dist-packages/ r,
+
   include if exists <local/usr.sbin.haproxy>
 }
