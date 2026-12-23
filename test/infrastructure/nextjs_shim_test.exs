@@ -53,8 +53,22 @@ defmodule OpsCenter.Infrastructure.NextjsShimTest do
         "require('fs').writeFileSync(#{inspect(marker)}, process.argv.slice(2).join(' '))"
       )
 
-      File.write!(Path.join(app, "server.js"), "setInterval(() => {}, 1000)")
-      File.write!(Path.join(app, "dist/queue-worker.js"), "setInterval(() => {}, 1000)")
+      # Like a running app draining requests (B-29): it installs its SIGTERM
+      # handler, says so, and exits 500 ms after TERM. The test stops it only
+      # once both processes are up, so `stop` meets real shutdown, not boot.
+      fake = fn name ->
+        ready = Path.join(dir, "#{name}.ready")
+
+        {ready,
+         "setInterval(() => {}, 1000); " <>
+           "process.on('SIGTERM', () => setTimeout(() => process.exit(0), 500)); " <>
+           "require('fs').writeFileSync(#{inspect(ready)}, 'up')"}
+      end
+
+      {app_ready, app_js} = fake.("app")
+      {worker_ready, worker_js} = fake.("worker")
+      File.write!(Path.join(app, "server.js"), app_js)
+      File.write!(Path.join(app, "dist/queue-worker.js"), worker_js)
 
       shim =
         @shim
@@ -77,13 +91,32 @@ defmodule OpsCenter.Infrastructure.NextjsShimTest do
             do: run |> Path.join(f) |> File.read!() |> String.trim()
 
       Enum.each(pids, fn pid -> assert {_, 0} = System.cmd("kill", ["-0", pid]) end)
+      assert eventually(fn -> File.exists?(app_ready) and File.exists?(worker_ready) end)
 
       assert {_, 0} = System.cmd("sh", [script, "stop"], stderr_to_stdout: true)
-      Process.sleep(200)
-
+      # `stop` sends TERM and returns; the processes exit (and are reaped)
+      # afterwards. Wait for that with a deadline instead of a fixed sleep.
       Enum.each(pids, fn pid ->
-        refute match?({_, 0}, System.cmd("kill", ["-0", pid], stderr_to_stdout: true))
+        assert eventually(fn ->
+                 not match?({_, 0}, System.cmd("kill", ["-0", pid], stderr_to_stdout: true))
+               end),
+               "pid #{pid} still alive 5 s after stop"
       end)
+    end
+  end
+
+  # Poll `fun` every 50 ms until it returns true or `timeout_ms` passes (B-29):
+  # process start and exit are asynchronous, so fixed sleeps race under load.
+  defp eventually(fun, timeout_ms \\ 5_000) do
+    deadline = System.monotonic_time(:millisecond) + timeout_ms
+    poll(fun, deadline)
+  end
+
+  defp poll(fun, deadline) do
+    cond do
+      fun.() -> true
+      System.monotonic_time(:millisecond) >= deadline -> false
+      true -> Process.sleep(50) && poll(fun, deadline)
     end
   end
 end
