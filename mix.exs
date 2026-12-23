@@ -108,6 +108,8 @@ defmodule OpsCenter.MixProject do
        github: "tailwindlabs/heroicons", tag: "v2.2.0", sparse: "optimized", app: false, compile: false, depth: 1},
       {:swoosh, "~> 1.19"},
       {:req, "~> 0.5"},
+      # B-21: time zone database for per-cron schedules (DST-correct slots).
+      {:tz, "~> 0.28"},
       # B-4732: MariaDB host-service admin/monitoring client (PostgresMonitor
       # is the direct-connection precedent on the other engine).
       {:myxql, "~> 0.6"},

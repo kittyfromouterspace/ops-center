@@ -73,8 +73,18 @@ defmodule OpsCenter.VictoriaLogs.Logger do
         entry
       end
 
-    maybe_put(entry, "request_id", meta[:request_id])
+    entry
+    |> maybe_put("request_id", meta[:request_id])
+    # B-21: a cron run's line is queryable as `component:cron project:<slug> cron:<name>`.
+    |> maybe_put("project", string_or_nil(meta[:project]))
+    |> maybe_put("cron", string_or_nil(meta[:cron]))
+    |> maybe_put("cron_status", string_or_nil(meta[:cron_status]))
   end
+
+  defp string_or_nil(nil), do: nil
+  defp string_or_nil(v) when is_binary(v), do: v
+  defp string_or_nil(v) when is_atom(v), do: Atom.to_string(v)
+  defp string_or_nil(_), do: nil
 
   defp component(meta) do
     case meta[:component] do
