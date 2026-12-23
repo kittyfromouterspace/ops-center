@@ -44,6 +44,80 @@ No database migrations. The Elixir libraries stay at v1.1.0.
   It needs a builder from v1.1.10 or later: an older builder ignores
   `verify_tag`, and the channel refuses its builds as unverified.
 
+## v1.1.33
+
+No migration. Builder and host should be updated together, as with every
+release. **After upgrading, run the roles in this order, one host at a time:
+`--tags apparmor`, then `--tags haproxy`, then `--tags pg-replica-proxy`.**
+Check `--list-tasks` first: the tags also cover other plays.
+
+- **`/api/internal` is served at the edge only to fleet machines (#98,
+  #102):**
+  - What changes: the public HAProxy edge answers `/api/internal/*` with 404
+    for any source that is not a fleet machine, whatever bearer it sends.
+  - Allowed: every inventory host's `ansible_host` and `floating_ip`, every
+    `fc_bridge_subnet`, `nftables_mesh_cidr`, loopback, and
+    `haproxy_internal_api_extra_sources`.
+  - Turning it off: `haproxy_internal_api_fleet_only: false`.
+  - `/runtime-upgrade` joins the edge deny list.
+  - Before running the haproxy role, check the HAProxy log for
+    `/api/internal/` requests and confirm every legitimate source is in that
+    list, for example an external monitor or a proxy in front of the edge.
+    A host that makes outbound calls from a provider failover IP needs it set
+    as `floating_ip` in the inventory.
+- **Shared internal token: rotation without an outage (#98):**
+  - `VerifyInternalToken` also accepts `INTERNAL_API_TOKEN_PREVIOUS` while it
+    is set.
+  - An explicit `INTERNAL_API_TOKEN` binding is no longer overwritten by the
+    running process's own value.
+  - The procedure is in `infrastructure/runbooks/secret-rotation.md`.
+  - Rejected requests and grant use record the connection's address, not the
+    first `X-Forwarded-For` entry.
+  - The witness playbook takes its core peers from the inventory.
+- **Builder: no fallback to the shared token (builder #48):** the builder
+  authenticates only with its own build-worker grant
+  (`OPS_CENTER_BUILD_TOKEN`). Core issues that automatically to projects with
+  `BUILD_WORKER=enabled`. If an install still sets
+  `BUILD_API_SHARED_BEARER=allow` because its builder used the shared token,
+  check that the builder project has `BUILD_WORKER=enabled` before upgrading.
+  Without the grant, the builder skips its control-plane calls with a warning.
+- **Host: Fusebox `/ping` and `/metrics` answer only the host itself (host
+  #52):** guests get 403. Internal sends without a token are skipped with a
+  warning.
+- **Read-replica proxy can prefer a replica over the leader (B-5210, #99):**
+  - Opt-in: set `pg_replica_proxy_prefer_replica` to `"in_site"` or
+    `"any_site"`. The default `"off"` renders exactly as before. Quote it:
+    a bare `off` is a YAML boolean, and the role refuses it.
+  - When set: reads go to a confirmed streaming replica while one is UP, and
+    otherwise fall back to the existing backend, leader included.
+  - `any_site` sends reads to another site before it uses the local leader.
+    Use it only where the sites share a fast link.
+  - Enabling it restarts the proxy once (ReplicaRepo connections reconnect).
+    The AppArmor profile gains a rule for the follower check, so run the
+    apparmor tag first.
+  - Known: after a restart HAProxy treats servers as UP until their first
+    check, so a few connections can briefly reach the leader (B-5218, open).
+- **AppArmor haproxy profile: start, reload and deploy rules (B-5219, #103):**
+  - The profile now covers the socket bind sequence (`haproxy.sock`,
+    `haproxy-master.sock`, `pg-replica-proxy.sock`), DMI reads at start, and
+    Ansible's `haproxy -c` validation from `~/.ansible/tmp`.
+  - Complain mode is unchanged, so nothing changes for a running install.
+    These are the cases `docs/host-os.md` listed as missing before enforce
+    mode.
+- **`set_binding` activates a staged binding (B-20, #101, #104):**
+  - Calling it for an env var that already has a binding updates that binding
+    in place. This includes one staged inactive by `stage_secret`.
+    Previously it failed with an internal error.
+  - Without `via`, an existing binding keeps its delivery; a new one is
+    `bundle`.
+- **Next.js artifacts ship the repository's `bin/` (B-12, builder #46):**
+  - Non-BEAM guests start through `/opt/app/bin/<slug>` and run
+    `/opt/app/bin/migrate`.
+  - Next.js artifacts now include the repository's top-level `bin/`, file
+    modes kept. Before, they had no start script.
+  - The reference shim is in `infrastructure/firecracker_image/files/shim-examples/nextjs.sh`
+    (see `docs/profiles.md`).
+
 ## v1.1.32
 
 No migration. Builder and host should be updated together, as with every
