@@ -33,11 +33,12 @@ Per [playbook N8](../playbook/04-network.md): HAProxy config changes must go thr
 the systemd master socket, never a bare `haproxy -sf …`.
 
 ```bash
-# Safe: reload through systemd (sends SIGUSR2 to the master process via the socket)
-systemctl reload haproxy
+# Safe and preferred: reassemble haproxy.cfg through Fusebox, then reload (B-5194)
+/usr/local/sbin/haproxy-reassemble
 
-# Safe: Fusebox-managed reload (preferred — also assembles config from services.d)
-fusebox-ctl eval 'Fusebox.HAProxy.assemble_and_reload()'
+# Reload through systemd only when the assembled file is known to be current:
+# it reloads /etc/haproxy/haproxy.cfg as it is on disk
+systemctl reload haproxy
 
 # FORBIDDEN: starts a rogue master
 haproxy -sf $(cat /run/haproxy.pid) -f /etc/haproxy/haproxy.cfg

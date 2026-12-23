@@ -15,7 +15,11 @@ for domain in $RENEWED_DOMAINS; do
     logger -t certbot-haproxy "Renewed certificate for $domain"
 done
 
-systemctl reload haproxy
+# B-5194: reload through Fusebox so HAProxy gets a freshly assembled
+# haproxy.cfg, not a stale one. A failure must not stop the distribution below.
+if ! /usr/local/sbin/haproxy-reassemble; then
+    logger -t certbot-haproxy "WARN: local HAProxy reload failed; see the haproxy-reassemble message above"
+fi
 
 # Distribute renewed certs to peer Fusebox hosts over BEAM distribution
 # (Fusebox.HAProxy.distribute_cert/1 streams the pem + reloads the peer's

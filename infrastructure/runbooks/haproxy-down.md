@@ -61,7 +61,7 @@ Renew via Let's Encrypt or copy a new cert into place:
 
 ```bash
 ssh -i ~/.ssh/id_ed25519 -p 22 root@203.0.113.11 \
-  "systemctl reload haproxy"
+  "/usr/local/sbin/haproxy-reassemble"
 ```
 
 ### Cause 4 — ACL mismatch
