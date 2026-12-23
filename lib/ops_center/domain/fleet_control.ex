@@ -274,15 +274,14 @@ defmodule OpsCenter.Domain.FleetControl do
       end
 
       argument :via, :string do
-        allow_nil? false
-        default "bundle"
+        allow_nil? true
 
-        description ~s{Delivery: "bundle" (token-gated sealed bundle at boot, off disk — default, for secrets) or "env_file" (on disk).}
+        description ~s{Delivery: "bundle" (token-gated sealed bundle at boot, off disk — default for a new binding, for secrets) or "env_file" (on disk). Omitted on an existing binding: its delivery is kept.}
       end
 
       run fn input, _context ->
         a = input.arguments
-        set_binding(a.project, a.env_key, a.secret_service, a.secret_key, a.via, true)
+        set_binding(a.project, a.env_key, a.secret_service, a.secret_key, Map.get(a, :via), true)
       end
     end
 
@@ -978,15 +977,23 @@ defmodule OpsCenter.Domain.FleetControl do
   # unique_project_env_var identity and surfaced as an internal error.
   defp set_binding(slug, env_key, service, key, via, active?) do
     with {:ok, _project} <- fetch_project(slug) do
+      existing = find_binding(slug, env_key)
+      # Omitted via: a new binding defaults to bundle; an existing one keeps
+      # its delivery, so re-pointing it never moves it on or off disk.
+      via_atom =
+        if via in [nil, ""], do: (existing && existing.via) || :bundle, else: parse_via(via)
+
+      via = Atom.to_string(via_atom)
+
       attrs = %{
         secret_service: service,
         secret_key: key,
-        via: parse_via(via),
+        via: via_atom,
         is_active: active?
       }
 
       {result, verb} =
-        case find_binding(slug, env_key) do
+        case existing do
           nil ->
             {ContainerBinding
              |> Ash.Changeset.for_create(

@@ -551,6 +551,45 @@ defmodule OpsCenter.Domain.FleetControlTest do
       assert b.via == :env_file
       assert length(bindings_for(project.slug, "POSTMARK_API_KEY")) == 1
     end
+
+    # Review of B-20: re-pointing without `via` must not silently move an
+    # on-disk binding into the bundle.
+    test "updating without via keeps the binding's delivery (admin)", %{
+      admin: admin,
+      project: project
+    } do
+      base = %{project: project.slug, env_key: "POSTMARK_API_KEY", secret_key: "postmark"}
+
+      assert {:ok, _} =
+               run(
+                 :set_binding,
+                 base |> Map.put(:secret_service, "email") |> Map.put(:via, "env_file"),
+                 admin
+               )
+
+      assert {:ok, msg} = run(:set_binding, Map.put(base, :secret_service, "mail"), admin)
+      assert msg =~ "via env_file"
+
+      b = binding_for(project.slug, "POSTMARK_API_KEY")
+      assert b.secret_service == "mail"
+      assert b.via == :env_file
+    end
+
+    test "an explicit via on update still changes the delivery (admin)", %{
+      admin: admin,
+      project: project
+    } do
+      base = %{
+        project: project.slug,
+        env_key: "POSTMARK_API_KEY",
+        secret_service: "email",
+        secret_key: "postmark"
+      }
+
+      assert {:ok, _} = run(:set_binding, Map.put(base, :via, "env_file"), admin)
+      assert {:ok, _} = run(:set_binding, Map.put(base, :via, "bundle"), admin)
+      assert binding_for(project.slug, "POSTMARK_API_KEY").via == :bundle
+    end
   end
 
   describe "get_env (secrets fingerprinted, never decrypted)" do
