@@ -299,7 +299,7 @@ defmodule OpsCenter.Jobs.ProvisionWorker do
 
   @secret_defs [
     {:db_password, "DB_PASSWORD", "Database password", :generate_secret},
-    {:secret_key_base, "SECRET_KEY_BASE", "Phoenix secret key base", :generate_secret},
+    {:secret_key_base, "SECRET_KEY_BASE", "Phoenix secret key base", :generate_secret_key_base},
     {:token_signing_secret, "TOKEN_SIGNING_SECRET", "Token signing secret", :generate_secret},
     {:cloak_key, "CLOAK_KEY", "Cloak encryption key", :generate_cloak_key},
     {:release_cookie, "RELEASE_COOKIE", "Erlang distribution cookie", :generate_release_cookie}
@@ -351,8 +351,12 @@ defmodule OpsCenter.Jobs.ProvisionWorker do
 
       {:ok, existing} ->
         case OpsCenter.Vault.decrypt(existing.encrypted_value) do
-          {:ok, value} when is_binary(value) -> {:ok, value}
-          _ -> {:error, {:undecryptable_secret, key}}
+          {:ok, value} when is_binary(value) ->
+            warn_if_short(project_slug, key, value)
+            {:ok, value}
+
+          _ ->
+            {:error, {:undecryptable_secret, key}}
         end
 
       {:error, reason} ->
@@ -390,12 +394,37 @@ defmodule OpsCenter.Jobs.ProvisionWorker do
     end
   end
 
+  # B-15: Phoenix's cookie session store refuses a secret_key_base under 64
+  # bytes and raises on every response that writes the session. Keys generated
+  # before the fix were 43 characters. An existing short key is NOT replaced
+  # here: Phoenix.Token, signed or encrypted values and any app data encrypted
+  # with a key derived from it would stop working. It is reported, and the
+  # owner sets a new value on the secrets screen when the app can take it.
+  @min_secret_key_base 64
+
+  defp warn_if_short(project_slug, "secret_key_base" = key, value) when byte_size(value) < @min_secret_key_base do
+    Logger.warning(
+      "ProvisionWorker: #{project_slug}/#{key} is #{byte_size(value)} bytes; Phoenix's cookie " <>
+        "session store needs at least #{@min_secret_key_base}. Not rotated automatically (tokens " <>
+        "and data derived from it would break): set a new value on the secrets screen and restart " <>
+        "the project (B-15)."
+    )
+  end
+
+  defp warn_if_short(_project_slug, _key, _value), do: :ok
+
   defp apply_generator(:generate_secret), do: generate_secret()
+  defp apply_generator(:generate_secret_key_base), do: generate_secret_key_base()
   defp apply_generator(:generate_cloak_key), do: generate_cloak_key()
   defp apply_generator(:generate_release_cookie), do: generate_release_cookie()
 
   defp generate_secret do
     32 |> :crypto.strong_rand_bytes() |> Base.encode64(padding: false)
+  end
+
+  # 64 random bytes, 86 characters: above Phoenix's 64-byte minimum.
+  defp generate_secret_key_base do
+    64 |> :crypto.strong_rand_bytes() |> Base.encode64(padding: false)
   end
 
   defp generate_cloak_key do
