@@ -21,7 +21,7 @@ set_cron(project: "example_app", name: "cleanup-sessions",
 - **`overlap`**: `skip` (default) skips a slot while the previous run is still in flight. `allow` runs them side by side.
 - **`catch_up`**: `none` (default) records slots missed while the scheduler was down as `skipped_missed`. `latest` runs the newest missed slot once, if it is within `catch_up_window_s` (default 3600). There is never a burst.
 - **`retry`**: `true` retries a failed or timed-out run up to 3 attempts on the same row. Use it only for idempotent jobs.
-- **`public`**: `false` (default) means the public edge refuses the path from outside. Only the control plane reaches it, over the internal network. Set it to `true` only for a path that must also be public.
+- **`public`**: `false` (default) means the public edge refuses the path from outside (see [The public edge](#the-public-edge)). Only the control plane reaches it, over the internal network. Set it to `true` only for a path that must also be public.
 
 Optional fields keep their current value when `set_cron` updates a cron.
 
@@ -34,6 +34,16 @@ Optional fields keep their current value when `set_cron` updates a cron.
 - **Paused crons** advance silently, and there is no catch-up of the pause. `run_cron_now` still works on them.
 - **Logs:** one log line per run, with VictoriaLogs fields `component: cron`, `project`, `cron`, `cron_status` and a body excerpt of up to 200 characters.
 - **Retention:** run rows are kept for 30 days (`CronRunPruner`, daily).
+
+## The public edge
+
+A cron path is not served through the public edge unless the cron is `public: true` (owner decision 2026-12-23). The control plane keeps `/etc/haproxy/cron-deny.map` current on every edge over the HAProxy stats socket. Keys are `<host><path>/` for every domain of the project, and values are `cron:<slug>/<name>`. `ft_https` answers 404 when the normalised host+path of a request starts with a key. This works on both edge models (static edge and file model). The runner calls replicas directly, so the rule never blocks it.
+
+- **What counts as the same path.** The request is normalised the way the keys are: percent-decoded, lowercased, port dropped, a trailing `/` added, slashes merged, `/./` removed. So `/api/cron/job`, `/api/cron/job/x`, `//api/cron/job`, `/api/cron/%6Aob` and `/API/CRON/JOB` are refused, while `/api/cron/jobs` is served. The query string never counts.
+- **Not normalised:** `..` segments (for example `/x/../api/cron/job`). The trigger secret stays the job's authentication; the edge rule is defense in depth.
+- **Visible on /drift:** the "Edge: cron paths refused" panel lists every rule and, for each edge, whether its live map is in sync. "Not enforcing" means the edge did not answer, or its HAProxy has not loaded the map yet.
+- **Rollout:** the `haproxy` role seeds the map file and adds the rule (`haproxy_cron_deny: true` by default). Run the role on every edge first. Until then the map file is written but HAProxy does not use it, and /drift shows the edge as not enforcing.
+- `set_cron` and `delete_cron` push the map at once. The regular edge-map sync (`HAProxyConfigSync.sync_domain_maps/0`) also keeps it current, for example after a domain change.
 
 ## Tools and UI
 

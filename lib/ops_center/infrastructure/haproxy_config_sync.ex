@@ -98,6 +98,14 @@ defmodule OpsCenter.Infrastructure.HAProxyConfigSync do
   @wildcard_map_file "/etc/haproxy/domains-wildcard.map"
   # B-5061: `<core host><mount>/` → `be_<project>` for add-on path mounts.
   @paths_map_file "/etc/haproxy/paths.map"
+  # B-21: `<host><path>/` → `cron:<slug>/<name>` for every non-public kind-A
+  # cron path. `ft_https` 404s a request whose normalised host+path starts
+  # with a key (both edge models). The control plane's cron runner reaches
+  # replicas directly and never passes through the edge.
+  @cron_deny_map_file "/etc/haproxy/cron-deny.map"
+  # What may reach the stats socket in a key: the socket command is a plain
+  # line, so whitespace or a newline would inject a second command.
+  @cron_deny_key ~r{\A[a-z0-9][a-z0-9.-]*/[a-z0-9._~!$&'()*+,;=:@%/-]*\z}
 
   @doc """
   B-604: reconcile the runtime domain → `be_<slug>` routing on every HAProxy edge
@@ -131,6 +139,10 @@ defmodule OpsCenter.Infrastructure.HAProxyConfigSync do
   # role).
   @spec desired_maps() :: [{String.t(), [{String.t(), String.t()}]}]
   def desired_maps do
+    edge_maps() ++ cron_deny_maps()
+  end
+
+  defp edge_maps do
     cond do
       static_edge?() ->
         %{exact: exact, wildcard: wild} = global_map_pairs()
@@ -146,6 +158,109 @@ defmodule OpsCenter.Infrastructure.HAProxyConfigSync do
 
       true ->
         []
+    end
+  end
+
+  defp cron_deny_maps do
+    if Application.get_env(:ops_center, :cron_edge_deny, true),
+      do: [{@cron_deny_map_file, cron_deny_pairs()}],
+      else: []
+  end
+
+  @doc "The cron deny map's path on every edge (B-21)."
+  def cron_deny_map_file, do: @cron_deny_map_file
+
+  @doc """
+  B-21: the desired cron deny map: one `{key, "cron:<slug>/<name>"}` per domain
+  of the project for each cron that is not `public: true`. Paused crons stay
+  denied (pausing does not make a path public). Wildcard domains and
+  domainless projects contribute nothing.
+  """
+  @spec cron_deny_pairs() :: [{String.t(), String.t()}]
+  def cron_deny_pairs do
+    OpsCenter.Domain.Cron
+    |> Ash.Query.filter(public == false)
+    |> Ash.Query.load(:project)
+    |> Ash.read!(authorize?: false)
+    |> Enum.flat_map(fn c ->
+      for d <- (c.project && all_domains(c.project)) || [],
+          key = cron_deny_key(d, c.path),
+          key != nil,
+          do: {key, "cron:#{c.project.slug}/#{c.name}"}
+    end)
+    |> Enum.uniq_by(&elem(&1, 0))
+    |> Enum.sort()
+  rescue
+    e ->
+      Logger.warning("HAProxyConfigSync.cron_deny_pairs: #{Exception.message(e)}")
+      []
+  end
+
+  @doc """
+  Pure: the map key for a domain and a cron path, normalised exactly like
+  `ft_https` normalises the request before the lookup (`base,url_dec,lower`,
+  port dropped, a trailing `/` added, slashes merged, `/./` removed). `nil`
+  for a missing or wildcard domain, or for anything outside the safe
+  character set (the key is sent as a stats-socket command).
+  """
+  @spec cron_deny_key(String.t() | nil, String.t()) :: String.t() | nil
+  def cron_deny_key(domain, path) when is_binary(domain) and is_binary(path) do
+    if String.starts_with?(domain, "*") do
+      nil
+    else
+      decoded = try do: URI.decode(path), rescue: (_ -> path)
+
+      key =
+        (domain <> decoded <> "/")
+        |> String.downcase()
+        |> String.replace(~r{/+}, "/")
+        |> String.replace("/./", "/")
+        |> String.replace(~r{/+}, "/")
+
+      if Regex.match?(@cron_deny_key, key), do: key
+    end
+  end
+
+  def cron_deny_key(_domain, _path), do: nil
+
+  @doc """
+  Pure: compare one edge's live map (`Fusebox.HAProxyRuntime.list_map/1`
+  result) with the desired pairs: `:in_sync`, `{:drift, missing, extra}` or
+  `:unreachable`.
+  """
+  def edge_status(desired, {:ok, live}) when is_map(live) do
+    want = MapSet.new(desired, &elem(&1, 0))
+    have = live |> Map.keys() |> MapSet.new()
+    missing = want |> MapSet.difference(have) |> Enum.sort()
+    extra = have |> MapSet.difference(want) |> Enum.sort()
+    if missing == [] and extra == [], do: :in_sync, else: {:drift, missing, extra}
+  end
+
+  def edge_status(_desired, _other), do: :unreachable
+
+  @doc """
+  B-21: each edge's live cron deny map against the desired one, for /drift.
+  Bounded RPCs (3 s each); never raises.
+  """
+  @spec cron_deny_edges() :: [{String.t(), term()}]
+  def cron_deny_edges do
+    desired = cron_deny_pairs()
+
+    for server_name <- haproxy_edge_servers() do
+      live =
+        try do
+          :rpc.call(
+            fusebox_node_for_server(server_name),
+            Fusebox.HAProxyRuntime,
+            :list_map,
+            [@cron_deny_map_file],
+            3_000
+          )
+        catch
+          _, reason -> {:error, reason}
+        end
+
+      {server_name, edge_status(desired, live)}
     end
   end
 

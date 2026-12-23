@@ -146,6 +146,23 @@ frontend ft_https
     # through ft_https, so this blocks nothing legitimate.
     http-request deny deny_status 404 if { path {{ denied }} } || { path_beg {{ denied }}/ }
 {% endfor %}
+{% if haproxy_cron_deny | default(true) | bool %}
+
+    # B-21: declared project cron paths (kind A) are never served through the
+    # public edge unless the cron is public. ops_center keeps the map current
+    # (`<host><path>/` keys); its runner reaches replicas directly. The request
+    # is normalised the way the keys are: percent-decoded, lowercased, port
+    # dropped, a trailing `/` added (whole-segment prefix match, so
+    # /api/cron/job/ and /api/cron/job/x match /api/cron/job but /api/cron/jobs
+    # does not), slashes merged and `/./` removed. The query never counts. 404,
+    # not 403, so the edge does not confirm the path exists. The trigger
+    # secret stays the job's authentication; this is defense in depth.
+    # Matched raw AND decoded: url_dec fails on a malformed escape (`%zz`),
+    # and a failed fetch is a non-match, so the raw form keeps it closed.
+    acl cron_path_raw base,lower,regsub(:[0-9]+/,/),regsub($,/),regsub(/+,/,g),regsub(/[.]/,/,g),map_beg({{ haproxy_cron_deny_map }}) -m found
+    acl cron_path_dec base,url_dec,lower,regsub(:[0-9]+/,/),regsub($,/),regsub(/+,/,g),regsub(/[.]/,/,g),map_beg({{ haproxy_cron_deny_map }}) -m found
+    http-request deny deny_status 404 if cron_path_raw || cron_path_dec
+{% endif %}
 {% if haproxy_traffic_captures | default(true) %}
 
     # B-3235: traffic analytics. Capture five request headers into the httplog

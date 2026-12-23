@@ -201,6 +201,18 @@
   when: (haproxy_static_edge | default(false) | bool) or (haproxy_addon_mounts | default(false) | bool)
   notify: Reload haproxy
 
+- name: Deploy the cron deny map (B-21, runtime-populated by ops_center)
+  ansible.builtin.template:
+    src: cron-deny.map.j2
+    dest: "{{ haproxy_cron_deny_map }}"
+    owner: fusebox
+    group: fusebox
+    mode: "0644"
+    force: false  # never clobber the runtime-populated map on a re-run
+  # Both edge models: ft_https references the map whenever the rule is on.
+  when: haproxy_cron_deny | default(true) | bool
+  notify: Reload haproxy
+
 # The assembled /etc/haproxy/haproxy.cfg + the staging haproxy.cfg.pending
 # are written by `Fusebox.HAProxy.assemble_and_reload` on every snippet
 # update. Both must be fusebox-writable. If they don't exist yet (fresh

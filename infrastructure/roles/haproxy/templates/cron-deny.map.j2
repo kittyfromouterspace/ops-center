@@ -1,0 +1,8 @@
+# HAProxy cron deny map (B-21; runtime-owned by ops_center).
+#
+# Entries are `<host><path>/ cron:<project>/<cron>`, e.g.
+#   app.example.com/api/cron/cleanup/ cron:example_app/cleanup
+# ft_https normalises Host+path (decoded, lowercased, trailing `/`) before a
+# `map_beg` lookup and answers 404 on a match: a declared cron path is not
+# served publicly unless the cron is `public: true`. ops_center keeps this
+# current over the stats socket; Ansible only guarantees the file exists.

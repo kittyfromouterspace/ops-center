@@ -81,6 +81,10 @@ config :ops_center, :converger_divergence_writer, :any
 # A non-zero compute pool so cost-allocation tests exercise the split.
 config :ops_center, :cost_allocation, compute_pool: 260
 
+# B-21: cron changes push the edge deny map from a detached task; tests call
+# the sync functions directly instead (no sandbox owner in a detached task).
+config :ops_center, :cron_edge_sync_on_change, false
+
 # The whole /api/v1 suite shares one IP bucket (127.0.0.1); a 60/min limit
 # measures test-file ordering, not the code. Throttle behaviour gets its own
 # dedicated tests.

@@ -34,6 +34,7 @@ defmodule OpsCenterWeb.DriftLive do
   alias OpsCenter.Domain.ProjectIntent
   alias OpsCenter.Domain.Server
   alias OpsCenter.Domain.SwapAttempt
+  alias OpsCenter.Infrastructure.HAProxyConfigSync
   alias OpsCenter.PubSub.Broadcaster
 
   require Ash.Query
@@ -53,7 +54,8 @@ defmodule OpsCenterWeb.DriftLive do
         rows = load_rows(socket.assigns.current_user)
 
         {:ok,
-         assign(socket,
+         socket
+         |> assign(
            page_title: "Drift",
            rows: rows,
            databases: load_databases(),
@@ -61,7 +63,8 @@ defmodule OpsCenterWeb.DriftLive do
            search_index: load_search_index(),
            convergers: load_convergers(socket.assigns.current_user),
            dispatch_modal: nil
-         )}
+         )
+         |> load_cron_edge()}
     end
   end
 
@@ -70,13 +73,15 @@ defmodule OpsCenterWeb.DriftLive do
     PeerHealth.probe_now()
 
     {:noreply,
-     assign(socket,
+     socket
+     |> assign(
        rows: load_rows(socket.assigns.current_user),
        databases: load_databases(),
        peers: peer_snapshot(),
        search_index: load_search_index(),
        convergers: load_convergers(socket.assigns.current_user)
-     )}
+     )
+     |> load_cron_edge()}
   end
 
   ## Operator dispatch events (admin-only)
@@ -482,6 +487,47 @@ defmodule OpsCenterWeb.DriftLive do
         </div>
       </div>
       <div class="modal-backdrop" phx-click="cancel_dispatch"></div>
+    </div>
+
+    <%!-- B-21: edge deny rules for declared cron paths --%>
+    <div class="mt-8" id="cron-edge-rules">
+      <div class="flex items-center gap-2 mb-3">
+        <span class="text-primary/40 text-xs font-bold">//</span>
+        <h3 class="text-sm font-bold tracking-wider text-primary uppercase">
+          Edge: cron paths refused
+        </h3>
+        <span class="flex-1 h-px bg-primary/10"></span>
+        <span class="badge badge-sm font-mono">{length(@cron_edge_rules)}</span>
+      </div>
+      <p class="text-xs text-base-content/60 mb-2">
+        Non-public project cron paths. ft_https answers 404 for these host+path prefixes; the control plane's runner calls replicas directly.
+      </p>
+      <div :if={@cron_edge_rules == []} class="text-xs text-base-content/40">
+        No non-public cron paths declared.
+      </div>
+      <table :if={@cron_edge_rules != []} class="table table-sm">
+        <thead>
+          <tr>
+            <th class="uppercase text-xs tracking-wider">Host + path prefix</th>
+            <th class="uppercase text-xs tracking-wider">Cron</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr :for={{key, cron} <- @cron_edge_rules}>
+            <td class="font-mono text-xs">{key}</td>
+            <td class="font-mono text-xs">{cron}</td>
+          </tr>
+        </tbody>
+      </table>
+      <div class="flex flex-wrap gap-2 mt-2 text-xs">
+        <span :if={@cron_edge_live == nil} class="text-base-content/40">reading edges…</span>
+        <span :for={{server, status} <- @cron_edge_live || []} class="flex items-center gap-1">
+          <span class="font-mono">{server}</span>
+          <span class={"badge badge-xs " <> elem(cron_edge_badge(status), 0)}>
+            {elem(cron_edge_badge(status), 1)}
+          </span>
+        </span>
+      </div>
     </div>
 
     <%!-- Databases panel --%>
@@ -938,6 +984,29 @@ defmodule OpsCenterWeb.DriftLive do
   # :shadow with nothing an operator could read — and §1.6 requires the signal be
   # visible BEFORE anything acts on it.
   defp load_convergers(actor), do: DivergenceRecorder.current(actor)
+
+  # B-21: the edge's cron deny rules (desired, from the DB) and each edge's live
+  # map. The live read is RPC to every edge, so it runs async: /drift must
+  # render even when an edge does not answer.
+  defp load_cron_edge(socket) do
+    socket =
+      assign(socket, cron_edge_rules: HAProxyConfigSync.cron_deny_pairs(), cron_edge_live: nil)
+
+    if connected?(socket),
+      do: start_async(socket, :cron_edge_live, fn -> HAProxyConfigSync.cron_deny_edges() end),
+      else: socket
+  end
+
+  @impl true
+  def handle_async(:cron_edge_live, {:ok, edges}, socket), do: {:noreply, assign(socket, cron_edge_live: edges)}
+
+  def handle_async(:cron_edge_live, {:exit, _reason}, socket), do: {:noreply, assign(socket, cron_edge_live: [])}
+
+  defp cron_edge_badge(:in_sync), do: {"badge-success", "in sync"}
+
+  defp cron_edge_badge({:drift, m, x}), do: {"badge-warning", "drift: #{length(m)} missing, #{length(x)} extra"}
+
+  defp cron_edge_badge(_), do: {"badge-error", "not enforcing (unreachable or map not loaded)"}
 
   defp load_databases do
     # authz: fleet-operator only page; dispatch events are require_admin-gated and audited
