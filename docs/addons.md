@@ -145,3 +145,65 @@ next boot. Ops center still validates the request in full (client,
 redirect URI, PKCE, scope) and the user must be signed in, with the second
 factor done, before consent is recorded. Mark only clients that run on
 your own infrastructure and are served under ops center's origin.
+
+## Bringing up a mounted add-on, step by step
+
+For an add-on that runs as a project of this installation, as the Agents
+add-on does. Do the steps in order; each one has a check.
+
+1. **Deploy the add-on as a project.** Its `SECRET_KEY_BASE` must be at least
+   64 bytes. Phoenix's cookie session store refuses a shorter one, and every
+   request that writes the session (a login) then fails with
+   `cookie store expects conn.secret_key_base to be at least 64 bytes`.
+   Projects provisioned before B-15 got 43 characters. Provisioning now logs
+   a warning for a short key, and never replaces it by itself. Set a new value
+   (for example `openssl rand -base64 64 | tr -d '\n'`) on the secrets screen.
+   For an `env_file` binding the reconciler applies it and restarts the
+   project in place. *Check:* `get_env <project>` shows a new timestamp on
+   `SECRET_KEY_BASE`, and the project's logs show it started again.
+2. **Register its OAuth client** as first-party (see "Sign-in for a mounted
+   add-on" below). The redirect URI is
+   `https://<ops center host><mount_path>/auth/ops_center/callback`.
+3. **Register the add-on** under Settings → Add-ons: base URL
+   `http://<slug with - for _>.internal:<port>`, a token, and the **edge
+   project**. The edge project is the project's **slug**, exactly as
+   `list_projects` shows it (`ops_center_agent`, not `ops-center-agent`).
+   The form only checks its format (B-14). A wrong name mounts the path at a
+   backend that does not exist, and the edge answers 503.
+4. **Give the add-on the same token.** Core sends the token as a bearer; the
+   add-on must hold the same value (the Agents add-on reads
+   `AGENT_CORE_TOKEN`, bound to `addons/AGENTS_TOKEN`). A `bundle` binding
+   reaches the VM only when it starts, so restart the add-on after every
+   token change. Until both sides agree, every check gets 401: the add-on is
+   marked unhealthy, its mount is withdrawn, and its links disappear.
+   *Check:* no `add-on <slug>: the manifest request returned HTTP 401`
+   warning in ops center's log; Settings → Add-ons shows it healthy.
+5. **Turn mounts on:** `ADDON_EDGE_MOUNTS=true` in ops center's config, and on
+   the file-model edge `haproxy_addon_mounts: true` in the HAProxy role's
+   inventory, then run the role.
+   - The role writes `haproxy-base.cfg`. HAProxy runs `haproxy.cfg`, which
+     fusebox assembles from it. From v1.1.31 the role's reload goes through
+     `haproxy-reassemble` (fusebox assembles, then reloads). On v1.1.30 and
+     earlier a plain reload reloaded the old assembled file: the mount stayed
+     missing until fusebox reassembled. Running
+     `Fusebox.HAProxy.assemble_and_reload()` on each edge did that.
+   - *Check:* ops center logs no `paths.map` warnings. An `eacces` warning
+     means the map file does not exist yet (the role has not run). `Unknown
+     map identifier` means the running HAProxy has no mount block (it has not
+     reassembled).
+6. **Verify from outside:**
+   - `GET <mount>` answers 302 to the add-on's login, and the login to
+     `<mount>/auth/ops_center`, then to ops center's `/oauth/authorize`;
+   - `GET <mount>/api` answers 404 (machine paths stay off the edge);
+   - Settings → Add-ons says "mounted at <mount>".
+
+### When it does not work
+
+| What you see | Cause | Fix |
+| --- | --- | --- |
+| No add-on section in the sidebar | Add-on unhealthy, disabled, without the `ui` capability, or (with mounts on) not mounted | Settings → Add-ons shows the state and the mount status |
+| Links render ops center's Not Found (404) | The mount is not live at the edge | Steps 3 and 5. Check `paths.map` warnings in ops center's log |
+| `<mount>` answers 503 | The map points at a backend that does not exist | The edge project is not the project's slug (step 3) |
+| 401 warnings for the manifest, mount gone | Core and add-on tokens differ | Step 4; restart the add-on after a token change |
+| A page answers 500, the add-on logs `secret_key_base to be at least 64 bytes` | Short `SECRET_KEY_BASE` | Step 1 |
+| After a VM recycle, the add-on is down for minutes; ops center logs `SecretsBundle: unknown token` | The new VM presented a stale boot token; the boot-token refresher heals it in a few minutes (B-16) | Wait for the refresh, or restart in place (a config change) instead of a recycle |
