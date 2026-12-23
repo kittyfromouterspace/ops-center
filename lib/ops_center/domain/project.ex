@@ -12,6 +12,7 @@ defmodule OpsCenter.Domain.Project do
   alias OpsCenter.ControlPlane.Changes.StampStackDefaults
   alias OpsCenter.ControlPlane.Changes.SyncIntentAfterProject
   alias OpsCenter.Domain.Project.Validations.DatabaseRequiredForStack
+  alias OpsCenter.Domain.Project.Validations.EnvironmentLink
   alias OpsCenter.Domain.Project.Validations.FleetSeedDeclaration
   alias OpsCenter.Domain.Project.Validations.ProtectSystemProject
   alias OpsCenter.Monitoring.ProjectMonitor
@@ -131,11 +132,15 @@ defmodule OpsCenter.Domain.Project do
         :skip_env_regen,
         :discord_webhook_url,
         :mission_group,
+        :environment,
+        :environment_of,
         :agent_query_enabled,
         :stack
       ]
 
       validate DatabaseRequiredForStack
+      # B-5260: test/live environment rules.
+      validate EnvironmentLink
       # B-4852: slug / database_name reach shell scripts and SQL.
       validate match(:slug, ~r/\A[a-z][a-z0-9_-]{0,62}\z/),
         where: [changing(:slug)],
@@ -227,11 +232,15 @@ defmodule OpsCenter.Domain.Project do
         :discord_webhook_url,
         :discord_channel_id,
         :mission_group,
+        :environment,
+        :environment_of,
         :agent_query_enabled,
         :stack
       ]
 
       validate DatabaseRequiredForStack
+      # B-5260: test/live environment rules.
+      validate EnvironmentLink
       validate ProtectSystemProject
       # B-2: an invalid FLEET_SEED_JSON would fail the next boot.
       validate FleetSeedDeclaration
@@ -357,6 +366,23 @@ defmodule OpsCenter.Domain.Project do
     # missions stay nil. Drives Mission Control collapsing (B-310) + the middle
     # memory scope tier (B-309). NOT part of the env/secret surface, so it does
     # not affect ProjectIntent.desired_config_hash.
+    # B-5260 (B-5259 design): which environment of a product this project is.
+    # nil = not part of a test/live pair (every project before B-5260, and the
+    # platform's own). Not part of the env surface: no config-hash effect.
+    attribute :environment, :atom do
+      public? true
+      constraints one_of: [:test, :live]
+
+      description "Environment of a product: :test, :live, or nil when the project is not part of a test/live pair."
+    end
+
+    # B-5260: on a live project, the slug of its test project (nil for a live
+    # project without one). Validated by EnvironmentLink; unique per test.
+    attribute :environment_of, :string do
+      public? true
+      description "On a live project: the slug of its test project."
+    end
+
     attribute :mission_group, :string do
       public? true
 
@@ -747,5 +773,7 @@ defmodule OpsCenter.Domain.Project do
 
   identities do
     identity :unique_slug, [:slug]
+    # B-5260: a test project has at most one live project.
+    identity :unique_environment_of, [:environment_of]
   end
 end

@@ -48,6 +48,7 @@ defmodule OpsCenter.Domain.FleetControl do
   alias OpsCenter.Domain.SecretShape
   alias OpsCenter.Domain.Server
   alias OpsCenter.Domain.SwapAttempt
+  alias OpsCenter.Environments
   alias OpsCenter.Infrastructure.AnsibleDatabases
   alias OpsCenter.Infrastructure.FirecrackerManager
   alias OpsCenter.Infrastructure.ProvisioningGate
@@ -396,7 +397,28 @@ defmodule OpsCenter.Domain.FleetControl do
       argument :cpu_units, :integer, description: "VM vCPUs (stack default when omitted)."
       argument :domain, :string, description: "Public domain, if any."
 
+      argument :environment, :string,
+        description:
+          ~s(B-5260: "test" or "live" when the project is one environment of a product; omit otherwise. A live project may stand alone; link it to its test project with link_environments.)
+
       run fn input, _context -> add_project(input.arguments) end
+    end
+
+    action :link_environments, :string do
+      description "Link a test project and a live project of one product (B-5260): both show on one mission page, and live builds nothing itself. It runs test's builds (artifact_source_slug) with its version pinned, so it only moves on a deliberate repin. Idempotent. Refused when either project is already the other environment, test already has another live project, or live builds from a third project."
+
+      argument :test, :string, allow_nil?: false, description: "Slug of the test project."
+      argument :live, :string, allow_nil?: false, description: "Slug of the live project."
+
+      run fn input, _context -> link_environments(input.arguments) end
+    end
+
+    action :unlink_environments, :string do
+      description "Remove the link between a live project and its test project (B-5260). Both keep their environment; live stops using test's builds (artifact_source_slug cleared) and keeps its version pin."
+
+      argument :live, :string, allow_nil?: false, description: "Slug of the live project."
+
+      run fn input, _context -> unlink_environments(input.arguments) end
     end
 
     action :provision_project, :string do
@@ -1275,7 +1297,8 @@ defmodule OpsCenter.Domain.FleetControl do
 
   defp add_project(args) do
     with :ok <- check_stack(args.stack),
-         :ok <- check_servers(args.target_servers) do
+         :ok <- check_servers(args.target_servers),
+         {:ok, environment} <- check_environment(args[:environment]) do
       # Required by Project; a project with no public site gets an
       # internal name, as the platform projects do.
       attrs =
@@ -1291,7 +1314,8 @@ defmodule OpsCenter.Domain.FleetControl do
             database_name: args.slug,
             memory_mb: args[:memory_mb],
             cpu_units: args[:cpu_units],
-            domain: args[:domain] || "#{String.replace(args.slug, "_", "-")}.internal"
+            domain: args[:domain] || "#{String.replace(args.slug, "_", "-")}.internal",
+            environment: environment
           },
           fn {_k, v} -> is_nil(v) end
         )
@@ -1300,12 +1324,44 @@ defmodule OpsCenter.Domain.FleetControl do
         {:ok, project} ->
           Logger.info("FleetControl: added project #{project.slug} (#{project.repo} @ #{project.branch})")
 
+          env = if project.environment, do: " as the #{project.environment} environment", else: ""
+
           {:ok,
-           "added project #{project.slug} (#{project.repo} @ #{project.branch}) on #{Enum.join(project.target_servers, ", ")}; next: provision_project inside a break-glass window, then build_project"}
+           "added project #{project.slug}#{env} (#{project.repo} @ #{project.branch}) on #{Enum.join(project.target_servers, ", ")}; next: provision_project inside a break-glass window, then build_project"}
 
         {:error, error} ->
           {:error, "could not add project #{inspect(args.slug)}: #{describe_errors(error)}"}
       end
+    end
+  end
+
+  defp check_environment(nil), do: {:ok, nil}
+  defp check_environment("test"), do: {:ok, :test}
+  defp check_environment("live"), do: {:ok, :live}
+
+  defp check_environment(other), do: {:error, "unknown environment #{inspect(other)}; one of: test, live"}
+
+  # --- B-5260: test/live environments ----------------------------------------
+
+  defp link_environments(%{test: test, live: live}) do
+    case Environments.link(test, live) do
+      {:ok, %{test: t, live: l}} ->
+        {:ok,
+         "linked #{t.slug} (test) and #{l.slug} (live): one mission page; #{l.slug} runs #{t.slug}'s builds with its version pinned (repin_project to move it)"}
+
+      {:error, message} ->
+        {:error, message}
+    end
+  end
+
+  defp unlink_environments(%{live: live}) do
+    case Environments.unlink(live) do
+      {:ok, %{live: l}} ->
+        {:ok,
+         "unlinked #{l.slug} from its test project; it keeps environment live and its version pin, and no longer runs the test project's builds"}
+
+      {:error, message} ->
+        {:error, message}
     end
   end
 

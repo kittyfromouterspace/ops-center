@@ -52,6 +52,9 @@ defmodule OpsCenter.Agent.McpToolSurfaceTest do
     repin_project: "deployment_status",
     # B-5108: the new row, then `provisioned`/`vm_ip`/`network_id` on it; the build.
     add_project: "get_project_by_slug",
+    # B-5260: environment / environment_of on both project rows.
+    link_environments: "get_project_by_slug",
+    unlink_environments: "get_project_by_slug",
     provision_project: "get_project_by_slug",
     build_project: "active_builds",
     # B-24: the deploy key shows on build_agent's env (DEPLOY_KEY_<SLUG> fingerprint).
