@@ -11,10 +11,9 @@ haproxy_stats_socket: /var/run/haproxy.sock
 # `load-server-state-from-file global` (set in haproxy-base.cfg.j2) reloads it.
 haproxy_server_state_file: /var/lib/haproxy/server-state
 
-# B-5194: seconds the unit's pre-reload save (haproxy-save-server-state, which
-# calls Fusebox over fusebox-ctl eval) may take before the reload goes ahead
-# without it. Starting the hidden RPC node takes a second or two.
-haproxy_save_state_timeout: 20
+# B-5194: seconds haproxy-reassemble gives Fusebox to reassemble, validate and
+# reload (fusebox-ctl eval starts a hidden RPC node first, ~1-2 s).
+haproxy_reassemble_timeout: 60
 
 # TLS mode: 'acme' (certbot Let's Encrypt) or 'default_cert' (self-signed)
 haproxy_tls_mode: "acme"

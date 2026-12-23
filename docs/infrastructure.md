@@ -413,7 +413,7 @@ UPDATE ingest_partitions SET status = 'pending' WHERE status = 'indexed';
 |------|---------|
 | `common` | Base system setup, packages, SSH |
 | `wireguard` | Server-to-server VPN |
-| `haproxy` | Reverse proxy with Let's Encrypt; every reload saves the servers' check state first (see below) |
+| `haproxy` | Reverse proxy with Let's Encrypt |
 | `postgresql` | Database installation and config |
 | `patroni` | PostgreSQL HA failover |
 | `pgbouncer` | Connection pooling |
@@ -426,18 +426,6 @@ UPDATE ingest_partitions SET status = 'pending' WHERE status = 'indexed';
 | `project` | Generic project deployment |
 | `project_network` | VXLAN overlay network setup |
 | `db_backup` | Database backup system |
-
-### HAProxy reloads keep server state
-
-A reload starts the new HAProxy process with the servers' check state from
-`haproxy_server_state_file` (`load-server-state-from-file global`). The role's
-systemd drop-in runs `haproxy-save-server-state` first in `ExecReload`, so the
-current state is saved before every reload, whoever starts it: the role's
-handler, the certbot deploy hook, Fusebox or `systemctl reload haproxy` by
-hand. The script calls `Fusebox.HAProxy.save_server_state()` over
-`fusebox-ctl eval` (the static-edge merge lives there) and never blocks the
-reload. If Fusebox is down, the reload starts with fresh checks and the haproxy
-journal says so.
 
 ### Inventory
 

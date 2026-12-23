@@ -23,13 +23,3 @@ LimitNOFILE=65536
 # Slow the retry from Debian's 100ms so a genuinely broken config backs off
 # instead of spinning the CPU.
 RestartSec=5s
-
-# B-5194: save the servers' check state before EVERY reload, whoever starts it
-# (this role's handler, the certbot hook, an operator, Fusebox). The empty
-# ExecReload= drops the vendor list; a drop-in line alone would run after the
-# USR2, too late. The last two lines are the vendor unit's own, so the config
-# check still guards the reload. `-`: a failed save never blocks a reload.
-ExecReload=
-ExecReload=-/usr/local/sbin/haproxy-save-server-state
-ExecReload=/usr/sbin/haproxy -Ws -f $CONFIG -c -q $EXTRAOPTS
-ExecReload=/bin/kill -USR2 $MAINPID
