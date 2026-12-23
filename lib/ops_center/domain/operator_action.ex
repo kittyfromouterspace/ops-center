@@ -9,7 +9,8 @@ defmodule OpsCenter.Domain.OperatorAction do
 
   ## Writers
 
-  Single writer: `OpsCenterWeb.DriftLive` event handlers (admin-only).
+  Writers: `OpsCenterWeb.DriftLive` event handlers (admin-only), and
+  `OpsCenter.Domain.CronControl` for project cron changes (B-21).
   The reconciler does NOT write to this table.
 
   ## Why not use ReconcilerDecision rows
@@ -84,7 +85,20 @@ defmodule OpsCenter.Domain.OperatorAction do
 
     attribute :action_type, :atom do
       description "Which actuator primitive was dispatched."
-      constraints one_of: [:start_vm, :stop_vm, :abandon_swap, :apply_config]
+      # B-21: project cron changes over MCP/UI (CronControl) are operator
+      # overrides too, and the MCP call log keeps argument keys only.
+      constraints one_of: [
+                    :start_vm,
+                    :stop_vm,
+                    :abandon_swap,
+                    :apply_config,
+                    :cron_set,
+                    :cron_delete,
+                    :cron_pause,
+                    :cron_resume,
+                    :cron_run_now
+                  ]
+
       allow_nil? false
       public? true
     end

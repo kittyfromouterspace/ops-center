@@ -399,6 +399,11 @@ defmodule OpsCenter.Domain.Alert do
                     :tls_certificate_expiring,
                     # B-2524: a project's object-storage bucket fails authenticated reads
                     :object_store_degraded,
+                    # B-21: project crons run by the control plane
+                    :cron_failed,
+                    :cron_missed,
+                    :cron_overrun,
+                    :cron_no_replica,
                     # B-540: agent-room sprawl / ephemeral-MUC leak. The rule was
                     # registered without its alert_type, so every finding it made
                     # was silently DROPPED (caught by AlertTypeCoverageTest).

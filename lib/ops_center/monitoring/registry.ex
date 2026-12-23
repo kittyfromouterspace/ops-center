@@ -128,6 +128,12 @@ defmodule OpsCenter.Monitoring.Registry do
     # 504s nothing saw). Reads the rows Jobs.ObjectStoreProbe writes each minute;
     # no I/O on the tick. Notify; shadow until 2026-11-14.
     OpsCenter.Monitoring.Rules.ObjectStoreDegraded,
+    # B-21: project crons (read CronRun rows + the scheduler cursor). Notify;
+    # shadow until 2027-01-07 while the first projects adopt crons.
+    OpsCenter.Monitoring.Rules.CronFailed,
+    OpsCenter.Monitoring.Rules.CronMissed,
+    OpsCenter.Monitoring.Rules.CronOverrun,
+    OpsCenter.Monitoring.Rules.CronNoReplica,
     # B-591: host swap occupancy high. B-1044 REMOVED its `:climbing` arm, which
     # fired on deploy churn and called it "active memory pressure" — now only
     # swap ≥90% AND host RAM ≥90% (what parked zram cannot explain). Notify.

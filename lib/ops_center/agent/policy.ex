@@ -10,6 +10,9 @@ defmodule OpsCenter.Agent.Policy do
 
   @read_only_mcp_tools [
     :list_projects,
+    # B-21: project crons — the spec and its run history (pure reads).
+    :list_crons,
+    :cron_runs,
     :get_project_by_slug,
     # B-320: real deploy/build/VM state (replica_states + project_intents +
     # build_queue + VictoriaLogs). Replaced the dead-table list_deployments/
@@ -135,6 +138,12 @@ defmodule OpsCenter.Agent.Policy do
   # (repin desired_version, pause/resume, reevaluate, recycle a stale VM) and
   # replace the retired start_vm/stop_vm/restart_vm (dead consul vms table).
   @operator_write_mcp_tools [
+    # B-21: project crons (CronControl, admin-gated, OperatorAction audit).
+    :set_cron,
+    :delete_cron,
+    :run_cron_now,
+    :pause_cron,
+    :resume_cron,
     :repin_project,
     # B-4874: release channel settings and resume. Admin-gated by the
     # ReleaseChannel policy. The signers are deliberately NOT a tool: they come

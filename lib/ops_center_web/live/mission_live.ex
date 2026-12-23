@@ -60,6 +60,7 @@ defmodule OpsCenterWeb.MissionLive do
     {"CONFIG", :config},
     {"DATABASE", :database},
     {"DOMAINS", :domains},
+    {"CRONS", :crons},
     {"TRAFFIC", :traffic},
     {"METRICS", :metrics},
     {"LOGS", :logs},
@@ -103,6 +104,7 @@ defmodule OpsCenterWeb.MissionLive do
               |> assign(:page_title, project.name)
               |> assign(:project, project)
               |> assign(:tabs, @tabs)
+              |> assign(:cron_rows, [])
               |> assign(:active_tab, :overview)
               |> assign(:progress, nil)
               |> assign(:tab_loading, %{})
@@ -227,6 +229,9 @@ defmodule OpsCenterWeb.MissionLive do
   end
 
   defp maybe_load_tab(socket, :snapshot), do: socket
+
+  # B-21: crons are a handful of rows per project; read them inline.
+  defp maybe_load_tab(socket, :crons), do: assign(socket, :cron_rows, load_cron_rows(socket.assigns.project))
 
   defp maybe_load_tab(socket, :database) do
     if connected?(socket) and !socket.assigns.database_loaded do
@@ -482,6 +487,41 @@ defmodule OpsCenterWeb.MissionLive do
   # re-read it without leaving the mission.
   def handle_event("refresh_progress", _params, socket) do
     {:noreply, load_overview_async(socket)}
+  end
+
+  # B-21: cron actions go through CronControl (admin policy + OperatorAction
+  # audit), exactly like the MCP tools.
+  def handle_event(event, %{"name" => name}, socket) when event in ["cron_pause", "cron_resume", "cron_run_now"] do
+    action =
+      %{
+        "cron_pause" => :pause_cron,
+        "cron_resume" => :resume_cron,
+        "cron_run_now" => :run_cron_now
+      }[event]
+
+    project = socket.assigns.project
+
+    result =
+      OpsCenter.Domain.CronControl
+      |> Ash.ActionInput.for_action(action, %{project: project.slug, cron: name},
+        actor: socket.assigns.current_user,
+        authorize?: true
+      )
+      |> Ash.run_action()
+
+    socket =
+      case result do
+        {:ok, msg} ->
+          put_flash(socket, :info, msg)
+
+        {:error, %Ash.Error.Forbidden{}} ->
+          put_flash(socket, :error, "Only admins can change crons.")
+
+        {:error, err} ->
+          put_flash(socket, :error, Exception.message(err))
+      end
+
+    {:noreply, assign(socket, :cron_rows, load_cron_rows(project))}
   end
 
   def handle_event("pause_intent", _params, socket) do
@@ -1636,6 +1676,13 @@ defmodule OpsCenterWeb.MissionLive do
     <div :if={@active_tab == :domains}>
       <.tab_loading :if={!@mission_data_loaded} label="DOMAINS" />
       <.domains_panel :if={@mission_data_loaded} project={@project} replica_rows={@replica_rows} />
+    </div>
+
+    <div :if={@active_tab == :crons}>
+      <.crons_panel
+        rows={@cron_rows}
+        admin?={@current_user && @current_user.platform_role == :admin}
+      />
     </div>
 
     <div :if={@active_tab == :metrics}>
@@ -3684,6 +3731,117 @@ defmodule OpsCenterWeb.MissionLive do
 
   attr :project, :any, required: true
   attr :replica_rows, :list, default: []
+
+  defp load_cron_rows(project) do
+    now = DateTime.utc_now()
+
+    # authz: project access checked in mount (require_project_access); data is this project only
+    project.id
+    |> OpsCenter.Domain.Cron.for_project!(authorize?: false)
+    |> Enum.map(fn c ->
+      # authz: project access checked in mount; runs of this project's own crons
+      last =
+        c.id
+        |> OpsCenter.Domain.CronRun.for_cron!(authorize?: false, query: [limit: 1])
+        |> List.first()
+
+      %{
+        cron: c,
+        next: if(c.paused, do: nil, else: OpsCenter.Crons.Schedule.next_at(c, now)),
+        last: last
+      }
+    end)
+  rescue
+    _ -> []
+  end
+
+  defp cron_status_class(:succeeded), do: "badge-success"
+  defp cron_status_class(s) when s in [:failed, :timeout, :no_replica], do: "badge-error"
+  defp cron_status_class(:running), do: "badge-info"
+  defp cron_status_class(_), do: "badge-warning"
+
+  defp cron_time(nil), do: "—"
+  defp cron_time(%DateTime{} = at), do: Calendar.strftime(at, "%Y-%m-%d %H:%M UTC")
+
+  attr :rows, :list, required: true
+  attr :admin?, :boolean, default: false
+
+  defp crons_panel(assigns) do
+    ~H"""
+    <p class="text-sm text-base-content/60 tracking-wider mb-4">
+      Crons the control plane runs against a healthy replica of this mission (HTTP). Runs are kept 30 days.
+    </p>
+
+    <div :if={@rows == []} class="cyber-card p-4 text-sm text-base-content/60">
+      No crons. Declare one over MCP with <span class="font-mono">set_cron</span>.
+    </div>
+
+    <div :if={@rows != []} class="cyber-card overflow-x-auto">
+      <table class="table table-sm">
+        <thead>
+          <tr>
+            <th class="uppercase text-xs tracking-wider">Name</th>
+            <th class="uppercase text-xs tracking-wider">Request</th>
+            <th class="uppercase text-xs tracking-wider">Schedule</th>
+            <th class="uppercase text-xs tracking-wider">Next</th>
+            <th class="uppercase text-xs tracking-wider">Last</th>
+            <th class="uppercase text-xs tracking-wider">Flags</th>
+            <th :if={@admin?}></th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr :for={row <- @rows}>
+            <td class="font-mono text-xs">{row.cron.name}</td>
+            <td class="font-mono text-xs">
+              {row.cron.method |> to_string() |> String.upcase()} {row.cron.path}
+            </td>
+            <td class="font-mono text-xs">{row.cron.schedule} {row.cron.timezone}</td>
+            <td class="text-xs">{if row.cron.paused, do: "PAUSED", else: cron_time(row.next)}</td>
+            <td class="text-xs">
+              <span :if={row.last} class={"badge badge-sm " <> cron_status_class(row.last.status)}>
+                {row.last.status}
+              </span>
+              <span :if={row.last} class="text-base-content/50">{cron_time(row.last.slot_at)}</span>
+              <span :if={!row.last} class="text-base-content/40">never run</span>
+            </td>
+            <td class="text-xs">
+              <span :if={row.cron.public} class="badge badge-sm">public</span>
+              <span :if={row.cron.secret_env} class="badge badge-sm badge-ghost font-mono">
+                {row.cron.secret_env}
+              </span>
+            </td>
+            <td :if={@admin?} class="whitespace-nowrap">
+              <button
+                class="btn btn-xs"
+                phx-click="cron_run_now"
+                phx-value-name={row.cron.name}
+                data-confirm={"Run #{row.cron.name} now?"}
+              >
+                Run now
+              </button>
+              <button
+                :if={!row.cron.paused}
+                class="btn btn-xs"
+                phx-click="cron_pause"
+                phx-value-name={row.cron.name}
+              >
+                Pause
+              </button>
+              <button
+                :if={row.cron.paused}
+                class="btn btn-xs"
+                phx-click="cron_resume"
+                phx-value-name={row.cron.name}
+              >
+                Resume
+              </button>
+            </td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+    """
+  end
 
   defp domains_panel(assigns) do
     ~H"""

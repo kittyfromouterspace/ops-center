@@ -16,6 +16,11 @@ defmodule OpsCenter.Agent.McpToolSurfaceTest do
   alias OpsCenter.Domain.Alert
 
   @write_to_read %{
+    set_cron: "list_crons",
+    delete_cron: "list_crons",
+    run_cron_now: "cron_runs",
+    pause_cron: "list_crons",
+    resume_cron: "list_crons",
     create_backlog_item: "get_backlog_item",
     update_backlog_item: "get_backlog_item",
     ship_backlog_item: "backlog_activity",
