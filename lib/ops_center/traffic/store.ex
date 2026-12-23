@@ -299,49 +299,103 @@ defmodule OpsCenter.Traffic.Store do
   end
 
   # --- reads ---------------------------------------------------------------------
+  #
+  # B-5196: page reads split at `fresh_cutoff/2`. Buckets before it are history
+  # and read through `ReadRepo` (the read replica when it runs); buckets from
+  # it on may still be rewritten by the rollup or a fold, and a page re-reads
+  # right after the rollup broadcast, so they read from `Repo`.
+
+  # How far back from the current bucket the rollup (the last two closed
+  # 5-minute buckets) and the folds (the last two closed hours; yesterday and
+  # today) still rewrite, with margin.
+  @fresh_s %{five_min: 1_800, hourly: 3 * 3_600, daily: 2 * 86_400}
+  @step_s %{five_min: 300, hourly: 3_600, daily: 86_400}
+
+  @doc """
+  The start of the window at `grain` that may still be rewritten at `now`:
+  reads before it may use the read replica, reads from it on use the primary.
+  """
+  @spec fresh_cutoff(:five_min | :hourly | :daily, DateTime.t()) :: DateTime.t()
+  def fresh_cutoff(grain, %DateTime{} = now) do
+    unix = DateTime.to_unix(now)
+    step = Map.fetch!(@step_s, grain)
+    DateTime.from_unix!(unix - rem(unix, step) - Map.fetch!(@fresh_s, grain))
+  end
+
+  # `[from, to)` as the parts on each side of the cutoff, oldest first.
+  defp parts(grain, from, to, opts) do
+    cutoff = fresh_cutoff(grain, Keyword.get_lazy(opts, :now, &DateTime.utc_now/0))
+
+    cond do
+      DateTime.compare(to, cutoff) != :gt -> [{:history, from, to}]
+      DateTime.compare(from, cutoff) != :lt -> [{:fresh, from, to}]
+      true -> [{:history, from, cutoff}, {:fresh, cutoff, to}]
+    end
+  end
+
+  # `sql` is built only in this module, from `table/1` (fixed map) and literal
+  # clauses; every value is a $n parameter.
+  # sobelow_skip ["SQL.Query"]
+  defp read(side, sql, params) do
+    repo = if side == :history, do: OpsCenter.ReadRepo, else: Repo
+    repo.query!(sql, params)
+  end
 
   @doc """
   Rows of `kinds` for one project (or every project when `slug` is nil) in
-  `[from, to)` at `grain`, oldest first, as maps.
+  `[from, to)` at `grain`, oldest first, as maps. `opts`: `:now` (default the
+  current time) places the history/fresh split.
   """
   @spec series(
           :five_min | :hourly | :daily,
           String.t() | nil,
           [String.t()],
           DateTime.t(),
-          DateTime.t()
+          DateTime.t(),
+          keyword()
         ) ::
           [map()]
   # Interpolated: `table/1` (fixed map), the fixed column list and one of two
   # literal project clauses; every value is a $n parameter.
   # sobelow_skip ["SQL.Query"]
-  def series(grain, slug, kinds, %DateTime{} = from, %DateTime{} = to) do
-    {project_clause, params} =
+  def series(grain, slug, kinds, %DateTime{} = from, %DateTime{} = to, opts \\ []) do
+    {project_clause, last} =
       case slug do
-        nil -> {"project_slug <> $4", [usec(from), usec(to), kinds, @fleet]}
-        s -> {"project_slug = $4", [usec(from), usec(to), kinds, s]}
+        nil -> {"project_slug <> $4", @fleet}
+        s -> {"project_slug = $4", s}
       end
 
-    ("SELECT #{Enum.join(@columns, ", ")} FROM #{table(grain)} " <>
-       "WHERE bucket >= $1 AND bucket < $2 AND kind = ANY($3) AND #{project_clause} ORDER BY bucket")
-    |> Repo.query!(params)
-    |> to_maps()
+    sql =
+      "SELECT #{Enum.join(@columns, ", ")} FROM #{table(grain)} " <>
+        "WHERE bucket >= $1 AND bucket < $2 AND kind = ANY($3) AND #{project_clause} ORDER BY bucket"
+
+    Enum.flat_map(parts(grain, from, to, opts), fn {side, f, t} ->
+      side |> read(sql, [usec(f), usec(t), kinds, last]) |> to_maps()
+    end)
   end
 
-  @doc "The fleet `run` rows (collection completeness) in `[from, to)`."
-  @spec runs(:five_min | :hourly | :daily, DateTime.t(), DateTime.t()) :: [map()]
+  @doc "The fleet `run` rows (collection completeness) in `[from, to)`. `opts` as `series/6`."
+  @spec runs(:five_min | :hourly | :daily, DateTime.t(), DateTime.t(), keyword()) :: [map()]
   # Interpolated: `table/1` (fixed map) only; values are $n parameters.
   # sobelow_skip ["SQL.Query"]
-  def runs(grain, %DateTime{} = from, %DateTime{} = to) do
-    ("SELECT bucket, key, requests, partial FROM #{table(grain)} " <>
-       "WHERE bucket >= $1 AND bucket < $2 AND project_slug = $3 AND kind = 'run' ORDER BY bucket")
-    |> Repo.query!([usec(from), usec(to), @fleet])
-    |> to_maps()
+  def runs(grain, %DateTime{} = from, %DateTime{} = to, opts \\ []) do
+    sql =
+      "SELECT bucket, key, requests, partial FROM #{table(grain)} " <>
+        "WHERE bucket >= $1 AND bucket < $2 AND project_slug = $3 AND kind = 'run' ORDER BY bucket"
+
+    Enum.flat_map(parts(grain, from, to, opts), fn {side, f, t} ->
+      side |> read(sql, [usec(f), usec(t), @fleet]) |> to_maps()
+    end)
   end
+
+  @top_fields [:requests, :bytes, :s4xx, :s5xx, :time_ms, :p95_w, :p95_n]
 
   @doc """
   The top `limit` keys of `kind` for a project over `[from, to)`, summed, ranked
-  by `order` (`:requests` or `:time_ms`).
+  by `order` (`:requests` or `:time_ms`), ties by key. `opts` also takes `:now`
+  (see `series/6`): each side of the split returns its per-key sums and the
+  p95 weighting terms, merged here before ranking, so the result is the one a
+  single query over the whole range gives.
   """
   @spec top(
           :five_min | :hourly | :daily,
@@ -352,25 +406,46 @@ defmodule OpsCenter.Traffic.Store do
           keyword()
         ) ::
           [map()]
-  # Interpolated: `table/1` (fixed map) and `order`, which is one of two
-  # literal column names; values (incl. LIMIT) are $n parameters.
+  # Interpolated: `table/1` (fixed map) only; values are $n parameters.
   # sobelow_skip ["SQL.Query"]
   def top(grain, slug, kind, %DateTime{} = from, %DateTime{} = to, opts \\ []) do
     limit = Keyword.get(opts, :limit, 15)
-    order = if Keyword.get(opts, :order, :requests) == :time_ms, do: "time_ms", else: "requests"
+    order = if Keyword.get(opts, :order, :requests) == :time_ms, do: :time_ms, else: :requests
 
-    """
+    sql = """
     SELECT key, sum(requests) AS requests, sum(bytes) AS bytes, sum(s4xx) AS s4xx, sum(s5xx) AS s5xx,
            sum(time_ms) AS time_ms,
-           (sum(p95_ms::bigint * requests) FILTER (WHERE p95_ms IS NOT NULL)
-             / nullif(sum(requests) FILTER (WHERE p95_ms IS NOT NULL), 0))::integer AS p95_ms
+           sum(p95_ms::bigint * requests) FILTER (WHERE p95_ms IS NOT NULL) AS p95_w,
+           sum(requests) FILTER (WHERE p95_ms IS NOT NULL) AS p95_n
     FROM #{table(grain)}
     WHERE bucket >= $1 AND bucket < $2 AND project_slug = $3 AND kind = $4
-    GROUP BY key ORDER BY #{order} DESC, key LIMIT $5
+    GROUP BY key
     """
-    |> Repo.query!([usec(from), usec(to), slug, kind, limit])
-    |> to_maps()
+
+    grain
+    |> parts(from, to, opts)
+    |> Enum.flat_map(fn {side, f, t} ->
+      side |> read(sql, [usec(f), usec(t), slug, kind]) |> to_maps()
+    end)
+    |> Enum.group_by(& &1.key)
+    |> Enum.map(fn {key, rows} ->
+      sums = Map.new(@top_fields, fn f -> {f, sum_field(rows, f)} end)
+
+      %{
+        key: key,
+        requests: sums.requests,
+        bytes: sums.bytes,
+        s4xx: sums.s4xx,
+        s5xx: sums.s5xx,
+        time_ms: sums.time_ms,
+        p95_ms: if(sums.p95_n > 0, do: div(sums.p95_w, sums.p95_n))
+      }
+    end)
+    |> Enum.sort_by(&{-(Map.fetch!(&1, order) || 0), &1.key})
+    |> Enum.take(limit)
   end
+
+  defp sum_field(rows, f), do: Enum.sum_by(rows, &to_int(Map.get(&1, f)))
 
   defp to_maps(%{columns: cols, rows: rows}) do
     keys = Enum.map(cols, &String.to_existing_atom/1)

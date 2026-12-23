@@ -146,7 +146,9 @@ defmodule OpsCenter.Traffic do
     day_ago_from = DateTime.shift(hour_ago, day: -1)
     day_ago_to = DateTime.shift(to, day: -1)
 
-    rows = Store.series(:five_min, nil, ["class", "total"], DateTime.shift(from, hour: -1), to)
+    rows =
+      Store.series(:five_min, nil, ["class", "total"], DateTime.shift(from, hour: -1), to, now: now)
+
     human = Enum.filter(rows, &(&1.kind == "class" and &1.key == "human"))
     totals = Enum.filter(rows, &(&1.kind == "total"))
     buckets = bucket_list(from, to, @bucket_s)
@@ -175,7 +177,7 @@ defmodule OpsCenter.Traffic do
       |> Enum.reject(&(&1.day_total == 0 and &1.last_hour == 0))
       |> Enum.sort_by(&{-&1.day_total, &1.slug})
 
-    runs = Store.runs(:five_min, from, to)
+    runs = Store.runs(:five_min, from, to, now: now)
 
     %{
       buckets: buckets,
@@ -208,7 +210,7 @@ defmodule OpsCenter.Traffic do
     slug = project.slug
     audience = Map.get(project, :audience) || :public
 
-    rows = Store.series(grain, slug, ["total", "class"], from, to)
+    rows = Store.series(grain, slug, ["total", "class"], from, to, now: now)
     totals = Enum.filter(rows, &(&1.kind == "total"))
     classes = rows |> Enum.filter(&(&1.kind == "class")) |> Enum.group_by(& &1.key)
     buckets = bucket_list(from, to, step)
@@ -241,11 +243,11 @@ defmodule OpsCenter.Traffic do
       to: to,
       series: series,
       summary: summary,
-      routes: Store.top(grain, slug, "route", from, to, order: route_order, limit: 15),
-      referrers: Store.top(grain, slug, "referrer", from, to, limit: 10),
-      countries: Store.top(grain, slug, "country", from, to, limit: 12),
-      slots: Store.top(grain, slug, "slot", from, to, limit: 6),
-      partial: for(r <- Store.runs(grain, from, to), r.partial, do: r.bucket)
+      routes: Store.top(grain, slug, "route", from, to, order: route_order, limit: 15, now: now),
+      referrers: Store.top(grain, slug, "referrer", from, to, limit: 10, now: now),
+      countries: Store.top(grain, slug, "country", from, to, limit: 12, now: now),
+      slots: Store.top(grain, slug, "slot", from, to, limit: 6, now: now),
+      partial: for(r <- Store.runs(grain, from, to, now: now), r.partial, do: r.bucket)
     }
   end
 

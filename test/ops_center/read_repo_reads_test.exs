@@ -45,8 +45,15 @@ defmodule OpsCenter.ReadRepoReadsTest do
     end
   end
 
-  test "traffic stays on Repo until its broadcast re-read tolerates lag" do
-    refute src("traffic/store.ex") =~ "ReadRepo"
-    refute src("traffic.ex") =~ "ReadRepo"
+  test "traffic page reads split: history through ReadRepo, writes and maintenance on Repo" do
+    s = src("traffic/store.ex")
+    # One place decides history vs fresh (Store.fresh_cutoff/2): read/3.
+    assert fun_body(s, "fresh_cutoff") =~ "Map.fetch!(@fresh_s, grain)"
+    assert s =~ "if side == :history, do: OpsCenter.ReadRepo, else: Repo"
+
+    for f <-
+          ~w(replace_bucket fold_hour fold_day ensure_partitions ensure_day_partition drop_expired) do
+      refute fun_body(s, f) =~ "ReadRepo", "Traffic.Store.#{f} must stay on Repo"
+    end
   end
 end
