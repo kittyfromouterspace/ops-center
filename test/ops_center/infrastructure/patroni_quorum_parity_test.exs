@@ -155,7 +155,9 @@ defmodule OpsCenter.Infrastructure.PatroniQuorumParityTest do
   end
 
   @tag :tmp_dir
-  test "--member-ok --replica-only: the leader is refused, a healthy replica admitted", %{tmp_dir: dir} do
+  test "--member-ok --replica-only: the leader is refused, a healthy replica admitted", %{
+    tmp_dir: dir
+  } do
     leader = rmember("server4", "leader", "10.80.4.1", [])
     s3 = rmember("server3", "replica", "10.80.3.1", tags: %{"noloadbalance" => true})
     fresh = rmember("server5", "replica", "10.80.5.1", lag: 1024)
@@ -186,7 +188,9 @@ defmodule OpsCenter.Infrastructure.PatroniQuorumParityTest do
   end
 
   @tag :tmp_dir
-  test "--member-ok --replica-only: with no majority it asks the member's /replica", %{tmp_dir: dir} do
+  test "--member-ok --replica-only: with no majority it asks the member's /replica", %{
+    tmp_dir: dir
+  } do
     # Nothing listens on 127.0.0.1:8008 in the test env: DOWN, not an invented UP.
     lone = [view("127.0.0.1", [rmember("server5", "replica", "127.0.0.1", [])])]
     assert replica_ok(dir, "127.0.0.1", lone) == 1

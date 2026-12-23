@@ -70,8 +70,12 @@ defmodule OpsCenter.Infrastructure.PgReplicaProxyTemplateTest do
       for mode <- ["default", "off"] do
         c = cfg(mode)
         refute c =~ "pg_replica_followers"
-        assert section(c, "frontend pg_replica_in") |> Enum.member?("default_backend pg_replica")
-        refute Enum.any?(section(c, "frontend pg_replica_in"), &String.starts_with?(&1, "use_backend"))
+        assert c |> section("frontend pg_replica_in") |> Enum.member?("default_backend pg_replica")
+
+        refute Enum.any?(
+                 section(c, "frontend pg_replica_in"),
+                 &String.starts_with?(&1, "use_backend")
+               )
 
         assert servers(section(c, "backend pg_replica")) == [
                  "server node1 10.0.0.1:5432 check",
@@ -94,7 +98,8 @@ defmodule OpsCenter.Infrastructure.PgReplicaProxyTemplateTest do
                "server node1 10.0.0.1:5432 check"
              ]
 
-      assert servers(section(c, "backend pg_replica")) == servers(section(cfg("off"), "backend pg_replica"))
+      assert servers(section(c, "backend pg_replica")) ==
+               servers(section(cfg("off"), "backend pg_replica"))
 
       # From node2's side, both site-b members are followers.
       assert servers(section(cfg("in_site", "node2"), "backend pg_replica_followers")) == [

@@ -107,7 +107,9 @@ defmodule OpsCenter.Infrastructure.AppArmorHaproxyProfileTest do
       %{profile: render("complain")}
     end
 
-    test "every external-check command in the proxy config is a script the profile allows", %{profile: p} do
+    test "every external-check command in the proxy config is a script the profile allows", %{
+      profile: p
+    } do
       cmds =
         ~r/external-check command (\S+)/
         |> Regex.scan(File.read!(@proxy_cfg), capture: :all_but_first)
