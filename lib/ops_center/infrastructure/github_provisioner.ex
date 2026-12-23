@@ -240,13 +240,19 @@ defmodule OpsCenter.Infrastructure.GitHubProvisioner do
     url = webhook_url()
 
     with {:ok, hooks} <- list_hooks(token, owner_repo) do
-      ours = for %{"config" => %{"url" => ^url}} = h <- hooks, do: h
+      stored_id = stored_hook_id(project.slug)
+
+      # The hook holding the stored secret first: GitHub's list order says
+      # nothing about which one verifies.
+      for_result = for(%{"config" => %{"url" => ^url}} = h <- hooks, do: h)
+      ours = Enum.sort_by(for_result, &(&1["id"] != stored_id))
+
       stored? = secret_present?(project.slug, "github_webhook_secret")
 
       result =
         case ours do
           [hook | _] ->
-            if stored? and not rotate? and healthy_hook?(hook),
+            if stored? and not rotate? and hook["id"] == stored_id and healthy_hook?(hook),
               do: {:ok, {:kept, hook["id"]}},
               else: update_hook(token, project, owner_repo, hook["id"], url, store)
 
@@ -326,6 +332,15 @@ defmodule OpsCenter.Infrastructure.GitHubProvisioner do
 
   defp stored_key_id(slug) do
     with {:ok, id} <- load_secret(slug, "github_deploy_key_id"),
+         {int, ""} <- Integer.parse(id) do
+      int
+    else
+      _ -> nil
+    end
+  end
+
+  defp stored_hook_id(slug) do
+    with {:ok, id} <- load_secret(slug, "github_webhook_id"),
          {int, ""} <- Integer.parse(id) do
       int
     else
@@ -687,7 +702,6 @@ defmodule OpsCenter.Infrastructure.GitHubProvisioner do
   usable secret) are pruned before a fresh one is minted, so duplicates can't
   accumulate.
   """
-
   def provision_agent_write_access(opts \\ []) do
     target_repos = Keyword.get(opts, :repos, agent_target_repos_all())
     agent_slug = Keyword.get(opts, :agent_project_slug, agent_project_slug())

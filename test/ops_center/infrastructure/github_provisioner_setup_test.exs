@@ -399,6 +399,59 @@ defmodule OpsCenter.Infrastructure.GitHubProvisionerSetupTest do
     assert Enum.map(state(gh).hooks, & &1["id"]) == [kept]
   end
 
+  test "with duplicates, the hook holding the stored secret is kept, not GitHub's first", %{
+    gh: gh,
+    project: project
+  } do
+    connect!()
+    {:ok, first} = GitHubProvisioner.setup(project)
+    {:created, stored} = first.webhook
+
+    stale = %{
+      "id" => 50,
+      "events" => ["push"],
+      "active" => true,
+      "config" => %{"url" => webhook_url()}
+    }
+
+    # GitHub lists the stale hook first
+    Agent.update(gh, &%{&1 | hooks: [stale | &1.hooks]})
+    writes_before = writes(gh)
+
+    assert {:ok, r} = GitHubProvisioner.setup(project)
+    assert {:kept, ^stored} = r.webhook
+    assert r.duplicate_hooks == [50]
+    assert writes(gh) == writes_before
+
+    assert {:ok, r2} = GitHubProvisioner.setup(project, prune_previous: true)
+    assert {:kept, ^stored} = r2.webhook
+    assert r2.removed_hooks == [50]
+    assert Enum.map(state(gh).hooks, & &1["id"]) == [stored]
+  end
+
+  test "a hook for our URL that is not the stored one is updated, not trusted", %{
+    gh: gh,
+    project: project
+  } do
+    connect!()
+    {:ok, _} = GitHubProvisioner.setup(project)
+    # the stored hook is gone; an unknown one for our URL remains
+    other = %{
+      "id" => 60,
+      "events" => ["push"],
+      "active" => true,
+      "config" => %{"url" => webhook_url()}
+    }
+
+    Agent.update(gh, &%{&1 | hooks: [other]})
+
+    assert {:ok, r} = GitHubProvisioner.setup(project)
+    assert {:updated, 60} = r.webhook
+    assert [%{"id" => 60} = hook] = state(gh).hooks
+    assert hook["config"]["secret"] == secret(project.slug, "github_webhook_secret")
+    assert secret(project.slug, "github_webhook_id") == "60"
+  end
+
   test "deprovision addresses owner/repo and removes every OpsCenter key", %{
     gh: gh,
     project: project
