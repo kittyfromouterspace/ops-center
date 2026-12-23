@@ -137,10 +137,13 @@ defmodule OpsCenter.Monitoring.Rules.TlsCertificateExpiring do
   defp verdict(_row, _now), do: nil
 
   # B-36: a name served with another certificate (usually HAProxy's default,
-  # because none was ever issued) has had a certificate requested.
+  # because none was ever issued). Only public tenant names are requested
+  # (IssueCertificate.request/2 skips platform, internal and reserved names).
   defp mismatch_note(%{error: error}) when is_binary(error) do
     if String.contains?(error, "name_mismatch"),
-      do: " The name is served with another certificate; IssueCertificate was requested.",
+      do:
+        " The name is served with another certificate. For a public tenant name a certificate " <>
+          "is requested automatically; platform and internal names need the haproxy role or a fix by hand.",
       else: ""
   end
 
