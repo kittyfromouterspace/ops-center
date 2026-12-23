@@ -44,6 +44,42 @@ No database migrations. The Elixir libraries stay at v1.1.0.
   It needs a builder from v1.1.10 or later: an older builder ignores
   `verify_tag`, and the channel refuses its builds as unverified.
 
+## v1.1.31
+
+No migration. Builder and host should be updated together, as with every
+release. The builder has no changes besides its version.
+
+- **HAProxy reloads from Ansible and certbot go through Fusebox (B-5194):**
+  - The role writes `haproxy-base.cfg`, but HAProxy runs `haproxy.cfg`, which
+    Fusebox assembles from it. The role's handler and the certbot hook used a
+    plain `systemctl reload`, which reloaded the old assembled file: base
+    changes (such as the add-on mount block) did not take effect, and server
+    addresses Fusebox had changed since went back to old values (about 20 s
+    DOWN until Fusebox repaired them).
+  - New script `/usr/local/sbin/haproxy-reassemble`: Fusebox reassembles,
+    validates, saves the server state and reloads. On a host without Fusebox
+    yet it does a plain reload; if Fusebox fails it exits 1 rather than load
+    the stale file. The handler and the certbot hook call it, and the base
+    config task now notifies the handler.
+  - **After upgrading, run the HAProxy role once** (`--tags haproxy`; check
+    `--list-tasks`, the tag also covers other plays) to install the script and
+    the handler. That run itself still reloads the old way, so follow it with
+    `haproxy-reassemble` on each edge. Reload HAProxy with the script from
+    now on, never with `systemctl reload` by hand.
+  - Fusebox writes the server-state file only from a real `show servers state`
+    dump (host).
+- **Generated `SECRET_KEY_BASE` is 86 characters (B-15):** Phoenix's cookie
+  session store needs at least 64 bytes; keys generated before were 43, and
+  every login to such a Phoenix project failed with a 500. Existing short keys
+  are not replaced automatically (tokens and data derived from the key would
+  break): provisioning logs a warning that names the secret, and you set a new
+  value on the secrets screen.
+- **Read replica for ops center's reports (B-5196):** a read-only
+  `ReplicaRepo` and `ReadRepo` (replica first, falls back to the primary).
+  The change-failure report, step timings, `mcp_tool_usage`, the insight
+  replay and the project metrics panel read through it. Off until you set
+  `enable_read_replica: true` in the ops_center project's config and deploy.
+
 ## v1.1.30
 
 No migration. Builder and host should be updated together, as with every
