@@ -16,3 +16,11 @@ A Laravel project shipped nothing of its own: the console is its only path.
 
 Takes effect at each VM's next start. Tests first for the default table and
 the override.
+
+## Three modes (owner, 2026-12-23)
+
+"Off" for BEAM stacks also dropped kernel, start-script and crash output
+that exists only on the console. `console_logs/1` now returns `:all`,
+`:system` (all but the app's own logger lines) or `:off`: phoenix/otp
+default to `:system`, every other stack to `:all`; `config["console_logs"]`
+("all"/"system"/"off", true/false) wins.
