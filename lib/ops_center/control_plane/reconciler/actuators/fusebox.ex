@@ -68,6 +68,7 @@ defmodule OpsCenter.ControlPlane.Reconciler.Actuators.Fusebox do
 
   alias OpsCenter.Ash.SafeRead
   alias OpsCenter.ControlPlane.HostCapacity
+  alias OpsCenter.ControlPlane.NetworkPoolPlanner
   alias OpsCenter.ControlPlane.Placements
   alias OpsCenter.ControlPlane.Secrets
   alias OpsCenter.Domain.BuildArtifact
@@ -351,27 +352,122 @@ defmodule OpsCenter.ControlPlane.Reconciler.Actuators.Fusebox do
   fix (give the placement a pool) rather than a thing to guess. Public so the
   policy is unit-testable without a live Fusebox node.
   """
-  def resolve_vm_ip(project, server, artifact_hash, placement_name) do
-    case resolve_pool_ip(project.id, server.id, artifact_hash, placement_name) do
+  def resolve_vm_ip(project, server, artifact_hash, placement_name, opts \\ []) do
+    case resolve_pool_ip_ensuring(project, server, artifact_hash, placement_name, opts) do
       {:ok, ip} ->
         {:ok, ip}
 
+      # B-37: the pool could not be ensured (carve error, timeout, the task
+      # crashed). Fail closed; never guess with the static vm_ip here.
+      {:error, {:ensure_failed, _}} ->
+        {:error, :no_ip}
+
       {:error, reason} ->
-        case project.vm_ip do
-          ip when is_binary(ip) and ip != "" ->
-            Logger.info(
-              "Actuators.Fusebox pool IP unavailable project=#{slug(project)} server=#{name(server)} reason=#{inspect(reason)} — using static vm_ip=#{ip}"
-            )
+        static_fallback(project, server, reason)
+    end
+  end
 
-            {:ok, ip}
+  # B-37: a server added to `target_servers` after provisioning has no pool until
+  # the hourly NetworkPoolBackstop runs, yet the reconciler starts its VM at once.
+  # Ensure that one (project, server) pool here, where the address is needed, so
+  # every path that places a VM (UI, MCP, composition) is covered.
+  #
+  # It runs OUTSIDE the dispatch transaction (Secrets.outside_transaction, as
+  # B-16/B-34), on its own connection, so the new pool commits at once and the
+  # carve lock (NetworkPoolPlanner) is held only for the carve. Self-deadlock
+  # check: nothing earlier in a dispatch writes or row-locks
+  # server_network_pools, placements or projects (the pre-steps are artifact,
+  # node and plain reads), and the dispatch's own advisory lock has another key.
+  #
+  # `opts[:ensure_pool]`: true (default), false (skip: the static-fallback
+  # tests), or a 0-arity function standing in for the ensure (tests).
+  defp resolve_pool_ip_ensuring(project, server, artifact_hash, placement_name, opts) do
+    case resolve_pool_ip(project.id, server.id, artifact_hash, placement_name) do
+      {:error, :no_pool} = no_pool ->
+        case ensure_fun(project, server, Keyword.get(opts, :ensure_pool, true)) do
+          nil ->
+            no_pool
 
-          _ ->
-            Logger.error(
-              "Actuators.Fusebox no pool IP and no static vm_ip project=#{slug(project)} server=#{name(server)} reason=#{inspect(reason)} — failing closed (:no_ip) to avoid an unreserved self-derive (B-463)"
-            )
+          fun ->
+            own_txn = OpsCenter.Repo.in_transaction?() and Secrets.boot_token_own_transaction?()
 
-            {:error, :no_ip}
+            case Secrets.outside_transaction(fun) do
+              {:ok, result} ->
+                Logger.info(
+                  "Actuators.Fusebox ensured pool project=#{slug(project)} server=#{name(server)} result=#{inspect(result)} own_txn=#{own_txn} (B-37)"
+                )
+
+                resolve_pool_ip(project.id, server.id, artifact_hash, placement_name)
+
+              other ->
+                Logger.error(
+                  "Actuators.Fusebox could not ensure a pool project=#{slug(project)} server=#{name(server)} result=#{inspect(other)} own_txn=#{own_txn} — failing closed (:no_ip) (B-37)"
+                )
+
+                {:error, {:ensure_failed, other}}
+            end
         end
+
+      other ->
+        other
+    end
+  end
+
+  defp ensure_fun(_project, _server, false), do: nil
+  defp ensure_fun(_project, _server, fun) when is_function(fun, 0), do: fun
+
+  defp ensure_fun(project, server, _true), do: fn -> NetworkPoolPlanner.ensure_pool_for(project.id, server.id) end
+
+  # B-079/B-463 fallback to the project's own static vm_ip, now only when that
+  # address is on THIS server's fc-bridge /24 (B-37): an address from another
+  # server's subnet can never be reached through this host's gateway.
+  defp static_fallback(project, server, reason) do
+    ip = project.vm_ip
+
+    cond do
+      is_binary(ip) and ip != "" and in_server_subnet?(ip, server) ->
+        Logger.info(
+          "Actuators.Fusebox pool IP unavailable project=#{slug(project)} server=#{name(server)} reason=#{inspect(reason)} — using static vm_ip=#{ip}"
+        )
+
+        {:ok, ip}
+
+      is_binary(ip) and ip != "" ->
+        Logger.error(
+          "Actuators.Fusebox no pool IP and static vm_ip=#{ip} is outside #{name(server)}'s fc-bridge subnet project=#{slug(project)} reason=#{inspect(reason)} — failing closed (:no_ip) (B-37)"
+        )
+
+        {:error, :no_ip}
+
+      true ->
+        Logger.error(
+          "Actuators.Fusebox no pool IP and no static vm_ip project=#{slug(project)} server=#{name(server)} reason=#{inspect(reason)} — failing closed (:no_ip) to avoid an unreserved self-derive (B-463)"
+        )
+
+        {:error, :no_ip}
+    end
+  end
+
+  defp in_server_subnet?(ip, server) do
+    case Topology.fc_bridge_subnet(name(server)) do
+      subnet when is_binary(subnet) -> same_slash24?(ip, subnet)
+      _ -> false
+    end
+  end
+
+  # The fc-bridge is a /24 per server: Topology.fc_bridge_subnet/1 returns only
+  # the network address (172.20.N.0), and NetworkPoolPlanner carves every pool
+  # inside `subnet .. subnet + 255` on the same assumption. If the bridge prefix
+  # ever becomes configurable, derive it here instead (B-37). Anything that is
+  # not a well-formed IPv4 address is never "in subnet".
+  @fc_bridge_prefix_len 24
+
+  defp same_slash24?(ip, subnet) do
+    with {:ok, {a1, a2, a3, _}} <- :inet.parse_ipv4strict_address(String.to_charlist(ip)),
+         {:ok, {b1, b2, b3, 0}} <- :inet.parse_ipv4strict_address(String.to_charlist(subnet)) do
+      @fc_bridge_prefix_len == 24 and {a1, a2, a3} == {b1, b2, b3}
+    else
+      _ -> false
     end
   end
 

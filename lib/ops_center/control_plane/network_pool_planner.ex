@@ -91,13 +91,17 @@ defmodule OpsCenter.ControlPlane.NetworkPoolPlanner do
   # (see the sizing table in @moduledoc).
   import Bitwise
 
+  alias Ecto.Adapters.SQL
   alias OpsCenter.ControlPlane.Composition
   alias OpsCenter.Domain.Placement
   alias OpsCenter.Domain.Project
   alias OpsCenter.Domain.ReplicaState
   alias OpsCenter.Domain.Server
   alias OpsCenter.Domain.ServerNetworkPool
+  alias OpsCenter.Repo
   alias OpsCenter.Topology
+
+  # --- Pure sizing helpers -------------------------------------------------
 
   # B-798: raised 6 -> 14 on 2026-07-29. See "Why 14 and not 16" in @moduledoc —
   # this is not a freely tunable number, and 16 makes allocation fail.
@@ -110,8 +114,6 @@ defmodule OpsCenter.ControlPlane.NetworkPoolPlanner do
   # nor the behaviour.) A /26 (62 usable) is the largest we ever hand a single
   # (project, server).
   @prefixes [29, 28, 27, 26]
-
-  # --- Pure sizing helpers -------------------------------------------------
 
   @doc "Usable IPs in a prefix (`2^(32-prefix) - 2`, excluding network + broadcast)."
   @spec usable_for(pos_integer()) :: pos_integer()
@@ -167,7 +169,10 @@ defmodule OpsCenter.ControlPlane.NetworkPoolPlanner do
   @spec reconcile_all(keyword()) :: {:ok, [tuple()]} | {:error, term()}
   def reconcile_all(opts \\ []) do
     dry_run? = Keyword.get(opts, :dry_run, false)
+    with_carve_lock(fn -> do_reconcile_all(dry_run?) end)
+  end
 
+  defp do_reconcile_all(dry_run?) do
     # B-798: `read_all(ReplicaState)` is inside the `with` DELIBERATELY, so a
     # failed read aborts the whole reconcile rather than carving blind. Occupancy
     # is a safety input: without it the planner can place a block over an address
@@ -200,6 +205,73 @@ defmodule OpsCenter.ControlPlane.NetworkPoolPlanner do
         end)
 
       {:ok, Enum.reverse(results)}
+    end
+  end
+
+  @doc """
+  B-37: ensure the pool for exactly one `(project, server)`, with the same reads,
+  sizing, carving and occupancy rules as `reconcile_all/1` (all pools, reserved
+  static IPs, live VM addresses: B-798). Idempotent.
+
+  For the actuator: a server added to `target_servers` after provisioning has no
+  pool until the hourly backstop, but its VM is started at once.
+
+  Returns `{:ok, {action, description}}` or `{:error, reason}`.
+  """
+  @spec ensure_pool_for(Ecto.UUID.t(), Ecto.UUID.t()) :: {:ok, tuple()} | {:error, term()}
+  def ensure_pool_for(project_id, server_id) do
+    with_carve_lock(fn -> do_ensure_pool_for(project_id, server_id) end)
+  end
+
+  defp do_ensure_pool_for(project_id, server_id) do
+    with {:ok, projects} <- read_all(Project),
+         {:ok, servers} <- read_all(Server),
+         {:ok, pools} <- read_all(ServerNetworkPool),
+         {:ok, placements} <- read_all(Placement),
+         {:ok, replicas} <- read_all(ReplicaState),
+         %{} = project <-
+           Enum.find(projects, &(&1.id == project_id)) || {:error, :project_not_found},
+         %{} = server <- Enum.find(servers, &(&1.id == server_id)) || {:error, :server_not_found},
+         true <- provisionable?(project) || {:error, :not_provisionable} do
+      placements_for = Enum.filter(placements, &(&1.project_id == project.id))
+
+      case ensure_pool(
+             project,
+             server,
+             placements_for,
+             pools,
+             projects,
+             false,
+             live_ips_by_server(replicas)
+           ) do
+        {{action, _} = result, _pools} when action in [:created, :widened, :unchanged] ->
+          {:ok, result}
+
+        {{_action, desc}, _pools} ->
+          {:error, desc}
+      end
+    end
+  end
+
+  # B-37: one transaction-scoped advisory lock serializes every carve (the hourly
+  # backstop, an actuator's on-demand ensure, a second dispatch). Without it two
+  # carvers read the same free block and both create it: unique_per_replica only
+  # covers (project_id, server_id), so blocks of different projects could
+  # overlap. The reads happen AFTER the lock, so each carver sees the other's
+  # committed pool. Transaction-scoped: released at commit on the same backend
+  # (PgBouncer transaction pooling, see Reconciler.Dispatch).
+  @carve_lock_key "network_pool_carve"
+
+  @doc false
+  def carve_lock_key, do: @carve_lock_key
+
+  defp with_carve_lock(fun) do
+    case Repo.transaction(fn ->
+           SQL.query!(Repo, "SELECT pg_advisory_xact_lock(hashtext($1::text))", [@carve_lock_key])
+           fun.()
+         end) do
+      {:ok, result} -> result
+      {:error, reason} -> {:error, reason}
     end
   end
 

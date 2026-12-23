@@ -143,12 +143,92 @@ defmodule OpsCenter.ControlPlane.Reconciler.Actuators.FuseboxTest do
       assert ip in NetworkPool.pool_candidates("172.20.4.16", 6)
     end
 
-    test "falls back to the static vm_ip when there is no pool" do
+    test "B-37: a server with no pool gets one on demand, and an address in its own /24" do
+      # Shimbu 2026-12-23: server2 was added to target_servers after provisioning,
+      # so no pool existed until the hourly backstop. The VM must not wait for it.
+      project =
+        Factory.create!(:project, %{
+          slug: "ip-late-#{int()}",
+          vm_ip: "172.20.1.21",
+          target_servers: ["server1", "server2"]
+        })
+
+      server = Factory.create!(:server, %{name: "server2"})
+
+      assert {:ok, ip} = FuseboxActuator.resolve_vm_ip(project, server, "art-abc", "default")
+      assert String.starts_with?(ip, "172.20.2.")
+      refute ip == "172.20.2.1"
+
+      assert {:ok, pool} =
+               OpsCenter.Domain.ServerNetworkPool.for_replica(project.id, server.id, authorize?: false)
+
+      assert ip in NetworkPool.pool_candidates(pool.base_ip, pool.pool_size)
+    end
+
+    test "B-37: a static vm_ip from another server's /24 is never used: fail closed" do
+      project = Factory.create!(:project, %{slug: "ip-foreign-#{int()}", vm_ip: "172.20.1.21"})
+      server = Factory.create!(:server, %{name: "server2"})
+
+      assert {:error, :no_ip} =
+               FuseboxActuator.resolve_vm_ip(project, server, "art-abc", "default", ensure_pool: false)
+    end
+
+    test "B-37: the on-demand ensure runs outside the caller's (dispatch) transaction" do
+      previous = Application.get_env(:ops_center, :boot_token_own_transaction)
+      Application.put_env(:ops_center, :boot_token_own_transaction, true)
+      on_exit(fn -> Application.put_env(:ops_center, :boot_token_own_transaction, previous) end)
+
+      project = Factory.create!(:project, %{slug: "ip-own-txn-#{int()}", vm_ip: nil})
+      server = Factory.create!(:server, %{name: "server4"})
+      test_pid = self()
+
+      ensure = fn ->
+        send(test_pid, {:ensure_ran_in, self()})
+        {:error, :stop_here}
+      end
+
+      OpsCenter.Repo.transaction(fn ->
+        FuseboxActuator.resolve_vm_ip(project, server, "art-abc", "default", ensure_pool: ensure)
+      end)
+
+      assert_received {:ensure_ran_in, pid}
+      refute pid == test_pid, "the ensure ran inside the caller's transaction (same process)"
+    end
+
+    for failure <- [
+          {:error, :timeout},
+          {:error, {:boot_token_insert, :killed}},
+          {:error, "no free /28 block"}
+        ] do
+      test "B-37: an ensure that fails (#{inspect(failure)}) fails closed, never the static vm_ip" do
+        # Same-subnet static vm_ip present: the old code would have used it.
+        project = Factory.create!(:project, %{slug: "ip-ens-fail-#{int()}", vm_ip: "172.20.4.99"})
+        server = Factory.create!(:server, %{name: "server4"})
+        failure = unquote(Macro.escape(failure))
+
+        assert {:error, :no_ip} =
+                 FuseboxActuator.resolve_vm_ip(project, server, "art-abc", "default", ensure_pool: fn -> failure end)
+      end
+    end
+
+    test "B-37: subnet check is strict about the address form" do
+      server = Factory.create!(:server, %{name: "server4"})
+
+      for bad <- ["172.20.4", "172.20.4.999", "not-an-ip", "172.20.40.9"] do
+        project = Factory.create!(:project, %{slug: "ip-bad-#{int()}", vm_ip: bad})
+
+        assert {:error, :no_ip} =
+                 FuseboxActuator.resolve_vm_ip(project, server, "art-abc", "default", ensure_pool: false),
+               "#{bad} was accepted as in server4's /24"
+      end
+    end
+
+    test "falls back to a static vm_ip in the server's own /24 when no pool can be had" do
       project = Factory.create!(:project, %{slug: "ip-static-#{int()}", vm_ip: "172.20.4.99"})
       server = Factory.create!(:server, %{name: "server4"})
 
       assert {:ok, "172.20.4.99"} =
-               FuseboxActuator.resolve_vm_ip(project, server, "art-abc", "default")
+               FuseboxActuator.resolve_vm_ip(project, server, "art-abc", "default", ensure_pool: false)
     end
 
     test "fails closed with :no_ip when there is neither a pool nor a static vm_ip" do
@@ -158,7 +238,7 @@ defmodule OpsCenter.ControlPlane.Reconciler.Actuators.FuseboxTest do
       server = Factory.create!(:server, %{name: "server4"})
 
       assert {:error, :no_ip} =
-               FuseboxActuator.resolve_vm_ip(project, server, "art-abc", "default")
+               FuseboxActuator.resolve_vm_ip(project, server, "art-abc", "default", ensure_pool: false)
     end
   end
 
