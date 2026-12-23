@@ -58,3 +58,23 @@ data.
 - Uploaded files: test keeps its own.
 - Views, routines and triggers in the app database are not swapped in the
   first version; the refresh refuses a database that has them.
+
+## Decisions during the build
+
+- **Driver behaviour.** The database work sits behind `RefreshDb`, implemented by
+  `MariaDBRefresh`. The unit tests pin the order of the steps, the refusals and
+  the cleanup with a fake that records every call. An `external_containers` test
+  runs a whole refresh against MariaDB 11.
+- **Coverage is checked twice.** It is checked once when the refresh is filed
+  (against live's schema) and again after the load (against the schema actually
+  dumped). A column added in between stops the refresh before any rule runs.
+- **Refresh writes replicate.** `sql_log_bin = 0` was dropped. A replica that
+  missed the load but saw the updates or the swap would stop replicating, and
+  replicas already hold live's data.
+- **Own worker.** `RefreshWorker` runs every minute and is unique, so a
+  long-running dump doesn't hold up go-live and promote.
+- **Recycle goes through `FleetControl.recycle/2`.** When it is refused
+  (cooldown, no healthy peer), the one-shot migration request stays set and the
+  migrations run on test's next VM start. The outcome says which happened.
+- **Events are refused too,** along with views, routines and triggers. The dump
+  skips all four.

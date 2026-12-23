@@ -188,6 +188,10 @@ defmodule OpsCenter.Environments.Refresh do
 
   # --- execute -----------------------------------------------------------------
 
+  # sobelow_skip ["Traversal.FileModule"]
+  #
+  # The dump path is System.tmp_dir!/0 plus a System.unique_integer/1; no
+  # request or proposal field reaches it.
   @doc "Run the refresh now (the approval was checked by the caller)."
   @spec execute(map(), map(), keyword()) :: {:ok, String.t()} | {:error, String.t()}
   def execute(test, live, opts \\ []) do
@@ -217,6 +221,10 @@ defmodule OpsCenter.Environments.Refresh do
     end
   end
 
+  # sobelow_skip ["Traversal.FileModule"]
+  #
+  # The dump path is System.tmp_dir!/0 plus a System.unique_integer/1; no
+  # request or proposal field reaches it.
   # Everything between creating the scratch database and the swap. Any
   # failure drops it; so does success (by then it is empty).
   defp in_scratch(db, dst, scratch, path, rules, on_verified) do
@@ -275,6 +283,10 @@ defmodule OpsCenter.Environments.Refresh do
     end
   end
 
+  # sobelow_skip ["Traversal.FileModule"]
+  #
+  # The dump path is System.tmp_dir!/0 plus a System.unique_integer/1; no
+  # request or proposal field reaches it.
   defp secure_file(path) do
     with :ok <- File.write(path, "", [:exclusive]), do: File.chmod(path, 0o600)
   end
