@@ -105,7 +105,35 @@ frontend ft_https
     # reads as `remote_ip` (example_app trusts it), stepping around every IP-based
     # rate limit. Deleted unless the TCP peer is a Cloudflare edge.
     http-request del-header CF-Connecting-IP unless { src -f {{ haproxy_cloudflare_ips_file }} }
-{% for denied in haproxy_edge_denied_paths | default(['/metrics']) %}
+{% if haproxy_internal_api_fleet_only | default(true) %}
+{%   set haproxy_internal_api_sources = ['127.0.0.1'] %}
+{%   for h in (groups | default({})).get('all', []) %}
+{%     set hv = hostvars[h] %}
+{%     if hv.ansible_host is defined and hv.ansible_host is match('^[0-9.:a-fA-F]+$') %}
+{%       set _ = haproxy_internal_api_sources.append(hv.ansible_host) %}
+{%     endif %}
+{%     if hv.fc_bridge_subnet is defined %}
+{%       set _ = haproxy_internal_api_sources.append(hv.fc_bridge_subnet) %}
+{%     endif %}
+{%   endfor %}
+{%   if nftables_mesh_cidr is defined %}
+{%     set _ = haproxy_internal_api_sources.append(nftables_mesh_cidr) %}
+{%   endif %}
+{%   set haproxy_internal_api_sources = (haproxy_internal_api_sources + (haproxy_internal_api_extra_sources | default([]))) | unique %}
+
+    # /api/internal answers to a bearer every host and guest holds. Its callers
+    # are all fleet machines: hosts from their own address (ansible_host), guests
+    # from their VM bridge (fc_bridge_subnet) or the mesh (nftables_mesh_cidr).
+    # Anyone else gets a 404, whatever bearer they send, so a leaked bearer is
+    # useless from outside. Derived from the inventory: a new host is allowed
+    # when it joins it. Behind a proxy that hides the client address (e.g.
+    # Cloudflare), add its ranges to haproxy_internal_api_extra_sources or turn
+    # haproxy_internal_api_fleet_only off.
+    acl is_internal_api path_beg /api/internal/
+    acl fleet_src src {{ haproxy_internal_api_sources | join(' ') }}
+    http-request deny deny_status 404 if is_internal_api !fleet_src
+{% endif %}
+{% for denied in haproxy_edge_denied_paths | default(['/metrics', '/runtime-upgrade']) %}
 
     # Internal-only path {{ denied }}: never served through the public edge.
     # 2026-11-29 every app mounting OpsCenter.Runtime.MetricsPlug answered /metrics to

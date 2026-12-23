@@ -37,15 +37,11 @@
     patroni_scope: "ops_infra"
     patroni_raft_port: 5010
     wireguard_port: 51820
-    # The core servers this witness peers + votes alongside (public WG identities).
-    # B-168: updated server1/server2 → server4/server5 after the 2026-06 server
-    # refresh. The old hardcoded s1/s2 list is why re-running this playbook used to
-    # "clobber" the live mesh (it would re-render server3's wg0.conf/raft with the
-    # dead boxes and drop the hand-added server4/5 peers). Keep this in lockstep
-    # with the production inventory's live core servers.
-    raft_core_servers:
-      - { name: server4, wireguard_ip: "10.80.4.1", public_key: "kcqnkq0gGVcLStf7mi+a/jrwbl+lfjDkAVv2caSY+Wk=", endpoint: "203.0.113.14:51820" }
-      - { name: server5, wireguard_ip: "10.80.5.1", public_key: "aVKPPtDnvl+IEmy0FSr4eKPxCucIUm+AybF/BzBBtTc=", endpoint: "203.0.113.15:51820" }
+    # The core servers this witness peers + votes alongside: the inventory's
+    # compute hosts, with their wireguard_ip, wireguard_public_key and
+    # ansible_host. Derived, not hand-kept: a hand-kept list went stale after a
+    # server refresh and clobbered the live mesh when re-run (B-168).
+    raft_core_servers: "{{ groups['compute'] | map('extract', hostvars) | list }}"
 
   tasks:
     - name: Install witness packages
@@ -117,11 +113,11 @@
           PrivateKey = {{ witness_wg_private_key }}
           {% for s in raft_core_servers %}
 
-          # Peer: {{ s.name }}
+          # Peer: {{ s.inventory_hostname }}
           [Peer]
-          PublicKey = {{ s.public_key }}
+          PublicKey = {{ s.wireguard_public_key }}
           AllowedIPs = {{ s.wireguard_ip }}/32
-          Endpoint = {{ s.endpoint }}
+          Endpoint = {{ s.ansible_host }}:{{ wireguard_port }}
           PersistentKeepalive = 25
           {% endfor %}
       notify: Sync wireguard

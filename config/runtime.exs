@@ -997,6 +997,12 @@ if config_env() == :prod do
          :internal_api_token,
          System.get_env("INTERNAL_API_TOKEN")
 
+  # The previous shared bearer, accepted alongside the current one only while a
+  # rotation is under way (VerifyInternalToken). Unset otherwise.
+  config :ops_center,
+         :internal_api_token_previous,
+         System.get_env("INTERNAL_API_TOKEN_PREVIOUS")
+
   config :ops_center, :managed_unit_converger_mode, managed_unit_converger_mode
 
   # B-637: force-reap bound for a `:drain_when_idle` swap awaiting drain_safe
