@@ -435,6 +435,8 @@ defmodule OpsCenter.Infrastructure.GitHubProvisioner do
     end
   end
 
+  # ── Private ──────────────────────────────────────────────────────────
+
   defp load_github_token do
     load_secret("github", "access_token")
   end
@@ -458,8 +460,6 @@ defmodule OpsCenter.Infrastructure.GitHubProvisioner do
 
     # Format private key as OpenSSH PEM
     private_key_pem = encode_openssh_private_key(pub, priv)
-
-    # ── Private ──────────────────────────────────────────────────────────
 
     # Format public key as OpenSSH format: "ssh-ed25519 <base64-blob>"
     public_key_openssh = encode_openssh_public_key(pub)
@@ -644,6 +644,8 @@ defmodule OpsCenter.Infrastructure.GitHubProvisioner do
     end
   end
 
+  # ── coding-agent service write-access provisioning (B-468) ─────────────────────
+
   @doc """
   Default target-repo map for coding-agent service write access (`slug => "owner/repo"`).
   """
@@ -685,8 +687,6 @@ defmodule OpsCenter.Infrastructure.GitHubProvisioner do
   usable secret) are pruned before a fresh one is minted, so duplicates can't
   accumulate.
   """
-
-  # ── coding-agent service write-access provisioning (B-468) ─────────────────────
 
   def provision_agent_write_access(opts \\ []) do
     target_repos = Keyword.get(opts, :repos, agent_target_repos_all())
