@@ -165,6 +165,10 @@ haproxy_domains_map: /etc/haproxy/domains.map
 # `*.llf.sh` / `*.other.example.org` subdomains. Runtime-populated by ops_center
 # (B-604) alongside the exact map.
 haproxy_domains_wildcard_map: /etc/haproxy/domains-wildcard.map
+# B-13: add-on path mounts without the static edge. Renders the mount block
+# and deploys paths.map on the file-model edge; ops_center fills the map when
+# ADDON_EDGE_MOUNTS=true. The static edge always has them.
+haproxy_addon_mounts: false
 # B-5061: add-on path mounts on core's host (`<host><mount>/ be_<project>`,
 # e.g. /agents). Runtime-populated by ops_center; empty means no mounts.
 haproxy_paths_map: /etc/haproxy/paths.map

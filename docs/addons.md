@@ -85,7 +85,17 @@ By default that is the endpoint's own host.
 
 Ops center keeps `/etc/haproxy/paths.map` current on every edge over the
 stats socket, with no reload. Disabling or deleting an add-on removes its
-entry. This needs the static edge (`haproxy_static_edge`).
+entry. This needs either the static edge (`haproxy_static_edge`) or, on the
+file-model edge, `haproxy_addon_mounts: true` in the HAProxy role (B-13),
+plus `ADDON_EDGE_MOUNTS=true` on ops center.
+
+An add-on proposes its mount and links in its manifest (`mount_path`, `nav`);
+the admin decides whether it is mounted by naming the project that serves it
+(`edge_project`) on the add-ons screen. Ops center mounts it only while it is
+healthy and its `mount_path` is one segment that none of ops center's own
+pages use. The add-ons screen shows "mounted at /x" or the reason it is not.
+With mounts on, the sidebar shows an add-on's links only while its mount is
+live, so a dead mount never offers links that land on ops center's Not Found.
 
 On a mount, the edge:
 

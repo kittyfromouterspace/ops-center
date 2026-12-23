@@ -14,7 +14,7 @@ defmodule OpsCenterWeb.AddonsSettingsTest do
 
   setup do
     saved =
-      for key <- [:coding_agent_url, :coding_agent_token, :addon_http_opts],
+      for key <- [:coding_agent_url, :coding_agent_token, :addon_http_opts, :addon_edge_mounts],
           do: {key, Application.fetch_env(:ops_center, key)}
 
     Application.delete_env(:ops_center, :coding_agent_url)
@@ -138,5 +138,46 @@ defmodule OpsCenterWeb.AddonsSettingsTest do
     {:ok, view, _} = conn |> log_in_user(admin) |> live(~p"/dispatch-audit")
     assert has_element?(view, "#nav-addon-agents", "Agents")
     assert has_element?(view, ~s(#nav-addon-agents a[href="/agents/runs"]), "Executions")
+  end
+
+  # B-13: the row says where the add-on is mounted, or why its links are not
+  # served.
+  describe "mount status" do
+    defp register!(admin, edge_project) do
+      {:ok, _} =
+        Addons.create(
+          %{
+            slug: "agents",
+            name: "Agents",
+            base_url: "http://agents.test",
+            token: "t",
+            edge_project: edge_project
+          },
+          admin
+        )
+
+      :ok = Addons.refresh()
+    end
+
+    test "mounted", %{conn: conn, admin: admin} do
+      Application.put_env(:ops_center, :addon_edge_mounts, true)
+      register!(admin, "agents_addon")
+      view = open_tab(conn, admin)
+      assert has_element?(view, "#addon-agents-mount", "mounted at /agents")
+    end
+
+    test "no edge project", %{conn: conn, admin: admin} do
+      Application.put_env(:ops_center, :addon_edge_mounts, true)
+      register!(admin, nil)
+      view = open_tab(conn, admin)
+      assert has_element?(view, "#addon-agents-mount", "not mounted: no edge project")
+    end
+
+    test "mounts off", %{conn: conn, admin: admin} do
+      Application.put_env(:ops_center, :addon_edge_mounts, false)
+      register!(admin, "agents_addon")
+      view = open_tab(conn, admin)
+      assert has_element?(view, "#addon-agents-mount", "edge mounts are off")
+    end
   end
 end

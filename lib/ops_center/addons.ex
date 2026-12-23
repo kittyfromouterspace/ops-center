@@ -249,26 +249,60 @@ defmodule OpsCenter.Addons do
   """
   @spec edge_entries() :: [{String.t(), String.t()}]
   def edge_entries do
-    if Application.get_env(:ops_center, :addon_edge_mounts, false) do
-      status = status()
+    status = status()
 
-      for entry <- list(),
-          project = entry[:edge_project],
-          is_binary(project),
-          %{status: :healthy, manifest: %{mount_path: mount}} <- [status[entry.slug]],
-          mountable?(mount),
-          host <- mount_hosts(),
-          do: {host <> mount <> "/", "be_" <> project}
-    else
-      []
+    for entry <- list(),
+        {:mounted, mount} <- [mount_status(entry, status)],
+        host <- mount_hosts(),
+        do: {host <> mount <> "/", "be_" <> entry.edge_project}
+  end
+
+  @type mount_reason ::
+          :mounts_off | :not_healthy | :no_edge_project | :invalid_path | :path_taken
+
+  @doc """
+  B-13: whether an add-on's mount is live, or why not. With mounts off
+  (`:addon_edge_mounts`), nothing is mounted. Otherwise the add-on must be
+  healthy, name the project that serves it (`edge_project`, the admin's
+  choice), and declare a single-segment `mount_path` that no core route uses.
+  """
+  @spec mount_status(String.t() | entry()) ::
+          {:mounted, String.t()} | {:not_mounted, mount_reason()}
+  def mount_status(slug) when is_binary(slug) do
+    case Enum.find(all(), &(&1.slug == slug)) do
+      nil -> {:not_mounted, :not_healthy}
+      entry -> mount_status(entry, status())
     end
   end
 
-  defp mountable?("/" <> segment) do
-    segment =~ ~r/^[a-z0-9][a-z0-9_-]*$/ and segment not in core_segments()
+  def mount_status(%{} = entry), do: mount_status(entry, status())
+
+  defp mount_status(entry, status) do
+    cond do
+      not Application.get_env(:ops_center, :addon_edge_mounts, false) ->
+        {:not_mounted, :mounts_off}
+
+      not match?(%{status: :healthy}, status[entry.slug]) or not entry.enabled ->
+        {:not_mounted, :not_healthy}
+
+      not (is_binary(entry[:edge_project]) and entry[:edge_project] != "") ->
+        {:not_mounted, :no_edge_project}
+
+      true ->
+        mount = status[entry.slug].manifest.mount_path
+
+        cond do
+          not single_segment?(mount) -> {:not_mounted, :invalid_path}
+          core_segment?(mount) -> {:not_mounted, :path_taken}
+          true -> {:mounted, mount}
+        end
+    end
   end
 
-  defp mountable?(_), do: false
+  defp single_segment?("/" <> segment), do: segment =~ ~r/^[a-z0-9][a-z0-9_-]*$/
+  defp single_segment?(_), do: false
+
+  defp core_segment?("/" <> segment), do: segment in core_segments()
 
   # First path segments core's router serves: a mount there would shadow it.
   defp core_segments do
@@ -470,9 +504,21 @@ defmodule OpsCenter.Addons do
     for entry <- list(),
         %{status: :healthy, manifest: m} <- [cache[entry.slug]],
         :ui in m.capabilities,
+        routable?(entry, cache),
         items = for(i <- m.nav, rank >= @rank[i.min_role], do: item(m, i)),
         items != [] do
       %{slug: entry.slug, name: m.name, items: items}
+    end
+  end
+
+  # B-13: with mounts on, links only for a live mount (a dead mount's links
+  # land on core: Not Found). With mounts off, the operator routes the
+  # add-on's path some other way, so the links stay.
+  defp routable?(entry, cache) do
+    case mount_status(entry, cache) do
+      {:mounted, _} -> true
+      {:not_mounted, :mounts_off} -> true
+      _ -> false
     end
   end
 

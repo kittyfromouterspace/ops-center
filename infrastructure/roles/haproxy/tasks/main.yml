@@ -184,7 +184,8 @@
     group: fusebox
     mode: "0644"
     force: false  # never clobber the runtime-populated map on a re-run
-  when: haproxy_static_edge | default(false) | bool
+  # B-13: the file-model edge takes path mounts too (haproxy_addon_mounts).
+  when: (haproxy_static_edge | default(false) | bool) or (haproxy_addon_mounts | default(false) | bool)
   notify: Reload haproxy
 
 # The assembled /etc/haproxy/haproxy.cfg + the staging haproxy.cfg.pending

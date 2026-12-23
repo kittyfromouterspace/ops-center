@@ -324,6 +324,12 @@ defmodule OpsCenterWeb.SettingsLive do
                 <div :if={a[:edge_project]} class="opacity-60" title="edge backend serving the mount">
                   edge: be_{a.edge_project}
                 </div>
+                <div
+                  id={"addon-#{a.slug}-mount"}
+                  class={["mt-1", mount_class(Addons.mount_status(a))]}
+                >
+                  {mount_text(Addons.mount_status(a))}
+                </div>
               </td>
               <td>
                 <span class={["badge badge-sm", addon_state_class(addon_state(a, @addon_status))]}>
@@ -520,6 +526,21 @@ defmodule OpsCenterWeb.SettingsLive do
   defp addon_state(%{enabled: false}, _status), do: "disabled"
 
   defp addon_state(addon, status), do: to_string((status[addon.slug] || %{status: :unchecked}).status)
+
+  # B-13: where the add-on's links are served, or why they are not.
+  defp mount_text({:mounted, mount}), do: "mounted at #{mount}"
+  defp mount_text({:not_mounted, :mounts_off}), do: "edge mounts are off (ADDON_EDGE_MOUNTS)"
+  defp mount_text({:not_mounted, :no_edge_project}), do: "not mounted: no edge project"
+
+  defp mount_text({:not_mounted, :invalid_path}), do: "not mounted: its mount path must be one segment, like /agents"
+
+  defp mount_text({:not_mounted, :path_taken}), do: "not mounted: its mount path is one of ops center's own pages"
+
+  defp mount_text({:not_mounted, :not_healthy}), do: "not mounted: not healthy"
+
+  defp mount_class({:mounted, _}), do: "text-success"
+  defp mount_class({:not_mounted, :mounts_off}), do: "opacity-60"
+  defp mount_class(_), do: "text-warning"
 
   defp addon_state_class("healthy"), do: "badge-success"
   defp addon_state_class("unhealthy"), do: "badge-error"

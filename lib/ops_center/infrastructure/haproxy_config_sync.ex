@@ -109,29 +109,44 @@ defmodule OpsCenter.Infrastructure.HAProxyConfigSync do
   """
   @spec sync_domain_maps() :: :ok
   def sync_domain_maps do
-    if static_edge?() do
-      maps = desired_maps()
+    case desired_maps() do
+      [] ->
+        :ok
 
-      Enum.each(haproxy_edge_servers(), fn server_name ->
-        node = fusebox_node_for_server(server_name)
-        Enum.each(maps, fn {file, pairs} -> sync_one_map(node, server_name, file, pairs) end)
-      end)
+      maps ->
+        Enum.each(haproxy_edge_servers(), fn server_name ->
+          node = fusebox_node_for_server(server_name)
+          Enum.each(maps, fn {file, pairs} -> sync_one_map(node, server_name, file, pairs) end)
+        end)
     end
 
     :ok
   end
 
   @doc false
-  # Every runtime map the static edge routes with, and its desired pairs.
+  # Every runtime map the edge routes with, and its desired pairs. The static
+  # edge routes with all three. B-13: the file-model edge routes domains with
+  # fusebox's assembled ACLs, but still takes add-on path mounts from
+  # paths.map when `:addon_edge_mounts` is on (`haproxy_addon_mounts` in the
+  # role).
   @spec desired_maps() :: [{String.t(), [{String.t(), String.t()}]}]
   def desired_maps do
-    %{exact: exact, wildcard: wild} = global_map_pairs()
+    cond do
+      static_edge?() ->
+        %{exact: exact, wildcard: wild} = global_map_pairs()
 
-    [
-      {@map_file, exact},
-      {@wildcard_map_file, wild},
-      {@paths_map_file, OpsCenter.Addons.edge_entries()}
-    ]
+        [
+          {@map_file, exact},
+          {@wildcard_map_file, wild},
+          {@paths_map_file, OpsCenter.Addons.edge_entries()}
+        ]
+
+      Application.get_env(:ops_center, :addon_edge_mounts, false) ->
+        [{@paths_map_file, OpsCenter.Addons.edge_entries()}]
+
+      true ->
+        []
+    end
   end
 
   defp sync_one_map(node, server_name, file, pairs) do
