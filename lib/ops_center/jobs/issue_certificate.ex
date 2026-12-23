@@ -47,6 +47,27 @@ defmodule OpsCenter.Jobs.IssueCertificate do
   @impl Oban.Worker
   def timeout(_job), do: to_timeout(minute: 5)
 
+  @doc """
+  B-36: enqueue issuance for one name, skipping names http-01 cannot validate
+  (wildcards, `_` DNS helpers). Best-effort: a failed insert is logged.
+  """
+  @spec request(String.t(), String.t() | nil) :: :ok
+  def request(domain, slug) when is_binary(domain) do
+    if String.starts_with?(domain, ["*.", "_"]) or domain == "" do
+      :ok
+    else
+      case %{domain: domain, project_slug: slug} |> new() |> Oban.insert() do
+        {:ok, _} ->
+          :ok
+
+        {:error, reason} ->
+          Logger.warning("IssueCertificate: could not enqueue #{domain}: #{inspect(reason)}")
+      end
+
+      :ok
+    end
+  end
+
   # 2m30s, 10m, 22m30s, 40m, then the 1h cap — ~6h15m over 10 attempts.
   #
   # The coefficient is set by Let's Encrypt, not by taste: LE allows 5 FAILED

@@ -23,6 +23,14 @@ defmodule OpsCenter.Monitoring.TlsProbe do
   say. `:verify_none` means an already-expired certificate still yields its
   `not_after`, and the rule can report "expired 3 days ago" rather than a bare
   connection error.
+
+  ## B-36: the name is checked, the chain is not
+
+  A certificate that does not cover the name it was served for is reported as
+  `{:error, {:name_mismatch, names}}`, not as that certificate's expiry. HAProxy
+  serves its default certificate for a name it has none for; reading that
+  certificate's expiry as the tenant's recorded a healthy row for a site every
+  browser refused.
   """
 
   @connect_timeout_ms 10_000
@@ -47,8 +55,13 @@ defmodule OpsCenter.Monitoring.TlsProbe do
       {:ok, sock} ->
         result =
           case :ssl.peercert(sock) do
-            {:ok, der} -> from_der(der)
-            {:error, reason} -> {:error, {:peercert, reason}}
+            {:ok, der} ->
+              if covers?(der, domain),
+                do: from_der(der),
+                else: {:error, {:name_mismatch, names(der)}}
+
+            {:error, reason} ->
+              {:error, {:peercert, reason}}
           end
 
         :ssl.close(sock)
@@ -61,6 +74,35 @@ defmodule OpsCenter.Monitoring.TlsProbe do
     e -> {:error, {:exception, Exception.message(e)}}
   catch
     :exit, reason -> {:error, {:exit, reason}}
+  end
+
+  @doc """
+  Does the certificate (DER or `:otp` record) cover `domain`, wildcards included?
+  Pure, for tests (B-36).
+  """
+  @spec covers?(binary() | tuple(), String.t()) :: boolean()
+  def covers?(cert, domain) when is_binary(domain) do
+    :public_key.pkix_verify_hostname(otp(cert), [dns_id: String.to_charlist(domain)],
+      match_fun: :public_key.pkix_verify_hostname_match_fun(:https)
+    )
+  rescue
+    _ -> false
+  end
+
+  defp otp(der) when is_binary(der), do: :public_key.pkix_decode_cert(der, :otp)
+  defp otp(cert), do: cert
+
+  # The certificate's DNS names, for the error row only.
+  defp names(der) do
+    {:OTPCertificate, tbs, _, _} = otp(der)
+    exts = elem(tbs, 10)
+
+    case Enum.find(List.wrap(exts), &match?({:Extension, {2, 5, 29, 17}, _, _}, &1)) do
+      {:Extension, _, _, alt} -> for {:dNSName, n} <- alt, do: to_string(n)
+      _ -> []
+    end
+  rescue
+    _ -> []
   end
 
   @doc false
