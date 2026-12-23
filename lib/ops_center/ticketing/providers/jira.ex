@@ -10,6 +10,9 @@ defmodule OpsCenter.Ticketing.Providers.Jira do
     * `:ticketing_jira_projects` — `%{project_slug => "KEY"}` map
       (env `TICKET_JIRA_PROJECTS`, JSON)
     * `:ticketing_jira_default_project` — fallback project key
+    * `:ticketing_jira_issue_type` — issue type name for created issues
+      (env `TICKET_JIRA_ISSUE_TYPE`, default `"Task"`; Jira Cloud
+      rejects a create without one, B-28)
     * `:ticketing_jira_done_transitions` / `:ticketing_jira_close_transitions`
       — transition target names for shipped/superseded (defaults below)
 
@@ -32,6 +35,7 @@ defmodule OpsCenter.Ticketing.Providers.Jira do
       |> request("/rest/api/3/issue", %{
         "fields" => %{
           "project" => %{"key" => project_key},
+          "issuetype" => %{"name" => issue_type()},
           "summary" => item.title,
           "description" => text_to_adf(outbound_body(item))
         }
@@ -199,6 +203,13 @@ defmodule OpsCenter.Ticketing.Providers.Jira do
       is_binary(mapped) and mapped != "" -> {:ok, mapped}
       is_binary(fallback) and fallback != "" -> {:ok, fallback}
       true -> {:error, :no_jira_project_mapping}
+    end
+  end
+
+  defp issue_type do
+    case Application.get_env(:ops_center, :ticketing_jira_issue_type) do
+      name when is_binary(name) and name != "" -> name
+      _ -> "Task"
     end
   end
 
