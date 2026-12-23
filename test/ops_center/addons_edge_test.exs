@@ -183,18 +183,23 @@ defmodule OpsCenter.AddonsEdgeTest do
 
   # B-13: the file-model edge (no static edge) still syncs paths.map.
   describe "desired_maps/0 per edge mode" do
-    test "mounts on, file-model edge: only paths.map", %{admin: admin} do
+    # B-21: the cron deny map is synced on every edge model too.
+    test "mounts on, file-model edge: paths.map (and the cron deny map), no domain maps", %{
+      admin: admin
+    } do
       add!(admin)
       serve()
       :ok = Addons.refresh()
 
-      assert [{"/etc/haproxy/paths.map", paths}] = HAProxyConfigSync.desired_maps()
+      assert [{"/etc/haproxy/paths.map", paths}, {"/etc/haproxy/cron-deny.map", []}] =
+               HAProxyConfigSync.desired_maps()
+
       assert {"ops.example.test/agents/", "be_agents_addon"} in paths
     end
 
-    test "mounts off, file-model edge: nothing to sync" do
+    test "mounts off, file-model edge: only the (empty) cron deny map" do
       Application.put_env(:ops_center, :addon_edge_mounts, false)
-      assert HAProxyConfigSync.desired_maps() == []
+      assert HAProxyConfigSync.desired_maps() == [{"/etc/haproxy/cron-deny.map", []}]
     end
 
     test "static edge without mounts: the domain maps and an empty paths.map" do

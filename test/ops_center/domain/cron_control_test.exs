@@ -203,11 +203,9 @@ defmodule OpsCenter.Domain.CronControlTest do
     assert cron_named(p, "j").paused
     assert {:ok, _} = run(:resume_cron, %{project: p.slug, cron: "j"}, a)
     refute cron_named(p, "j").paused
+    actions = p |> audit() |> Enum.map(& &1.action_type) |> Enum.sort()
 
-    assert p |> audit() |> Enum.map(& &1.action_type) |> Enum.sort() == [
-             :cron_pause,
-             :cron_resume
-           ]
+    assert actions == [:cron_pause, :cron_resume]
   end
 
   test "delete_cron removes it and its runs; audited", %{admin: a, project: p} do

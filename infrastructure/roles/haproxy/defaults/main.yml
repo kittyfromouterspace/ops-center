@@ -186,6 +186,13 @@ haproxy_addon_mounts: false
 # B-5061: add-on path mounts on core's host (`<host><mount>/ be_<project>`,
 # e.g. /agents). Runtime-populated by ops_center; empty means no mounts.
 haproxy_paths_map: /etc/haproxy/paths.map
+# B-21: declared project cron paths (kind A, HTTP) are refused through the
+# public edge unless the cron is `public: true`. ops_center keeps the map
+# (`<host><path>/ cron:<slug>/<name>`) current over the stats socket; the
+# control plane's runner calls replicas directly, so this blocks nothing it
+# needs. Turn off only to debug the rule.
+haproxy_cron_deny: true
+haproxy_cron_deny_map: /etc/haproxy/cron-deny.map
 # Core's session cookie. Removed from every request to a mount, so an add-on
 # never receives core's session; a mount's response that sets it is refused
 # with 502 (B-5064), so an add-on cannot replace the user's core session.

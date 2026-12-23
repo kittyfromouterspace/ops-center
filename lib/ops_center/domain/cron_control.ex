@@ -109,6 +109,7 @@ defmodule OpsCenter.Domain.CronControl do
              {:ok, c} <- cron(p, input.arguments.cron) do
           audited(p, :cron_delete, "cron #{c.name}: delete", ctx.actor, fn ->
             Ash.destroy!(c, authorize?: false)
+            sync_edge()
             {:ok, "#{p.slug}: cron #{c.name} deleted"}
           end)
         end
@@ -169,8 +170,12 @@ defmodule OpsCenter.Domain.CronControl do
                ),
                authorize?: false
              ) do
-          {:ok, c} -> {:ok, describe_set(p, c, existing)}
-          {:error, e} -> {:error, "set_cron refused: #{Exception.message(e)}"}
+          {:ok, c} ->
+            sync_edge()
+            {:ok, describe_set(p, c, existing)}
+
+          {:error, e} ->
+            {:error, "set_cron refused: #{Exception.message(e)}"}
         end
       end)
     end
@@ -336,6 +341,15 @@ defmodule OpsCenter.Domain.CronControl do
       OperatorAction.update_outcome(row, outcome, String.slice(detail, 0, 500), authorize?: false)
 
     result
+  end
+
+  # B-21: a non-public cron path is refused by the public edge; push the deny
+  # map now rather than at the next deriver tick.
+  defp sync_edge do
+    if Application.get_env(:ops_center, :cron_edge_sync_on_change, true),
+      do: Task.start(fn -> OpsCenter.Infrastructure.HAProxyConfigSync.sync_domain_maps() end)
+
+    :ok
   end
 
   defp fmt(nil), do: "-"
