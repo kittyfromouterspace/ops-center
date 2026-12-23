@@ -71,4 +71,43 @@ defmodule OpsCenter.Jobs.ProvisionWorkerSecretsTest do
     assert {:error, {:undecryptable_secret, "db_password"}} =
              ProvisionWorker.ensure_project_secrets(@slug)
   end
+
+  # B-15: Phoenix's cookie store needs a secret_key_base of at least 64 bytes.
+  describe "secret_key_base length" do
+    test "a new project's key is at least 64 bytes" do
+      assert {:ok, %{secret_key_base: skb}} = ProvisionWorker.ensure_project_secrets(@slug)
+      assert byte_size(skb) >= 64
+    end
+
+    test "an existing too-short key is replaced; the other secrets are kept" do
+      short = String.duplicate("s", 43)
+      :ok = put_secret("secret_key_base", short)
+      :ok = put_secret("token_signing_secret", short)
+
+      assert {:ok, values} = ProvisionWorker.ensure_project_secrets(@slug)
+
+      assert byte_size(values.secret_key_base) >= 64
+      assert {:ok, stored} = OpsCenter.Vault.decrypt(secret("secret_key_base").encrypted_value)
+      assert stored == values.secret_key_base
+      # Only secret_key_base has a length rule; nothing else is rotated.
+      assert values.token_signing_secret == short
+
+      # The new key is kept on the next run.
+      assert {:ok, again} = ProvisionWorker.ensure_project_secrets(@slug)
+      assert again.secret_key_base == values.secret_key_base
+    end
+
+    test "an existing key of 64 bytes or more is kept" do
+      long = String.duplicate("k", 64)
+      :ok = put_secret("secret_key_base", long)
+      assert {:ok, %{secret_key_base: ^long}} = ProvisionWorker.ensure_project_secrets(@slug)
+    end
+  end
+
+  defp put_secret(key, value) do
+    case Secret.set_secret(@slug, key, value, "test", authorize?: false) do
+      :ok -> :ok
+      {:ok, _} -> :ok
+    end
+  end
 end

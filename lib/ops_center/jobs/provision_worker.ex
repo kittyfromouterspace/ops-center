@@ -299,7 +299,7 @@ defmodule OpsCenter.Jobs.ProvisionWorker do
 
   @secret_defs [
     {:db_password, "DB_PASSWORD", "Database password", :generate_secret},
-    {:secret_key_base, "SECRET_KEY_BASE", "Phoenix secret key base", :generate_secret},
+    {:secret_key_base, "SECRET_KEY_BASE", "Phoenix secret key base", :generate_secret_key_base},
     {:token_signing_secret, "TOKEN_SIGNING_SECRET", "Token signing secret", :generate_secret},
     {:cloak_key, "CLOAK_KEY", "Cloak encryption key", :generate_cloak_key},
     {:release_cookie, "RELEASE_COOKIE", "Erlang distribution cookie", :generate_release_cookie}
@@ -351,8 +351,13 @@ defmodule OpsCenter.Jobs.ProvisionWorker do
 
       {:ok, existing} ->
         case OpsCenter.Vault.decrypt(existing.encrypted_value) do
-          {:ok, value} when is_binary(value) -> {:ok, value}
-          _ -> {:error, {:undecryptable_secret, key}}
+          {:ok, value} when is_binary(value) ->
+            if too_short?(generator, value),
+              do: replace_short_secret(project_slug, key, description, generator),
+              else: {:ok, value}
+
+          _ ->
+            {:error, {:undecryptable_secret, key}}
         end
 
       {:error, reason} ->
@@ -390,12 +395,41 @@ defmodule OpsCenter.Jobs.ProvisionWorker do
     end
   end
 
+  # B-15: Phoenix's cookie session store refuses a secret_key_base under 64
+  # bytes and raises on every response that writes the session. Keys generated
+  # before the fix were 43 characters. Replacing one only invalidates sessions
+  # it could never have issued.
+  @min_secret_key_base 64
+
+  defp too_short?(:generate_secret_key_base, value), do: byte_size(value) < @min_secret_key_base
+  defp too_short?(_generator, _value), do: false
+
+  defp replace_short_secret(project_slug, key, description, generator) do
+    value = apply_generator(generator)
+
+    Logger.warning(
+      "ProvisionWorker: #{project_slug}/#{key} was shorter than #{@min_secret_key_base} bytes; replaced it (B-15)"
+    )
+
+    case Secret.set_secret(project_slug, key, value, "#{description} for #{project_slug}", authorize?: false) do
+      :ok -> {:ok, value}
+      {:ok, _} -> {:ok, value}
+      {:error, reason} -> {:error, {:secret_write_failed, key, reason}}
+    end
+  end
+
   defp apply_generator(:generate_secret), do: generate_secret()
+  defp apply_generator(:generate_secret_key_base), do: generate_secret_key_base()
   defp apply_generator(:generate_cloak_key), do: generate_cloak_key()
   defp apply_generator(:generate_release_cookie), do: generate_release_cookie()
 
   defp generate_secret do
     32 |> :crypto.strong_rand_bytes() |> Base.encode64(padding: false)
+  end
+
+  # 64 random bytes, 86 characters: above Phoenix's 64-byte minimum.
+  defp generate_secret_key_base do
+    64 |> :crypto.strong_rand_bytes() |> Base.encode64(padding: false)
   end
 
   defp generate_cloak_key do
