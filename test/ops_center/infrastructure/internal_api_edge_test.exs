@@ -38,6 +38,68 @@ defmodule OpsCenter.Infrastructure.InternalApiEdgeTest do
     assert template =~ "nftables_mesh_cidr"
   end
 
+  # Renders only the source-derivation block, with a shim for Ansible's
+  # `match` test, so the list the edge would enforce is checked, not the text.
+  @render_sources ~S"""
+  import json, re, sys, jinja2
+  tmpl, ctx = sys.argv[1], json.loads(sys.argv[2])
+  src = open(tmpl).read()
+  start = src.index("{%   set haproxy_internal_api_sources = ['127.0.0.1'] %}")
+  end = src.index("| unique %}", start) + len("| unique %}")
+  env = jinja2.Environment()
+  env.tests["match"] = lambda v, p: re.match(p, str(v)) is not None
+  block = src[start:end] + "{{ haproxy_internal_api_sources | join(' ') }}"
+  print(env.from_string(block).render(**ctx).strip())
+  """
+
+  @jinja? System.find_executable("python3") != nil and
+            match?({_, 0}, System.cmd("python3", ["-c", "import jinja2"], stderr_to_stdout: true))
+
+  defp rendered_sources(ctx) do
+    {out, 0} = System.cmd("python3", ["-c", @render_sources, @template, Jason.encode!(ctx)])
+    out |> String.trim() |> String.split(" ")
+  end
+
+  @tag skip: if(@jinja?, do: false, else: "python3 with jinja2 is missing")
+  test "a host's floating IP is a fleet source; an empty or missing one adds nothing" do
+    sources =
+      rendered_sources(%{
+        groups: %{all: ["a", "b", "c", "d"]},
+        hostvars: %{
+          a: %{
+            ansible_host: "192.0.2.10",
+            fc_bridge_subnet: "172.20.1.0/24",
+            floating_ip: "198.51.100.1"
+          },
+          b: %{
+            ansible_host: "192.0.2.11",
+            fc_bridge_subnet: "172.20.2.0/24",
+            floating_ip: "198.51.100.2"
+          },
+          c: %{ansible_host: "192.0.2.12", floating_ip: ""},
+          d: %{ansible_host: "192.0.2.10"}
+        },
+        nftables_mesh_cidr: "10.80.0.0/16",
+        haproxy_internal_api_extra_sources: ["203.0.113.0/24", "198.51.100.1"]
+      })
+
+    assert Enum.sort(sources) ==
+             Enum.sort([
+               "127.0.0.1",
+               "192.0.2.10",
+               "172.20.1.0/24",
+               "198.51.100.1",
+               "192.0.2.11",
+               "172.20.2.0/24",
+               "198.51.100.2",
+               "192.0.2.12",
+               "10.80.0.0/16",
+               "203.0.113.0/24"
+             ])
+
+    refute "" in sources
+  end
+
   test "the rule is on by default and can be switched off for proxied setups" do
     assert File.read!(@defaults) =~ ~r/^haproxy_internal_api_fleet_only: true$/m
   end

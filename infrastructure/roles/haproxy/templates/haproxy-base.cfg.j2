@@ -115,6 +115,10 @@ frontend ft_https
 {%     if hv.fc_bridge_subnet is defined %}
 {%       set _ = haproxy_internal_api_sources.append(hv.fc_bridge_subnet) %}
 {%     endif %}
+{#     A provider failover IP the host holds: its outbound calls may come from it. #}
+{%     if hv.floating_ip is defined and hv.floating_ip %}
+{%       set _ = haproxy_internal_api_sources.append(hv.floating_ip) %}
+{%     endif %}
 {%   endfor %}
 {%   if nftables_mesh_cidr is defined %}
 {%     set _ = haproxy_internal_api_sources.append(nftables_mesh_cidr) %}
