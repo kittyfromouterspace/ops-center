@@ -68,6 +68,44 @@ release.
 - **Crons: a connection reset is final.** The runner no longer moves to the
   next replica on `econnreset` or a closed connection, because the app may
   already have run the job.
+- **B-34: a `:bundle` secret change reaches the running VM without a
+  recycle.** `apply_config` re-seals the VM's boot bundle and now commits it
+  before the restart, so the restarted VM reads the new secret (before, it
+  could read the old bundle and needed `recycle_vm`).
+  - A re-seal that fails now stops `apply_config` before the restart and shows
+    as drift; the Loop retries. Before, the VM restarted on stale secrets and
+    reported success. A binding whose secret row is missing therefore blocks
+    that project's config changes until it is fixed.
+  - The bundle now commits before `apply_config`'s outcome is known: if the
+    health gate rolls back, only the env file goes back, not the bundle.
+  - `setup_github` also activates an existing staged build-agent binding for
+    the project's deploy key.
+- **B-36: tenant domains get their certificates automatically.** Before, only
+  the project domains API requested one; a project onboarded through OpsCenter
+  got routing but HAProxy's default certificate.
+  - A certificate is requested when a provisioned project's `domain` or
+    `domains` gain a name, and when a project becomes provisioned.
+  - The 6-hourly certificate check now notices a name served with another
+    certificate, records it as an error (not the other certificate's expiry)
+    and requests one. Projects already provisioned are covered by it, within
+    about 6 hours of the upgrade; no console step is needed any more.
+  - Skipped: wildcards, `_` names, names with no dot, IP literals, reserved
+    suffixes (`.internal`, `.local`, `.lan`, `.localhost`, `.test`,
+    `.invalid`, `.example`), internal-audience and platform projects (their
+    certificates still come from the `haproxy` role), and names with a
+    covering certificate valid for more than 30 days.
+  - Expect a new `tls_certificate_expiring` "never read successfully" alert
+    for each tenant name served with the wrong certificate, including names
+    whose DNS does not point at us yet. It clears once the certificate is
+    issued.
+- **B-37:** A server added to a project's `target_servers` after provisioning
+  now gets its address pool on demand, before the VM starts, no re-provision
+  needed. The static `vm_ip` is used only if it lies in that server's fc-bridge
+  /24; otherwise the VM fails closed with no address (error log), instead of
+  booting with another server's IP. Pool carving takes an advisory lock and
+  commits outside the reconciler transaction, so two projects can't get
+  overlapping blocks. A replica that already booted with a wrong address keeps
+  it until it is recycled: run `recycle_vm` after the upgrade.
 
 ## v1.1.34
 
