@@ -53,6 +53,7 @@ defmodule OpsCenter.ReadRepoTest do
       attach([[:ops_center, :read_repo, :query]])
 
       assert %{rows: [[2]]} = ReadRepo.query!("SELECT 2", [])
+      # Nothing listens on port 1: every checkout fails fast.
       assert_receive {:ev, [:ops_center, :read_repo, :query], %{count: 1}, %{repo: :replica}}
 
       assert ReadRepo.one(from(x in fragment("SELECT 3 AS v"), select: x.v)) == 3
@@ -65,7 +66,6 @@ defmodule OpsCenter.ReadRepoTest do
         {ReplicaRepo,
          replica_opts(
            hostname: "127.0.0.1",
-           # Nothing listens on port 1: every checkout fails fast.
            port: 1,
            queue_target: 10,
            queue_interval: 50,

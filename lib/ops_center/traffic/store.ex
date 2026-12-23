@@ -333,6 +333,9 @@ defmodule OpsCenter.Traffic.Store do
     end
   end
 
+  # `sql` is built only in this module, from `table/1` (fixed map) and literal
+  # clauses; every value is a $n parameter.
+  # sobelow_skip ["SQL.Query"]
   defp read(:history, sql, params), do: OpsCenter.ReadRepo.query!(sql, params)
   defp read(:fresh, sql, params), do: Repo.query!(sql, params)
 
