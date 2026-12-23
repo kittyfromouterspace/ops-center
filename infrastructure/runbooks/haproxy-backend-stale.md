@@ -66,7 +66,7 @@ ssh -i ~/.ssh/id_ed25519 -p 22 root@203.0.113.11 \
 1. **Force a re-assemble + reload on both servers** — `HAProxyDeriver` should do
    this on its next tick; if it's wedged, restart ops_center's deriver or trigger
    a reconcile. Confirm the loaded `be_<slug>` IP now matches `observed_ip` on
-   **both** servers and the reload actually took (`systemctl reload haproxy`).
+   **both** servers and the reload actually took (`/usr/local/sbin/haproxy-reassemble`, which reassembles first).
 2. **Duplicate blocks (cause 2):** remove the redundant `services.d` file so one
    canonical `backend be_<svc>` remains (B-068).
 3. **Immediate hotfix:** edit the stale `haproxy.cfg` backend IP to match

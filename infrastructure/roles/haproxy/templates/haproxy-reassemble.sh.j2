@@ -1,0 +1,45 @@
+#!/bin/bash
+# Managed by Ansible (roles/haproxy, B-5194). Do not edit on the host.
+#
+# Reload HAProxy the way Fusebox does: reassemble /etc/haproxy/haproxy.cfg
+# from haproxy-base.cfg and the services.d snippets, validate it, save the
+# servers' check state, then reload. HAProxy loads only the assembled file, so a
+# plain `systemctl reload haproxy` reloads a stale copy: a base change does not
+# go live, and server addresses Fusebox has changed since go back to old values.
+#
+# Used by the role's `Reload haproxy` handler and the certbot deploy hook. Run
+# it instead of `systemctl reload haproxy` by hand, too.
+#
+#   - fusebox-ctl not installed (a fresh host, before the fusebox role):
+#     plain reload, as there is nothing to assemble yet.
+#   - Fusebox present but the call fails: exit 1. Falling back to a plain
+#     reload would load the stale file.
+
+set -u
+
+ctl="${FUSEBOX_CTL:-/usr/local/bin/fusebox-ctl}"
+systemctl="${SYSTEMCTL:-/usr/bin/systemctl}"
+budget="{{ haproxy_reassemble_timeout }}"
+
+if [ ! -x "$ctl" ]; then
+    echo "haproxy-reassemble: $ctl not installed yet; plain reload" >&2
+    exec "$systemctl" reload haproxy
+fi
+
+# force: true reloads even when the assembled text is unchanged (certificates,
+# the Cloudflare ranges file). fusebox-ctl eval does not print bare return
+# values: inspect the result.
+out="$(timeout --kill-after=5 "$budget" "$ctl" eval 'IO.inspect(Fusebox.HAProxy.assemble_and_reload(force: true))' 2>&1)"
+rc=$?
+
+if [ "$rc" -eq 0 ] && printf '%s\n' "$out" | grep -qx ':ok'; then
+    exit 0
+fi
+
+if [ "$rc" -eq 124 ] || [ "$rc" -eq 137 ]; then
+    echo "haproxy-reassemble: fusebox-ctl timed out after ${budget}s; HAProxy not reloaded" >&2
+else
+    echo "haproxy-reassemble: Fusebox could not reassemble and reload HAProxy (exit $rc): $out" >&2
+fi
+echo "haproxy-reassemble: not falling back to a plain reload, which would load a stale haproxy.cfg" >&2
+exit 1

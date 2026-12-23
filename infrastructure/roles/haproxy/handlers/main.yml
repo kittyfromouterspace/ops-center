@@ -3,10 +3,12 @@
   ansible.builtin.systemd:
     daemon_reload: yes
 
+# B-5194: HAProxy loads the file Fusebox assembles (haproxy.cfg), not the
+# base this role templates. A plain reload would load a stale copy, so reload
+# through Fusebox: reassemble, validate, save server state, reload.
 - name: Reload haproxy
-  ansible.builtin.systemd:
-    name: haproxy
-    state: reloaded
+  ansible.builtin.command: /usr/local/sbin/haproxy-reassemble
+  changed_when: true
 
 - name: Restart haproxy
   ansible.builtin.systemd:

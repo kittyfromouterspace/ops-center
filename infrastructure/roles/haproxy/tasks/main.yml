@@ -42,6 +42,17 @@
     create_home: false
     state: present
 
+# B-5194: the `Reload haproxy` handler and the certbot hook reload through
+# this script (Fusebox reassembles haproxy.cfg first). Installed before any task
+# can notify the handler.
+- name: Install the HAProxy reassemble script
+  ansible.builtin.template:
+    src: haproxy-reassemble.sh.j2
+    dest: /usr/local/sbin/haproxy-reassemble
+    owner: root
+    group: root
+    mode: "0755"
+
 - name: Make /var/lib/haproxy fusebox-writable (server-state dump before reload)
   ansible.builtin.file:
     path: /var/lib/haproxy
@@ -142,6 +153,8 @@
     owner: fusebox
     group: fusebox
     mode: "0644"
+  # B-5194: a base change goes live only when Fusebox reassembles haproxy.cfg.
+  notify: Reload haproxy
 
 # ── B-602 static edge (DORMANT unless haproxy_static_edge) ────────────────────
 # Static tenant backends as server-template slot pools; fusebox fills the slots

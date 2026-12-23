@@ -191,7 +191,7 @@ Dozens of `NO-CARRIER` taps from old VMs accumulate over time. They pollute `ip 
 - Per-domain ACLs.
 - Backend pool = fc-bridge IPs of all replicas, both servers (cross-server uses wg0 via DNAT or AllowedIPs).
 - Config written by Fusebox into `/etc/haproxy/services.d/<project>-*.cfg`.
-- Reloaded via `systemctl reload haproxy` (graceful, no connection drops).
+- HAProxy loads `/etc/haproxy/haproxy.cfg`, which Fusebox assembles from the role's `haproxy-base.cfg` and `services.d/` (`Fusebox.HAProxy.assemble_and_reload`), then reloads gracefully (no connection drops). Outside Fusebox, reload with `/usr/local/sbin/haproxy-reassemble` (the role's handler and the certbot hook do): a plain `systemctl reload haproxy` reloads a stale assembled file, so a base change does not go live and server addresses Fusebox changed since go back (B-5194).
 
 **Required:**
 - HAProxy config changes go through `Fusebox.HAProxy.register_service/1` (via `HAProxyDeriver`), NOT hand-edits.
@@ -204,7 +204,7 @@ Dozens of `NO-CARRIER` taps from old VMs accumulate over time. They pollute `ip 
 **Forbidden:**
 - Hand-edits to `/etc/haproxy/services.d/`. The auto-mode classifier will refuse.
 - Restarting (vs reloading) HAProxy — drops in-flight connections.
-- A manual `haproxy -sf … -f haproxy.cfg` during triage — it starts a process *outside* systemd that outlives the incident and shadows the real edge (2026-06-03). Use `systemctl reload haproxy` or `Fusebox.HAProxy.assemble_and_reload/0`.
+- A manual `haproxy -sf … -f haproxy.cfg` during triage — it starts a process *outside* systemd that outlives the incident and shadows the real edge (2026-06-03). Use `/usr/local/sbin/haproxy-reassemble` (or `Fusebox.HAProxy.assemble_and_reload/0`).
 
 ---
 
