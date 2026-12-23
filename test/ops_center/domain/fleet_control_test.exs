@@ -592,6 +592,53 @@ defmodule OpsCenter.Domain.FleetControlTest do
     end
   end
 
+  describe "setup_github (B-24)" do
+    test "is forbidden for a non-admin actor", %{user: user, project: project} do
+      assert {:error, %Forbidden{}} = run(:setup_github, %{project: project.slug}, user)
+    end
+
+    test "says plainly when GitHub is not connected (admin)", %{admin: admin, project: project} do
+      assert {:error, error} = run(:setup_github, %{project: project.slug}, admin)
+      assert Exception.message(error) =~ "GitHub is not connected"
+    end
+
+    test "summarises what it did (admin)", %{admin: admin, project: project} do
+      previous = Application.fetch_env(:ops_center, :github_http_opts)
+
+      Application.put_env(:ops_center, :github_http_opts,
+        plug: {Req.Test, __MODULE__.GitHub},
+        retry: false
+      )
+
+      on_exit(fn ->
+        case previous do
+          {:ok, v} -> Application.put_env(:ops_center, :github_http_opts, v)
+          :error -> Application.delete_env(:ops_center, :github_http_opts)
+        end
+      end)
+
+      Req.Test.stub(__MODULE__.GitHub, fn conn ->
+        case {conn.method, conn.request_path} do
+          {"GET", "/repos/test/" <> _} ->
+            if String.ends_with?(conn.request_path, "/keys"),
+              do: Req.Test.json(conn, [%{"id" => 1, "title" => "manual", "read_only" => true}]),
+              else: Req.Test.json(conn, [])
+
+          {"POST", _} ->
+            conn |> Plug.Conn.put_status(201) |> Req.Test.json(%{"id" => 42})
+        end
+      end)
+
+      :ok =
+        OpsCenter.Domain.Secret.set_secret("github", "access_token", "gho_test", "test", authorize?: false)
+
+      assert {:ok, msg} = run(:setup_github, %{project: project.slug}, admin)
+      assert msg =~ "deploy key: created (42)"
+      assert msg =~ "webhook: created (42)"
+      assert msg =~ "other deploy keys on the repo (not touched): manual (1)"
+    end
+  end
+
   describe "get_env (secrets fingerprinted, never decrypted)" do
     test "renders Tier-3 config + Tier-2 bindings; an unset secret shows VALUE NOT SET", %{
       admin: admin,

@@ -203,6 +203,10 @@ defmodule OpsCenter.Domain do
       description:
         "Provision a project added with add_project (admin): database role + database, PgBouncer, cluster network, encrypted app secrets and bindings. Refused unless a break-glass window is open (PROVISIONING_BREAK_GLASS_UNTIL). Optional pg_extensions from an allowlist: vector, pg_trgm, citext, pgcrypto, hstore, uuid-ossp. Args: project, pg_extensions. Verify with get_project_by_slug (provisioned, vm_ip, network_id)."
 
+    tool :setup_github, FleetControl, :setup_github,
+      description:
+        "Set up or check a project's GitHub integration through the connected GitHub account (admin, B-24): a read-only deploy key the build agent clones with, and the push webhook. Safe to run again. Args: project, optional rotate_key, prune_previous, webhook (default true). Keys added by hand are listed, never removed. Verify with get_env(project: \"build_agent\") (the DEPLOY_KEY_<SLUG> fingerprint changes)."
+
     tool :build_project, FleetControl, :build_project,
       description:
         "Queue a build of one commit through the webhook's intake (admin), for installs without a GitHub connection. Args: project, sha (full 40-hex), ref (branch or tag). Watch with active_builds, then repin_project/deployment_status."

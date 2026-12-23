@@ -412,6 +412,28 @@ defmodule OpsCenter.Domain.FleetControl do
       run fn input, context -> provision_project(input.arguments, context.actor) end
     end
 
+    action :setup_github, :string do
+      description "Set up or check a project's GitHub integration through the connected GitHub account (B-24): a read-only deploy key the build agent clones with, and the push webhook. Safe to run again: what exists is kept. rotate_key adds a new key and keeps the old one; prune_previous then removes old OpsCenter keys. Keys added by hand are listed, never removed. Needs GitHub connected under Settings with an account that is admin on the repo."
+
+      argument :project, :string, allow_nil?: false, description: "Project slug."
+
+      argument :rotate_key, :boolean,
+        default: false,
+        description:
+          "Add a new deploy key (and a new webhook secret); the previous OpsCenter key stays until prune_previous."
+
+      argument :prune_previous, :boolean,
+        default: false,
+        description:
+          "Remove OpsCenter deploy keys other than the current one (after a rotation, once a build has used the new key)."
+
+      argument :webhook, :boolean,
+        default: true,
+        description: "Also ensure the push webhook (builds start on pushes to the project's branch)."
+
+      run fn input, _context -> setup_github(input.arguments) end
+    end
+
     action :build_project, :string do
       description "Queue a build of one commit (B-5108), through the same intake as the GitHub webhook. For installs without a GitHub connection, where nothing else starts a build. Args: project, sha (full 40-hex commit), ref (the branch or tag it belongs to). Watch it with active_builds."
 
@@ -855,6 +877,60 @@ defmodule OpsCenter.Domain.FleetControl do
   end
 
   # --- lookups --------------------------------------------------------------
+
+  # --- B-24: GitHub setup ---------------------------------------------------
+
+  defp setup_github(args) do
+    with {:ok, project} <- fetch_project(args.project) do
+      opts = [
+        rotate_key: Map.get(args, :rotate_key, false),
+        prune_previous: Map.get(args, :prune_previous, false),
+        webhook: Map.get(args, :webhook, true)
+      ]
+
+      case OpsCenter.Infrastructure.GitHubProvisioner.setup(project, opts) do
+        {:ok, result} ->
+          {:ok, github_setup_summary(project.slug, result)}
+
+        {:error, :github_not_connected} ->
+          {:error, "GitHub is not connected: connect an account under Settings → GitHub first"}
+
+        {:error, {:not_github, repo}} ->
+          {:error, "#{project.slug}: repo #{repo} is not on github.com"}
+
+        {:error, {step, reason}} ->
+          {:error, "#{project.slug}: GitHub #{step} failed: #{inspect(reason)}"}
+      end
+    end
+  end
+
+  defp github_setup_summary(slug, r) do
+    lines =
+      [
+        "#{slug}: GitHub setup done.",
+        "deploy key: #{verb_id(r.deploy_key)}",
+        "webhook: #{verb_id(r.webhook)}",
+        r.previous_keys != [] &&
+          "previous OpsCenter keys kept (prune_previous once a build used the new key): #{Enum.join(r.previous_keys, ", ")}",
+        r.removed_keys != [] && "removed OpsCenter keys: #{Enum.join(r.removed_keys, ", ")}",
+        r.other_keys != [] &&
+          "other deploy keys on the repo (not touched): " <>
+            Enum.map_join(r.other_keys, ", ", &"#{&1.title} (#{&1.id})"),
+        binding_line(r.binding)
+      ]
+
+    lines |> Enum.filter(&is_binary/1) |> Enum.join("\n")
+  end
+
+  defp verb_id({verb, id}), do: "#{verb} (#{id})"
+  defp verb_id(:skipped), do: "skipped"
+
+  defp binding_line(:ok), do: nil
+
+  defp binding_line({:elsewhere, service, key}),
+    do: "note: the build agent's deploy-key binding points at #{service}/#{key}, not the key set up here"
+
+  defp binding_line({:error, reason}), do: "warning: build agent binding failed: #{inspect(reason)}"
 
   defp fetch_project(slug) do
     Project

@@ -58,35 +58,241 @@ defmodule OpsCenter.Infrastructure.GitHubProvisioner do
   # private dep appears, reintroduce read-only keys per repo then.
 
   @doc """
-  Provision GitHub integration for a project.
-  Requires a GitHub OAuth token to be stored as Secret ("github", "access_token").
-  Returns {:ok, %{deploy_key_id: id, webhook_id: id}} or {:error, reason}.
+  Provision GitHub integration for a project (first provisioning). Goes
+  through `setup/2`, so it is safe on a project that already has a key or a
+  hook. Returns `{:ok, %{deploy_key_id: id, webhook_id: id}}` or `{:error, reason}`.
   """
   def provision(project) do
-    with {:ok, token} <- load_github_token(),
-         {:ok, {private_key_pem, public_key_openssh}} <- generate_ssh_keypair(),
-         {:ok, deploy_key_resp} <-
-           add_deploy_key(token, project, public_key_openssh),
-         webhook_secret = generate_webhook_secret(),
-         {:ok, webhook_resp} <-
-           create_webhook(token, project, webhook_secret) do
-      deploy_key_id = deploy_key_resp["id"]
-      webhook_id = webhook_resp["id"]
+    case setup(project) do
+      {:ok, result} ->
+        {:ok, %{deploy_key_id: elem(result.deploy_key, 1), webhook_id: hook_id(result.webhook)}}
 
-      # Store everything in the secret engine
-      store_project_secrets(project.slug, %{
-        deploy_ssh_key: private_key_pem,
-        github_webhook_secret: webhook_secret,
-        github_deploy_key_id: to_string(deploy_key_id),
-        github_webhook_id: to_string(webhook_id)
-      })
+      {:error, _} = err ->
+        err
+    end
+  end
 
-      # Deliver the key to the build VM for git clone access (B-1206).
-      bind_deploy_key_for_build_agent(project.slug)
+  defp hook_id({_, id}), do: id
+  defp hook_id(_), do: nil
 
-      Logger.info("GitHub provisioned for #{project.slug}: deploy_key=#{deploy_key_id}, webhook=#{webhook_id}")
+  @doc """
+  B-24: set up, or check, a project's GitHub integration through the connected
+  account. Safe to run again.
 
-      {:ok, %{deploy_key_id: deploy_key_id, webhook_id: webhook_id}}
+  * Deploy key `OpsCenter deploy (<slug>)`, read-only: kept when the stored
+    `deploy_ssh_key` and a key with that title both exist. Otherwise same-title
+    orphans are removed and a new key is added and stored.
+    `rotate_key: true` adds a new key and keeps the previous managed ones (the
+    build agent reloads with the new one first); `prune_previous: true` then
+    removes managed keys other than the stored id. Keys with other titles are
+    reported in `:other_keys` and never removed.
+  * Push webhook to OpsCenter (`webhook: true`, the default): kept when a hook
+    with OpsCenter's URL exists and a secret is stored. A hook without a stored
+    secret (or on `rotate_key`) gets a new secret on GitHub first, then in the
+    vault. Otherwise one is created.
+  * The build agent's `DEPLOY_KEY_<SLUG>` binding is created when absent.
+
+  Returns `{:ok, %{deploy_key: {:kept | :created, id}, webhook: {:kept |
+  :updated | :created, id} | :skipped, previous_keys: [id], removed_keys: [id],
+  other_keys: [%{id, title, read_only}], binding: :ok | {:elsewhere, service,
+  key}}}`, `{:error, :github_not_connected}`, `{:error, {:not_github, repo}}`
+  or `{:error, {step, reason}}`.
+  """
+  def setup(project, opts \\ []) do
+    rotate? = Keyword.get(opts, :rotate_key, false)
+    prune? = Keyword.get(opts, :prune_previous, false)
+    webhook? = Keyword.get(opts, :webhook, true)
+
+    with {:token, {:ok, token}} <- {:token, load_github_token()},
+         {:repo, {:ok, owner_repo}} <- {:repo, GitHubClient.owner_repo(project.repo)},
+         {:ok, key_result} <- ensure_project_key(token, project, owner_repo, rotate?, prune?),
+         {:ok, webhook} <- maybe_ensure_webhook(webhook?, token, project, owner_repo, rotate?) do
+      binding = ensure_build_agent_binding(project.slug)
+
+      Logger.info(
+        "GitHub setup for #{project.slug}: key=#{inspect(key_result.deploy_key)} webhook=#{inspect(webhook)} removed=#{inspect(key_result.removed_keys)}"
+      )
+
+      {:ok, Map.merge(key_result, %{webhook: webhook, binding: binding})}
+    else
+      {:token, _} -> {:error, :github_not_connected}
+      {:repo, :error} -> {:error, {:not_github, project.repo}}
+      {:error, _} = err -> err
+    end
+  end
+
+  defp project_key_title(slug), do: "OpsCenter deploy (#{slug})"
+
+  defp ensure_project_key(token, project, owner_repo, rotate?, prune?) do
+    title = project_key_title(project.slug)
+
+    with {:ok, keys} <- list_keys(token, owner_repo) do
+      managed = for %{"title" => ^title, "id" => id} <- keys, do: id
+
+      other =
+        for %{"title" => t, "id" => id} = k <- keys,
+            t != title,
+            do: %{id: id, title: t, read_only: Map.get(k, "read_only")}
+
+      stored_id = stored_key_id(project.slug)
+      stored? = secret_present?(project.slug, "deploy_ssh_key") and stored_id in managed
+
+      if stored? and not rotate? do
+        previous = managed -- [stored_id]
+        removed = if prune?, do: delete_keys(token, owner_repo, previous), else: []
+
+        {:ok,
+         %{
+           deploy_key: {:kept, stored_id},
+           previous_keys: previous -- removed,
+           removed_keys: removed,
+           other_keys: other
+         }}
+      else
+        # No usable stored key: same-title keys are orphans. On a rotation
+        # the managed keys stay until prune_previous, so the build agent can
+        # reload with the new one first.
+        orphans_removed = if stored?, do: [], else: delete_keys(token, owner_repo, managed)
+        kept_previous = if stored?, do: managed, else: []
+
+        with {:ok, new_id} <- add_project_key(token, project, owner_repo, title) do
+          {:ok,
+           %{
+             deploy_key: {:created, new_id},
+             previous_keys: kept_previous,
+             removed_keys: orphans_removed,
+             other_keys: other
+           }}
+        end
+      end
+    end
+  end
+
+  defp list_keys(token, owner_repo) do
+    case GitHubClient.list_deploy_keys(token, owner_repo) do
+      {:ok, keys} when is_list(keys) -> {:ok, keys}
+      {:ok, other} -> {:error, {:list_deploy_keys, {:unexpected, other}}}
+      {:error, reason} -> {:error, {:list_deploy_keys, reason}}
+    end
+  end
+
+  defp delete_keys(token, owner_repo, ids) do
+    for id <- ids, GitHubClient.delete_deploy_key(token, owner_repo, id) == :ok, do: id
+  end
+
+  defp add_project_key(token, project, owner_repo, title) do
+    {:ok, {private_key_pem, public_key_openssh}} = generate_ssh_keypair()
+
+    case GitHubClient.add_deploy_key(token, owner_repo, title, public_key_openssh, true) do
+      {:ok, %{"id" => id}} when is_integer(id) ->
+        store_project_secrets(project.slug, %{
+          deploy_ssh_key: private_key_pem,
+          github_deploy_key_id: to_string(id)
+        })
+
+        {:ok, id}
+
+      {:ok, other} ->
+        {:error, {:add_deploy_key, {:unexpected, other}}}
+
+      {:error, reason} ->
+        {:error, {:add_deploy_key, reason}}
+    end
+  end
+
+  defp maybe_ensure_webhook(false, _token, _project, _owner_repo, _rotate?), do: {:ok, :skipped}
+
+  defp maybe_ensure_webhook(true, token, project, owner_repo, rotate?) do
+    url = webhook_url()
+
+    with {:ok, hooks} <- list_hooks(token, owner_repo) do
+      ours = for %{"id" => id, "config" => %{"url" => ^url}} <- hooks, do: id
+      stored? = secret_present?(project.slug, "github_webhook_secret")
+
+      case ours do
+        [id | _] when stored? and not rotate? ->
+          {:ok, {:kept, id}}
+
+        [id | _] ->
+          webhook_secret = generate_webhook_secret()
+
+          case GitHubClient.update_webhook(token, owner_repo, id, url, webhook_secret) do
+            {:ok, _} ->
+              store_project_secrets(project.slug, %{
+                github_webhook_secret: webhook_secret,
+                github_webhook_id: to_string(id)
+              })
+
+              {:ok, {:updated, id}}
+
+            {:error, reason} ->
+              {:error, {:update_webhook, reason}}
+          end
+
+        [] ->
+          webhook_secret = generate_webhook_secret()
+
+          case GitHubClient.create_webhook(token, owner_repo, url, webhook_secret) do
+            {:ok, %{"id" => id}} when is_integer(id) ->
+              store_project_secrets(project.slug, %{
+                github_webhook_secret: webhook_secret,
+                github_webhook_id: to_string(id)
+              })
+
+              {:ok, {:created, id}}
+
+            {:ok, other} ->
+              {:error, {:create_webhook, {:unexpected, other}}}
+
+            {:error, reason} ->
+              {:error, {:create_webhook, reason}}
+          end
+      end
+    end
+  end
+
+  defp list_hooks(token, owner_repo) do
+    case GitHubClient.list_webhooks(token, owner_repo) do
+      {:ok, hooks} when is_list(hooks) -> {:ok, hooks}
+      {:ok, other} -> {:error, {:list_webhooks, {:unexpected, other}}}
+      {:error, reason} -> {:error, {:list_webhooks, reason}}
+    end
+  end
+
+  defp webhook_url do
+    host =
+      Application.get_env(:ops_center, OpsCenterWeb.Endpoint)[:url][:host] ||
+        OpsCenter.Site.public_host()
+
+    "https://#{host}/api/webhooks/github"
+  end
+
+  defp stored_key_id(slug) do
+    with {:ok, id} <- load_secret(slug, "github_deploy_key_id"),
+         {int, ""} <- Integer.parse(id) do
+      int
+    else
+      _ -> nil
+    end
+  end
+
+  defp secret_present?(service, key), do: match?({:ok, _}, load_secret(service, key))
+
+  # The binding is created when absent; one that points at another secret is
+  # reported, not changed (an operator wired it on purpose).
+  defp ensure_build_agent_binding(slug) do
+    case build_agent_binding(build_agent_deploy_key_env(slug)) do
+      nil ->
+        case bind_deploy_key_for_build_agent(slug) do
+          :ok -> :ok
+          {:error, reason} -> {:error, reason}
+        end
+
+      %{secret_service: ^slug, secret_key: "deploy_ssh_key"} ->
+        :ok
+
+      %{secret_service: service, secret_key: key} ->
+        {:elsewhere, service, key}
     end
   end
 
@@ -277,44 +483,6 @@ defmodule OpsCenter.Infrastructure.GitHubProvisioner do
     "-----BEGIN OPENSSH PRIVATE KEY-----\n" <>
       Enum.join(lines, "\n") <>
       "\n-----END OPENSSH PRIVATE KEY-----\n"
-  end
-
-  defp add_deploy_key(token, project, public_key_openssh) do
-    title = "OpsCenter deploy (#{project.slug})"
-
-    case GitHubClient.add_deploy_key(token, project.repo, title, public_key_openssh) do
-      {:ok, resp} ->
-        {:ok, resp}
-
-      {:error, {:already_exists, _msg}} ->
-        # Key already exists — this is fine for re-provisioning
-        Logger.info("Deploy key already exists for #{project.repo}, skipping")
-        {:ok, %{"id" => 0}}
-
-      error ->
-        error
-    end
-  end
-
-  defp create_webhook(token, project, webhook_secret) do
-    # Build webhook URL from PHX_HOST
-    host =
-      Application.get_env(:ops_center, OpsCenterWeb.Endpoint)[:url][:host] ||
-        OpsCenter.Site.public_host()
-
-    webhook_url = "https://#{host}/api/webhooks/github"
-
-    case GitHubClient.create_webhook(token, project.repo, webhook_url, webhook_secret) do
-      {:ok, resp} ->
-        {:ok, resp}
-
-      {:error, {:already_exists, _msg}} ->
-        Logger.info("Webhook already exists for #{project.repo}, skipping")
-        {:ok, %{"id" => 0}}
-
-      error ->
-        error
-    end
   end
 
   defp generate_webhook_secret do

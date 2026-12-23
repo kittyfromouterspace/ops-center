@@ -70,6 +70,31 @@ defmodule OpsCenter.Infrastructure.GitHubClient do
     api_get(token, "/user")
   end
 
+  # ── Repository address (B-24) ────────────────────────────────────────
+
+  @doc """
+  `{:ok, "owner/repo"}` from a project's repo URL on github.com: the ssh
+  (`git@github.com:o/r.git`), `ssh://git@github.com/o/r` and https forms, with
+  or without `.git` or a trailing slash. `:error` for any other host or shape.
+  """
+  @spec owner_repo(String.t() | nil) :: {:ok, String.t()} | :error
+  def owner_repo(repo) when is_binary(repo) do
+    patterns = [
+      ~r{\Agit@github\.com:([\w.-]+)/([\w.-]+?)(?:\.git)?/?\z},
+      ~r{\Assh://git@github\.com/([\w.-]+)/([\w.-]+?)(?:\.git)?/?\z},
+      ~r{\Ahttps?://github\.com/([\w.-]+)/([\w.-]+?)(?:\.git)?/?\z}
+    ]
+
+    Enum.find_value(patterns, :error, fn re ->
+      case Regex.run(re, String.trim(repo)) do
+        [_, owner, name] -> {:ok, owner <> "/" <> name}
+        _ -> nil
+      end
+    end)
+  end
+
+  def owner_repo(_), do: :error
+
   # ── Deploy Keys ──────────────────────────────────────────────────────
 
   @doc "Add a deploy key to a repository."
@@ -83,7 +108,7 @@ defmodule OpsCenter.Infrastructure.GitHubClient do
 
   @doc ~s(List a repository's deploy keys. `{:ok, [%{"id" => .., "title" => .., "read_only" => ..}, ...]}`.)
   def list_deploy_keys(token, owner_repo) do
-    api_get(token, "/repos/#{owner_repo}/keys")
+    api_get(token, "/repos/#{owner_repo}/keys?per_page=100")
   end
 
   @doc "Remove a deploy key from a repository."
@@ -111,6 +136,25 @@ defmodule OpsCenter.Infrastructure.GitHubClient do
   @doc "Remove a webhook from a repository."
   def delete_webhook(token, owner_repo, hook_id) do
     api_delete(token, "/repos/#{owner_repo}/hooks/#{hook_id}")
+  end
+
+  @doc ~s(B-24: a repository's webhooks. `{:ok, [%{"id" => .., "config" => %{"url" => ..}}, ...]}`.)
+  def list_webhooks(token, owner_repo) do
+    api_get(token, "/repos/#{owner_repo}/hooks?per_page=100")
+  end
+
+  @doc "B-24: point an existing webhook at `webhook_url` with a new secret (push events, active)."
+  def update_webhook(token, owner_repo, hook_id, webhook_url, webhook_secret, events \\ ["push"]) do
+    api_patch(token, "/repos/#{owner_repo}/hooks/#{hook_id}", %{
+      active: true,
+      events: events,
+      config: %{
+        url: webhook_url,
+        content_type: "json",
+        secret: webhook_secret,
+        insecure_ssl: "0"
+      }
+    })
   end
 
   # ── Branch Protection (B-468) ────────────────────────────────────────
@@ -184,7 +228,7 @@ defmodule OpsCenter.Infrastructure.GitHubClient do
   # ── Private ──────────────────────────────────────────────────────────
 
   defp api_get(token, path) do
-    case Req.get("#{@api_base}#{path}", headers: auth_headers(token)) do
+    case Req.get("#{@api_base}#{path}", [headers: auth_headers(token)] ++ http_opts()) do
       {:ok, %{status: status, body: body}} when status in 200..299 ->
         {:ok, body}
 
@@ -197,7 +241,10 @@ defmodule OpsCenter.Infrastructure.GitHubClient do
   end
 
   defp api_post(token, path, body) do
-    case Req.post("#{@api_base}#{path}", json: body, headers: auth_headers(token)) do
+    case Req.post(
+           "#{@api_base}#{path}",
+           [json: body, headers: auth_headers(token)] ++ http_opts()
+         ) do
       {:ok, %{status: status, body: resp_body}} when status in 200..201 ->
         {:ok, resp_body}
 
@@ -214,7 +261,7 @@ defmodule OpsCenter.Infrastructure.GitHubClient do
   end
 
   defp api_put(token, path, body) do
-    case Req.put("#{@api_base}#{path}", json: body, headers: auth_headers(token)) do
+    case Req.put("#{@api_base}#{path}", [json: body, headers: auth_headers(token)] ++ http_opts()) do
       {:ok, %{status: status, body: resp_body}} when status in 200..201 ->
         {:ok, resp_body}
 
@@ -226,8 +273,27 @@ defmodule OpsCenter.Infrastructure.GitHubClient do
     end
   end
 
+  defp api_patch(token, path, body) do
+    case Req.patch(
+           "#{@api_base}#{path}",
+           [json: body, headers: auth_headers(token)] ++ http_opts()
+         ) do
+      {:ok, %{status: status, body: resp_body}} when status in 200..299 ->
+        {:ok, resp_body}
+
+      {:ok, %{status: status, body: resp_body}} ->
+        {:error, {status, resp_body}}
+
+      {:error, reason} ->
+        {:error, reason}
+    end
+  end
+
+  # B-24: extra Req options (the Req.Test plug in tests).
+  defp http_opts, do: Application.get_env(:ops_center, :github_http_opts, [])
+
   defp api_delete(token, path) do
-    case Req.delete("#{@api_base}#{path}", headers: auth_headers(token)) do
+    case Req.delete("#{@api_base}#{path}", [headers: auth_headers(token)] ++ http_opts()) do
       {:ok, %{status: status}} when status in [204, 404] ->
         :ok
 
