@@ -33,7 +33,7 @@ defmodule OpsCenterWeb.MissionsLive do
   defp load(socket) do
     groups =
       MissionControl.mission_groups(socket.assigns.current_user, fn projects ->
-        projects |> Enum.reject(& &1.system) |> filter_projects(socket)
+        projects |> Enum.reject(& &1.system) |> filter_projects(socket) |> one_row_per_pair()
       end)
 
     count =
@@ -43,6 +43,19 @@ defmodule OpsCenterWeb.MissionsLive do
       end)
 
     assign(socket, mission_groups: groups, mission_count: count, platform: platform(socket))
+  end
+
+  # B-5260: a linked test/live pair is one row, the live one (its page has the
+  # TEST | LIVE switch). A test project whose live side the viewer can't see
+  # keeps its own row.
+  defp one_row_per_pair(projects) do
+    covered =
+      for %{environment: :live, environment_of: of} <- projects,
+          is_binary(of),
+          into: MapSet.new(),
+          do: of
+
+    Enum.reject(projects, &(&1.environment == :test and MapSet.member?(covered, &1.slug)))
   end
 
   # B-5043: the platform's own projects, listed apart from the tenants' and
@@ -133,6 +146,10 @@ defmodule OpsCenterWeb.MissionsLive do
     >
       <span class="min-w-0">
         <span class="text-sm font-bold text-primary tracking-wider truncate">{@s.project.name}</span>
+        <span
+          :if={env_badge(@s.project)}
+          class="badge badge-xs badge-outline font-mono tracking-wider ml-1"
+        >{env_badge(@s.project)}</span>
         <span class="text-xs text-base-content/50 font-mono ml-2">
           {@s.replica_count} replica{if @s.replica_count != 1, do: "s"}
           <span :if={@s.intent && @s.intent.desired_version}>
@@ -154,6 +171,11 @@ defmodule OpsCenterWeb.MissionsLive do
     </.link>
     """
   end
+
+  defp env_badge(%{environment: :live, environment_of: of}) when is_binary(of), do: "LIVE + TEST"
+  defp env_badge(%{environment: :live}), do: "LIVE"
+  defp env_badge(%{environment: :test}), do: "TEST"
+  defp env_badge(_), do: nil
 
   defp pill_class(:ok), do: "badge-success"
   defp pill_class(p) when p in [:drift, :down], do: "badge-error"
