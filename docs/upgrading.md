@@ -44,6 +44,47 @@ No database migrations. The Elixir libraries stay at v1.1.0.
   It needs a builder from v1.1.10 or later: an older builder ignores
   `verify_tag`, and the channel refuses its builds as unverified.
 
+## v1.1.32
+
+No migration. Builder and host should be updated together, as with every
+release. The host has no changes besides its version.
+
+- **Boot tokens are committed before the VM asks for them (B-16):** the
+  reconciler holds one transaction across a VM start, including the Fusebox
+  call. The boot token used to be written inside it, so a VM that booted
+  during that call asked for its secrets before the token existed for anyone
+  else and got "unknown token" until the call returned, plus a retry delay
+  (about 4 minutes on a slow start). The token is now saved in its own
+  transaction as soon as it is issued. If that save fails or takes longer than
+  30 s, the start is reported as an error and the reconciler keeps running.
+- **Traffic pages read history from the replica (B-5196 step 3):** with
+  `enable_read_replica: true` on the ops_center project, each traffic read is
+  split at a cutoff. Older buckets come from the replica; the window the
+  rollups may still rewrite (the last 30 minutes for 5-minute buckets, 3 hours
+  for hourly, 2 days for daily) comes from the primary, so a page re-read right
+  after a rollup never misses the new bucket. Without the replica everything
+  reads from the primary, as before.
+- **AppArmor: the HAProxy profile covers the read-replica proxy (B-5198):**
+  the profile attached to `/usr/sbin/haproxy` also confines
+  `pg-replica-proxy.service`, whose health check was outside it. In complain
+  mode that logged every check; in enforce mode every replica would show DOWN.
+  The profile now allows the check (`pg-replica-check` and
+  `patroni-quorum-leader` under python3), the proxy's pid file and stats
+  socket, and a few start-up reads. **After upgrading, run the AppArmor role
+  once** (`--tags apparmor`), one host at a time, and check that the replica
+  backends stay UP. Still to handle before enforce mode: Ansible's
+  `haproxy -c` validation, which reads its temp file from `~/.ansible/tmp`
+  (see `docs/host-os.md`).
+- **Builder: shared toolchain code (B-18):** the build agent now uses the
+  toolchain code in `opscenter-runtime` v1.1.5, which the coding agent shares.
+  Composer PHP versions count only when they name a single minor version
+  (`8.3`, `8.3.*`, `~8.3.0`). A range (`^8.2`, `>=8.1`) gets the default PHP,
+  8.4, rather than the lowest version it allows. `.tool-versions` still takes
+  precedence. A project that relied on a range picking an older PHP should pin
+  it in `.tool-versions` or as `8.x.*` in `composer.json`.
+- **Test fix (B-5199):** the metrics throttle test no longer straddles a
+  limiter window.
+
 ## v1.1.31
 
 No migration. Builder and host should be updated together, as with every

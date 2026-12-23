@@ -63,6 +63,7 @@ profile haproxy /usr/sbin/haproxy{% if apparmor_profiles.haproxy.mode == 'compla
   /run/pg-replica-proxy.pid rwk,
   /run/pg-replica-proxy.sock rwk,
   /usr/local/bin/pg-replica-check rix,
+  /usr/local/bin/pg-replica-check-follower rix,
   /usr/local/bin/patroni-quorum-leader rix,
   /bin/sh ix,
   /usr/bin/sh ix,

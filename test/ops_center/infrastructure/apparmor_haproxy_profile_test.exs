@@ -55,6 +55,8 @@ defmodule OpsCenter.Infrastructure.AppArmorHaproxyProfileTest do
   end
 
   @check_script Path.join(@roles, "pg_replica_proxy/templates/pg-replica-check.j2")
+  # B-5210: the follower tier's check (pg_replica_proxy_prefer_replica).
+  @follower_script Path.join(@roles, "pg_replica_proxy/templates/pg-replica-check-follower.j2")
   @quorum_helper Path.join(@roles, "pgbouncer/files/patroni-quorum-leader")
   @proxy_cfg Path.join(@roles, "pg_replica_proxy/templates/pg-replica-proxy.cfg.j2")
 
@@ -65,6 +67,7 @@ defmodule OpsCenter.Infrastructure.AppArmorHaproxyProfileTest do
 
     test "both scripts and their interpreters run under this profile", %{profile: p} do
       assert has_rule?(p, "/usr/local/bin/pg-replica-check rix,")
+      assert has_rule?(p, "/usr/local/bin/pg-replica-check-follower rix,")
       assert has_rule?(p, "/usr/local/bin/patroni-quorum-leader rix,")
 
       for sh <- ~w(/bin/sh /usr/bin/sh /usr/bin/dash /bin/dash) do
@@ -104,21 +107,33 @@ defmodule OpsCenter.Infrastructure.AppArmorHaproxyProfileTest do
       %{profile: render("complain")}
     end
 
-    test "the proxy's external-check command is the script the profile allows", %{profile: p} do
-      [cmd] =
-        Regex.run(~r/external-check command (\S+)/, File.read!(@proxy_cfg), capture: :all_but_first)
+    test "every external-check command in the proxy config is a script the profile allows", %{
+      profile: p
+    } do
+      cmds =
+        ~r/external-check command (\S+)/
+        |> Regex.scan(File.read!(@proxy_cfg), capture: :all_but_first)
+        |> List.flatten()
 
-      assert has_rule?(p, "#{cmd} rix,")
+      assert "/usr/local/bin/pg-replica-check" in cmds
+      assert "/usr/local/bin/pg-replica-check-follower" in cmds
+
+      for cmd <- cmds, do: assert(has_rule?(p, "#{cmd} rix,"), "#{cmd} not allowed")
     end
 
-    test "the check script execs the helper the profile allows", %{profile: p} do
-      [target] = Regex.run(~r/^exec (\S+)/m, File.read!(@check_script), capture: :all_but_first)
-      assert has_rule?(p, "#{target} rix,")
+    test "the check scripts exec the helper the profile allows", %{profile: p} do
+      for script <- [@check_script, @follower_script] do
+        [target] = Regex.run(~r/^exec (\S+)/m, File.read!(script), capture: :all_but_first)
+        assert has_rule?(p, "#{target} rix,")
+      end
     end
 
     test "the scripts' interpreters are allowed", %{profile: p} do
-      assert shebang_interpreter(@check_script) in ~w(/bin/sh /usr/bin/sh /usr/bin/dash /bin/dash)
-      assert has_rule?(p, "#{shebang_interpreter(@check_script)} ix,")
+      for script <- [@check_script, @follower_script] do
+        assert shebang_interpreter(script) in ~w(/bin/sh /usr/bin/sh /usr/bin/dash /bin/dash)
+        assert has_rule?(p, "#{shebang_interpreter(script)} ix,")
+      end
+
       assert String.starts_with?(shebang_interpreter(@quorum_helper), "/usr/bin/python3")
     end
   end

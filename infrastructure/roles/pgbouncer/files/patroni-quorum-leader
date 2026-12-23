@@ -19,7 +19,7 @@ leader. One wedged member contributes one view and can never decide alone.
 Usage:
   patroni-quorum-leader http://10.80.3.1:8008 http://10.80.4.1:8008 ...
   patroni-quorum-leader [--voters N] --views-json FILE   # [[endpoint, cluster_body], ...]
-  patroni-quorum-leader --member-ok HOST --max-lag 16MB VOTER_URL...
+  patroni-quorum-leader --member-ok HOST --max-lag 16MB [--replica-only] VOTER_URL...
   patroni-quorum-leader --member-ok HOST --max-lag 16MB [--voters N] --views-json FILE
   patroni-quorum-leader --listed NAME VOTER_URL...
   patroni-quorum-leader --listed NAME [--voters N] --views-json FILE
@@ -46,6 +46,11 @@ is within --max-lag. The wedged member's own `/read-only?lag=` said yes for
 behind. With no majority verdict at all, fall back to that member's own
 `/read-only?lag=` answer, so a voter outage degrades to the old behaviour
 instead of taking every read replica down.
+
+--replica-only (pg-replica-proxy's follower tier, B-5210): as --member-ok, but
+the confirmed leader is refused, so the proxy can prefer replicas and keep the
+leader for its fallback backend. With no majority verdict the fallback is the
+member's own `/replica?lag=`, which the leader fails.
 """
 
 import json
@@ -102,7 +107,7 @@ def confirmed_members(views, need):
     return {name for name, count in counts.items() if count >= need}
 
 
-def member_ok(host, max_lag, views, configured_voters=0):
+def member_ok(host, max_lag, views, configured_voters=0, replica_only=False):
     """True/False when a majority verdict exists, None when it does not."""
     result = verdict(views, configured_voters)
     if result is None:
@@ -124,7 +129,7 @@ def member_ok(host, max_lag, views, configured_voters=0):
 
     name = entries[0]["name"]
     if name == leader:
-        return True
+        return not replica_only
     for m in entries:
         if m.get("role") not in ("replica", "sync_standby", "standby_leader") or m.get("state") != "streaming":
             return False
@@ -137,8 +142,13 @@ def member_ok(host, max_lag, views, configured_voters=0):
     return True
 
 
-def member_own_answer(host, max_lag_text):
-    url = f"http://{host}:8008/read-only?lag={max_lag_text}"
+def member_own_answer(host, max_lag_text, replica_only=False):
+    # Patroni: /read-only passes the leader too, /replica only a replica.
+    url = (
+        f"http://{host}:8008/replica?lag={max_lag_text}"
+        if replica_only
+        else f"http://{host}:8008/read-only?lag={max_lag_text}"
+    )
     try:
         with urllib.request.urlopen(url, timeout=TIMEOUT_S) as resp:
             return resp.status == 200
@@ -185,15 +195,16 @@ def main(argv):
         return listed(argv[1], views, voters)
 
     if len(argv) >= 4 and argv[0] == "--member-ok" and argv[2] == "--max-lag":
-        host, max_lag_text = argv[1], argv[3]
-        loaded = load_views(argv[4:])
+        host, max_lag_text, rest = argv[1], argv[3], argv[4:]
+        replica_only = bool(rest) and rest[0] == "--replica-only"
+        loaded = load_views(rest[1:] if replica_only else rest)
         if loaded is None:
             print(__doc__, file=sys.stderr)
             return 64
         views, voters = loaded
-        ok = member_ok(host, parse_size(max_lag_text), views, voters)
+        ok = member_ok(host, parse_size(max_lag_text), views, voters, replica_only)
         if ok is None:
-            ok = member_own_answer(host, max_lag_text)
+            ok = member_own_answer(host, max_lag_text, replica_only)
         return 0 if ok else 1
 
     loaded = load_views(argv)

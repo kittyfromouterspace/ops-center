@@ -82,7 +82,7 @@ defmodule OpsCenter.Infrastructure.PatroniQuorumParityTest do
     }
   end
 
-  defp member_ok(dir, host, views, max_lag \\ "16MB") do
+  defp member_ok(dir, host, views, max_lag \\ "16MB", extra \\ []) do
     path = Path.join(dir, "member-#{System.unique_integer([:positive])}.json")
     File.write!(path, Jason.encode!(Enum.map(views, fn {ip, body} -> [ip, body] end)))
 
@@ -95,17 +95,23 @@ defmodule OpsCenter.Infrastructure.PatroniQuorumParityTest do
           "--member-ok",
           host,
           "--max-lag",
-          max_lag,
-          "--voters",
-          "#{@voters}",
-          "--views-json",
-          path
-        ],
+          max_lag
+        ] ++
+          extra ++
+          [
+            "--voters",
+            "#{@voters}",
+            "--views-json",
+            path
+          ],
         stderr_to_stdout: true
       )
 
     code
   end
+
+  # B-5210: the follower tier's check — a confirmed streaming replica only.
+  defp replica_ok(dir, host, views), do: member_ok(dir, host, views, "16MB", ["--replica-only"])
 
   @tag :tmp_dir
   test "--member-ok: the wedged member is DOWN even though it calls itself fresh", %{tmp_dir: dir} do
@@ -146,6 +152,54 @@ defmodule OpsCenter.Infrastructure.PatroniQuorumParityTest do
     lone = [view("127.0.0.1", [rmember("server5", "leader", "127.0.0.1", [])])]
 
     assert member_ok(dir, "127.0.0.1", lone) == 1
+  end
+
+  @tag :tmp_dir
+  test "--member-ok --replica-only: the leader is refused, a healthy replica admitted", %{
+    tmp_dir: dir
+  } do
+    leader = rmember("server4", "leader", "10.80.4.1", [])
+    s3 = rmember("server3", "replica", "10.80.3.1", tags: %{"noloadbalance" => true})
+    fresh = rmember("server5", "replica", "10.80.5.1", lag: 1024)
+    behind = rmember("server5", "replica", "10.80.5.1", lag: 64 * 1024 * 1024)
+
+    healthy = [view("10.80.3.1", [s3, leader, fresh]), view("10.80.4.1", [s3, leader, fresh])]
+    lagging = [view("10.80.3.1", [s3, leader, behind]), view("10.80.4.1", [s3, leader, behind])]
+
+    assert replica_ok(dir, "10.80.4.1", healthy) == 1, "the confirmed leader is not a follower"
+    assert replica_ok(dir, "10.80.5.1", healthy) == 0, "a fresh streaming replica is"
+    assert replica_ok(dir, "10.80.5.1", lagging) == 1, "a lagging replica is not"
+    assert replica_ok(dir, "10.80.3.1", healthy) == 1, "noloadbalance stays excluded"
+    # The plain check is unchanged: the leader still serves the fallback tier.
+    assert member_ok(dir, "10.80.4.1", healthy) == 0
+  end
+
+  @tag :tmp_dir
+  test "--member-ok --replica-only: the wedged member stays refused", %{tmp_dir: dir} do
+    s3 = rmember("server3", "replica", "10.80.3.1", tags: %{"noloadbalance" => true})
+    leader = rmember("server4", "leader", "10.80.4.1", [])
+    wedged_self = rmember("server5", "replica", "10.80.5.1", [])
+
+    truth = [s3, leader]
+    stale = [s3, leader, wedged_self]
+    views = [view("10.80.3.1", truth), view("10.80.4.1", truth), view("10.80.5.1", stale)]
+
+    assert replica_ok(dir, "10.80.5.1", views) == 1
+  end
+
+  @tag :tmp_dir
+  test "--member-ok --replica-only: with no majority it asks the member's /replica", %{
+    tmp_dir: dir
+  } do
+    # Nothing listens on 127.0.0.1:8008 in the test env: DOWN, not an invented UP.
+    lone = [view("127.0.0.1", [rmember("server5", "replica", "127.0.0.1", [])])]
+    assert replica_ok(dir, "127.0.0.1", lone) == 1
+  end
+
+  test "--replica-only falls back to Patroni's replica-only endpoint" do
+    src = File.read!(@script)
+    assert src =~ ~s|/replica?lag=|
+    assert src =~ ~s|/read-only?lag=|
   end
 
   @tag :tmp_dir
