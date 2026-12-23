@@ -35,7 +35,7 @@ defmodule OpsCenterWeb.Plugs.VerifyInternalToken do
 
     case get_req_header(conn, "authorization") do
       ["Bearer " <> token] when byte_size(token) > 0 ->
-        if configured? and Plug.Crypto.secure_compare(token, expected_token) do
+        if configured? and shared_bearer?(token, expected_token) do
           conn
         else
           verify_grant(conn, token, configured?)
@@ -44,6 +44,17 @@ defmodule OpsCenterWeb.Plugs.VerifyInternalToken do
       _ ->
         auth_failure(conn, configured?)
     end
+  end
+
+  # During a rotation the previous shared value is accepted too, so hosts
+  # (deploy secrets) and guests (env) can switch at different times without a
+  # window in which either is refused. Unset it to end the switchover; an
+  # unset or empty previous value accepts nothing.
+  defp shared_bearer?(token, expected_token) do
+    previous = Application.get_env(:ops_center, :internal_api_token_previous)
+
+    Plug.Crypto.secure_compare(token, expected_token) or
+      (is_binary(previous) and previous != "" and Plug.Crypto.secure_compare(token, previous))
   end
 
   defp verify_grant(conn, token, configured?) do
@@ -85,10 +96,7 @@ defmodule OpsCenterWeb.Plugs.VerifyInternalToken do
     |> halt()
   end
 
-  defp calling_ip(conn) do
-    case get_req_header(conn, "x-forwarded-for") do
-      [chain | _] -> chain |> String.split(",") |> List.first() |> String.trim()
-      _ -> conn.remote_ip |> :inet.ntoa() |> to_string()
-    end
-  end
+  # The peer as RemoteIp resolved it in the endpoint. Never the first
+  # X-Forwarded-For entry: the client writes that one itself.
+  defp calling_ip(conn), do: conn.remote_ip |> :inet.ntoa() |> to_string()
 end
