@@ -437,7 +437,7 @@ defmodule OpsCenter.Jobs.ReconcilerShadowRun do
       # SwapBook.invoke_one DIRECTLY with no advisory lock, so a fallback
       # dispatch could run concurrently with a reactive Loop dispatch of
       # the same pair. Both runners now contend on the same
-      # placement-scoped pg_try_advisory_xact_lock fence, and the
+      # placement-scoped fence (a row lease since B-5299), and the
       # catch-everything branches mean an :exit mid-dispatch records a
       # failed outcome instead of killing the whole Oban run (remaining
       # pairs unevaluated). Per-pair dispatch failures were always

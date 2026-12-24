@@ -9,31 +9,26 @@ defmodule OpsCenter.ControlPlane.Reconciler.Dispatch do
   dispatch path — the fallback previously called `SwapBook.invoke_one/3`
   directly with NO fence and a hardcoded "default" placement):
 
-  * **Placement-scoped fence** — `pg_try_advisory_xact_lock` keyed
+  * **Placement-scoped fence** — a row lease in `actuation_leases` keyed
     `project:server:placement` (B-410: per-placement, so co-located
     placements actuate independently and cannot starve each other).
-    Transaction-scoped (the only correct form under PgBouncer
-    transaction pooling — a session-scoped lock leaks across pooled
-    backends). BOTH runners now contend on the same key, so a reactive
-    dispatch and a fallback dispatch of one placement serialize.
+    BOTH runners contend on the same key, so a reactive dispatch and a
+    fallback dispatch of one placement serialize. B-5299: acquire and
+    release are single committed statements and the actuator runs with
+    no transaction open; the lease used to be a `pg_try_advisory_xact_lock`
+    whose 180 s transaction wrapped 300 s RPCs.
   * **Durable attempt before the fence** — `SwapBook.ensure_attempt_open/2`
-    runs BEFORE the lock transaction, so the audit row does not share
-    fate with a dispatch that dies mid-transaction (B-111).
-  * **Catch-everything dispatch** — a `raise`/`exit` mid-actuation
-    (180s txn timeout, DBConnection ownership exit, :rpc brutal-kill)
-    is recorded as a failed outcome instead of killing the runner
-    (B-104 fix 2).
+    runs BEFORE the lease is taken, so the audit row does not share fate
+    with a dispatch that dies mid-actuation (B-111).
+  * **Catch-everything dispatch** — a `raise`/`exit`/`throw` mid-actuation
+    (an :rpc brutal-kill, a DBConnection ownership exit) is recorded as a
+    failed outcome instead of killing the runner (B-104 fix 2), and so is a
+    lease the database cannot give (B-5299).
 
-  Deliberately NOT in this extraction yet (ticket steps 1.4/1.5, next
-  increment): calling the actuator OUTSIDE the broad lock transaction,
-  and refusing `record_outcome` when the attempt generation rotated
-  while the actuator ran. Today the lock transaction wraps the
-  actuation (as the Loop always did) and the outcome is recorded after
-  it ends — identical to the pre-extraction Loop behaviour, now shared
-  by both runners.
+  Not here yet (ticket step 1.5): refusing `record_outcome` when the
+  attempt generation rotated while the actuator ran.
   """
 
-  alias Ecto.Adapters.SQL
   alias OpsCenter.ControlPlane.Reconciler.Actuator
   alias OpsCenter.ControlPlane.Reconciler.Loop
   alias OpsCenter.ControlPlane.Reconciler.SwapBook
@@ -43,9 +38,12 @@ defmodule OpsCenter.ControlPlane.Reconciler.Dispatch do
   require Ash.Query
   require Logger
 
-  # Generous bound for the lock-holding transaction: it wraps the actuation
-  # incl. the Fusebox RPC (longest is apply_version). Must exceed that RPC.
-  @actuator_lock_txn_timeout 180_000
+  # B-5299: how long an actuation lease lasts if its holder never releases it
+  # (the node died mid-RPC). It must outlast the longest actuation: apply_config
+  # and apply_version are 300 s RPCs, preceded by a boot-token push and artifact
+  # checks. A live holder always releases on its own; this only bounds how long a
+  # crashed one fences its placement.
+  @lease_ttl_s 600
 
   @doc """
   Dispatch `action` for `ctx` (the shared actuator context — same shape
@@ -106,74 +104,40 @@ defmodule OpsCenter.ControlPlane.Reconciler.Dispatch do
         ReplicaState.mark_apply_attempted(ctx.project.id, ctx.server.id, placement(ctx), authorize?: false)
     end
 
-    # B-050 Fix 3 / 2026-06-03: serialize actuation per (project, server, placement)
-    # with a TRANSACTION-scoped advisory lock. `pg_try_advisory_xact_lock`
-    # auto-releases when this transaction ends, on the SAME backend — the only
-    # correct form under PgBouncer transaction pooling. A session-scoped
-    # `pg_advisory_lock` leaks: acquire and release land on different pooled
-    # backends, so the lock is never released and silently blocks all future
-    # actuation of that pair (an old host's fusebox was stuck this way). The
-    # transaction wraps the whole actuation incl. the Fusebox RPC; the
-    # control plane is low-volume so holding one connection is acceptable.
+    # B-050 Fix 3 / B-5299: serialize actuation per (project, server, placement).
     #
-    # B-104 fix 2: both try blocks `catch kind, reason` — not just `rescue`.
-    # An `exit` (the 180s transaction timeout, a DBConnection ownership
-    # exit, an :rpc brutal-kill) used to propagate and kill the runner with
-    # zero failure record while Fusebox had already received the RPC —
-    # reality advanced, the control plane recorded nothing (the 2026-06-07
-    # example_app swap_start_new that vanished mid-dispatch). A control loop
-    # that dies on a single actuation is the opposite of self-healing
-    # (manifest §5.1 #9). The inner catch keeps the lock transaction
-    # committing cleanly; the outer catch covers exits from the
-    # transaction machinery itself.
-    txn =
-      try do
-        Repo.transaction(
-          fn ->
-            case SQL.query!(
-                   Repo,
-                   "SELECT pg_try_advisory_xact_lock(hashtext($1::text))",
-                   [lock_key]
-                 ) do
-              %{rows: [[true]]} ->
-                try do
-                  SwapBook.invoke_one(actuator, action, ctx)
-                rescue
-                  err ->
-                    Logger.error("Reconciler.Dispatch[#{via}]: actuator raised: #{Exception.message(err)}")
+    # Until B-5299 this was a `pg_try_advisory_xact_lock` inside a
+    # `Repo.transaction` that wrapped the whole actuation, Fusebox RPC included,
+    # bounded at 180 s. The RPCs it wrapped are allowed 300 s (apply_config,
+    # apply_version), so any host operation slower than 3 minutes lost its DB
+    # connection mid-RPC, failed as `:rollback` with no outcome recorded, and was
+    # retried first on the next pass of the serial Loop: on the 2026-12-23 and
+    # 2026-12-24 rollouts one project's slow apply_config kept fusebox's
+    # apply_version waiting for ~8 minutes. A longer transaction is no fix
+    # (Postgres reaps idle transactions after 5 min, B-108).
+    #
+    # So the fence is a committed ROW lease, as `Maintenance.Dispatcher` did in
+    # B-1582: acquire and release are single statements, nothing is held across
+    # the RPC, and a node that dies mid-RPC releases the placement when the lease
+    # expires. Session advisory locks stay out: they leak under PgBouncer
+    # transaction pooling (B-050).
+    #
+    # B-104 fix 2 still holds: the actuator call catches `raise` AND every
+    # `exit`/`throw` (an :rpc brutal-kill, an ownership exit), so a single
+    # actuation can never kill the runner without a failure record.
+    holder = "#{node()}/#{System.unique_integer([:positive])}"
 
-                    {:failed, "raised: #{Exception.message(err)}"}
-                catch
-                  kind, reason ->
-                    Logger.error("Reconciler.Dispatch[#{via}]: actuator #{kind}ed: #{describe_reason(reason)}")
+    case acquire_lease(lock_key, holder, action) do
+      :ok ->
+        result =
+          try do
+            invoke(actuator, action, ctx, via)
+          after
+            release_lease(lock_key, holder)
+          end
 
-                    {:failed, "#{kind}: #{describe_reason(reason)}"}
-                end
+        {outcome, error_msg} = result
 
-              %{rows: [[false]]} ->
-                :lock_not_acquired
-            end
-          end,
-          timeout: @actuator_lock_txn_timeout
-        )
-      catch
-        kind, reason ->
-          {:dispatch_died, kind, reason}
-      end
-
-    case txn do
-      {:ok, :lock_not_acquired} ->
-        # B-104 fix 3: :info, not :debug. A leaked/stuck lock-holder
-        # transaction silently swallows every re-dispatch — exactly when
-        # an operator reading the journal needs this line. Bounded by the
-        # per-pair 5s rate limit, so the volume is harmless.
-        Logger.info(
-          "Reconciler.Dispatch[#{via}]: advisory lock held by another instance project=#{ctx.project.slug} server=#{ctx.server.name} action=#{action} lock_key=#{lock_key}"
-        )
-
-        {:not_attempted, :advisory_lock_held}
-
-      {:ok, {outcome, error_msg}} ->
         Logger.info(
           "Reconciler.Dispatch[#{via}]: actuator=#{inspect(actuator)} action=#{action} outcome=#{outcome} project=#{ctx.project.slug} server=#{ctx.server.name} desired=#{slice(ctx.decision.desired_version)}"
         )
@@ -185,24 +149,101 @@ defmodule OpsCenter.ControlPlane.Reconciler.Dispatch do
 
         {:ok, outcome, error_msg}
 
-      {:dispatch_died, kind, reason} ->
-        msg = "#{kind}: #{describe_reason(reason)}"
-
-        Logger.error(
-          "Reconciler.Dispatch[#{via}]: actuator dispatch died (#{msg}) action=#{action} project=#{ctx.project.slug} server=#{ctx.server.name} — recording failure, runner survives"
+      :held ->
+        # B-104 fix 3: :info, not :debug. A leaked/stuck holder silently
+        # swallows every re-dispatch — exactly when an operator reading the
+        # journal needs this line. Bounded by the per-pair 5s rate limit.
+        Logger.info(
+          "Reconciler.Dispatch[#{via}]: actuation lease held by another instance project=#{ctx.project.slug} server=#{ctx.server.name} action=#{action} lock_key=#{lock_key}"
         )
 
-        # Best-effort error record on the open SwapAttempt; record_outcome
-        # never raises (the DB may be the thing that just exited).
+        {:not_attempted, :advisory_lock_held}
+
+      {:error, reason} ->
+        # B-5299: before, this branch (a failed lock transaction) logged and
+        # returned without a record, so the backoff never saw it.
+        msg = "lease: #{describe_reason(reason)}"
+
+        Logger.error(
+          "Reconciler.Dispatch[#{via}]: actuation lease unavailable (#{msg}) action=#{action} project=#{ctx.project.slug} server=#{ctx.server.name} — recording failure"
+        )
+
         SwapBook.record_outcome(action, :failed, msg, ctx)
 
         {:failed, msg}
+    end
+  end
+
+  defp invoke(actuator, action, ctx, via) do
+    SwapBook.invoke_one(actuator, action, ctx)
+  rescue
+    err ->
+      Logger.error("Reconciler.Dispatch[#{via}]: actuator raised: #{Exception.message(err)}")
+      {:failed, "raised: #{Exception.message(err)}"}
+  catch
+    kind, reason ->
+      Logger.error("Reconciler.Dispatch[#{via}]: actuator #{kind}ed: #{describe_reason(reason)}")
+      {:failed, "#{kind}: #{describe_reason(reason)}"}
+  end
+
+  # --- the actuation lease (B-5299) --------------------------------------------
+
+  # Atomic take-if-free-or-expired: the INSERT wins on an empty row, the UPDATE
+  # only when the existing lease has expired. A row back means it is ours.
+  defp acquire_lease(lock_key, holder, action) do
+    now = DateTime.utc_now()
+
+    sql = """
+    INSERT INTO actuation_leases (lock_key, holder, action, acquired_at, expires_at)
+    VALUES ($1, $2, $3, $4, $5)
+    ON CONFLICT (lock_key) DO UPDATE
+      SET holder = EXCLUDED.holder,
+          action = EXCLUDED.action,
+          acquired_at = EXCLUDED.acquired_at,
+          expires_at = EXCLUDED.expires_at
+      WHERE actuation_leases.expires_at < $4
+    RETURNING holder
+    """
+
+    case lease_query(sql, [
+           lock_key,
+           holder,
+           to_string(action),
+           now,
+           DateTime.shift(now, second: @lease_ttl_s)
+         ]) do
+      {:ok, %{num_rows: 1}} -> :ok
+      {:ok, %{num_rows: 0}} -> :held
+      {:error, reason} -> {:error, reason}
+    end
+  end
+
+  # Holder-scoped: a release only ever drops OUR lease, never one another
+  # instance took over after ours expired. Never raises: the actuation already
+  # happened and its outcome must still be recorded.
+  defp release_lease(lock_key, holder) do
+    case lease_query("DELETE FROM actuation_leases WHERE lock_key = $1 AND holder = $2", [
+           lock_key,
+           holder
+         ]) do
+      {:ok, %{num_rows: 1}} ->
+        :ok
+
+      {:ok, %{num_rows: 0}} ->
+        Logger.warning(
+          "Reconciler.Dispatch: lease #{lock_key} of #{holder} was already gone at release (expired and taken over?)"
+        )
 
       {:error, reason} ->
-        Logger.warning("Reconciler.Dispatch[#{via}]: actuator transaction failed: #{describe_reason(reason)}")
-
-        {:failed, "txn: #{describe_reason(reason)}"}
+        Logger.error("Reconciler.Dispatch: could not release lease #{lock_key}: #{describe_reason(reason)}")
     end
+  end
+
+  defp lease_query(sql, params) do
+    fun = Application.get_env(:ops_center, :dispatch_lease_query) || (&Repo.query/2)
+    fun.(sql, params)
+  catch
+    kind, reason -> {:error, {kind, reason}}
   end
 
   # B-2023: the placement's replica row has an apply stamp whose app has not

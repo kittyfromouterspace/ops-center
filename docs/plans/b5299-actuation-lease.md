@@ -52,3 +52,23 @@ ticket.
   success, failure and a raise; release never deletes another holder's lease.
 - Loop backoff: one `:timeout` failure engages the backoff; other errors still
   need three.
+
+## Decisions during the build
+
+- **A dedicated `actuation_leases` table**, not rows in `maintenance_leases`:
+  the reboot wave reads `maintenance_leases` for its fleet fence, and mixing
+  per-placement actuation rows into it would couple two unrelated fences. The
+  migration is additive (new table only).
+- **Lease TTL 600 s.** apply_config and apply_version are 300 s RPCs, preceded
+  by a boot-token push (15 s) and artifact checks. The TTL only matters when a
+  holder dies mid-RPC; it must never expire under a live one, which would let a
+  second instance in mid-restart.
+- **The lease timestamps are compared to a parameter, not `now()`**, so the
+  comparison never depends on the session time zone.
+- **`{:failed, "lease: …"}` keeps the old `{:failed, "txn: …"}` shape**, which
+  Loop and ShadowRun already handle, and it now goes through
+  `SwapBook.record_outcome/4`.
+- **Timeout backoff after one failure.** The test shows two rows over ten ticks,
+  not one: the first dispatch opens the SwapAttempt (B-111), so the second
+  tick's decision carries `swap_phase` and is a new backoff key. A hard error
+  still needs three identical failures per key.

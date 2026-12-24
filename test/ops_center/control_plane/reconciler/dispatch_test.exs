@@ -1,16 +1,16 @@
 defmodule OpsCenter.ControlPlane.Reconciler.DispatchTest do
   @moduledoc """
   B-1462 steps 1–2 contract tests for the shared dispatch boundary:
-  the placement-scoped fence is real, contended from a FOREIGN
-  connection (the way a second control-plane replica would contend),
-  and no actuation happens while the fence is held.
+  the placement-scoped fence is real and no actuation happens while it is
+  held. B-5299: the fence is a committed row lease, so no transaction or
+  connection checkout spans the actuator RPC.
   """
 
   use OpsCenter.DataCase, async: false
 
-  alias Ecto.Adapters.SQL
   alias OpsCenter.ControlPlane.Reconciler.Dispatch
   alias OpsCenter.Factory
+  alias OpsCenter.Repo
 
   defmodule CountingActuator do
     @moduledoc "Records invocation in the caller's mailbox (dispatch runs in-caller)."
@@ -18,9 +18,36 @@ defmodule OpsCenter.ControlPlane.Reconciler.DispatchTest do
 
     def apply_version(_ctx), do: :ok
 
-    def apply_config(_ctx) do
+    def apply_config(ctx) do
       send(self(), {:invoked, :apply_config})
-      :ok
+      send(self(), {:invoked, :apply_config, in_transaction?: Repo.in_transaction?()})
+
+      %{rows: rows} =
+        Repo.query!(
+          "SELECT holder, action, expires_at > $2 FROM actuation_leases WHERE lock_key = $1",
+          [Dispatch.lock_key(ctx), DateTime.utc_now()]
+        )
+
+      send(self(), {:lease_during_rpc, rows})
+
+      case Process.get(:actuator_mode, :ok) do
+        :ok ->
+          :ok
+
+        :fail ->
+          {:error, :boom}
+
+        :raise ->
+          raise "actuator blew up"
+
+        {:steal, key} ->
+          Repo.query!(
+            "UPDATE actuation_leases SET holder = 'thief/1' WHERE lock_key = $1",
+            [key]
+          )
+
+          :ok
+      end
     end
 
     def swap_start_new(_ctx), do: :ok
@@ -52,25 +79,27 @@ defmodule OpsCenter.ControlPlane.Reconciler.DispatchTest do
     %{ctx: ctx}
   end
 
+  # B-5299: the fence is a committed row lease (`actuation_leases`), not a
+  # transaction-scoped advisory lock held across the RPC. A second
+  # control-plane replica contends by finding a live row with another holder.
+
   test "the fence key is placement-scoped: nil and \"default\" are the same seat", %{ctx: ctx} do
     assert Dispatch.lock_key(ctx) == "#{ctx.project.id}:#{ctx.server.id}:default"
     assert Dispatch.lock_key(%{ctx | placement_name: "default"}) == Dispatch.lock_key(ctx)
     assert Dispatch.lock_key(%{ctx | placement_name: "ingest"}) != Dispatch.lock_key(ctx)
   end
 
-  test "a dispatch does not actuate while a FOREIGN connection holds the fence, then proceeds", %{
+  test "a dispatch does not actuate while another holder has a live lease, then proceeds", %{
     ctx: ctx
   } do
-    holder = start_holder_conn!(Dispatch.lock_key(ctx))
+    put_lease!(Dispatch.lock_key(ctx), "other-node/1", 300)
 
-    # Fence held server-side → the dispatch must not reach the actuator.
     assert {:not_attempted, :advisory_lock_held} =
              Dispatch.dispatch(:apply_config, ctx, via: "test")
 
     refute_received {:invoked, :apply_config}
 
-    # Fence released → same dispatch proceeds.
-    release_holder_conn!(holder)
+    Repo.query!("DELETE FROM actuation_leases WHERE lock_key = $1", [Dispatch.lock_key(ctx)])
 
     assert {:ok, :ok, nil} = Dispatch.dispatch(:apply_config, ctx, via: "test")
     assert_received {:invoked, :apply_config}
@@ -78,49 +107,73 @@ defmodule OpsCenter.ControlPlane.Reconciler.DispatchTest do
 
   test "different placements on the same (project, server) do NOT contend", %{ctx: ctx} do
     ingest_ctx = %{ctx | placement_name: "ingest"}
-    holder = start_holder_conn!(Dispatch.lock_key(ctx))
+    put_lease!(Dispatch.lock_key(ctx), "other-node/1", 300)
 
-    # The default seat is held; the ingest seat is free and dispatches.
     assert {:ok, :ok, nil} = Dispatch.dispatch(:apply_config, ingest_ctx, via: "test")
     assert_received {:invoked, :apply_config}
-
-    release_holder_conn!(holder)
   end
 
-  # --- foreign-connection fence holder -------------------------------------
-  #
-  # A RAW Postgrex connection, outside the sandbox pool: the advisory lock
-  # is server-side state, so a second connection is exactly how a second
-  # control-plane replica (or the reactive Loop vs the fallback worker on
-  # the same node) contends.
-
-  defp start_holder_conn!(lock_key) do
-    cfg = Application.get_env(:ops_center, OpsCenter.Repo)
-
-    {:ok, conn} =
-      Postgrex.start_link(
-        hostname: Keyword.fetch!(cfg, :hostname),
-        port: Keyword.get(cfg, :port, 5432),
-        database: Keyword.fetch!(cfg, :database),
-        username: Keyword.fetch!(cfg, :username),
-        password: Keyword.get(cfg, :password)
-      )
-
-    Postgrex.query!(conn, "BEGIN", [])
-
-    assert %{rows: [[true]]} =
-             Postgrex.query!(conn, "SELECT pg_try_advisory_xact_lock(hashtext($1::text))", [
-               lock_key
-             ]),
-           "test setup failed to take the fence — is another holder leaking?"
-
-    conn
+  test "the actuator runs with no transaction open (no DB checkout spans the RPC)", %{ctx: ctx} do
+    assert {:ok, :ok, nil} = Dispatch.dispatch(:apply_config, ctx, via: "test")
+    assert_received {:invoked, :apply_config, in_transaction?: false}
   end
 
-  defp release_holder_conn!(conn) do
-    Postgrex.query!(conn, "COMMIT", [])
-    GenServer.stop(conn)
-    :ok
+  test "while the actuator runs, its lease is a committed row naming the action", %{ctx: ctx} do
+    assert {:ok, :ok, nil} = Dispatch.dispatch(:apply_config, ctx, via: "test")
+    assert_received {:lease_during_rpc, [[_holder, "apply_config", true]]}
+  end
+
+  test "an expired lease of another holder is taken over", %{ctx: ctx} do
+    put_lease!(Dispatch.lock_key(ctx), "dead-node/1", -10)
+
+    assert {:ok, :ok, nil} = Dispatch.dispatch(:apply_config, ctx, via: "test")
+    assert_received {:invoked, :apply_config}
+  end
+
+  test "the lease is released after success, failure and a raise", %{ctx: ctx} do
+    for {mode, expect} <- [ok: {:ok, :ok, nil}, fail: {:ok, :failed, ":boom"}, raise: nil] do
+      Process.put(:actuator_mode, mode)
+      result = Dispatch.dispatch(:apply_config, ctx, via: "test")
+
+      if expect,
+        do: assert(result == expect),
+        else: assert({:ok, :failed, "raised: " <> _} = result)
+
+      assert lease_rows(Dispatch.lock_key(ctx)) == [],
+             "the #{mode} path left its lease behind"
+    end
+  end
+
+  test "a release never deletes a lease another holder took over meanwhile", %{ctx: ctx} do
+    key = Dispatch.lock_key(ctx)
+    Process.put(:actuator_mode, {:steal, key})
+
+    assert {:ok, :ok, nil} = Dispatch.dispatch(:apply_config, ctx, via: "test")
+    assert [["thief/1"]] = lease_rows(key)
+  end
+
+  test "a lease error is a recorded failure, not a silent one", %{ctx: ctx} do
+    Application.put_env(:ops_center, :dispatch_lease_query, fn _sql, _params ->
+      {:error, :db_down}
+    end)
+
+    on_exit(fn -> Application.delete_env(:ops_center, :dispatch_lease_query) end)
+
+    assert {:failed, "lease: " <> _} = Dispatch.dispatch(:apply_config, ctx, via: "test")
+    refute_received {:invoked, :apply_config}
+  end
+
+  defp put_lease!(key, holder, ttl_s) do
+    now = DateTime.utc_now()
+
+    Repo.query!(
+      "INSERT INTO actuation_leases (lock_key, holder, action, acquired_at, expires_at) VALUES ($1, $2, 'apply_config', $3, $4)",
+      [key, holder, now, DateTime.shift(now, second: ttl_s)]
+    )
+  end
+
+  defp lease_rows(key) do
+    Repo.query!("SELECT holder FROM actuation_leases WHERE lock_key = $1", [key]).rows
   end
 
   describe "B-2023: placement-aware apply stamp + in-flight dedupe" do

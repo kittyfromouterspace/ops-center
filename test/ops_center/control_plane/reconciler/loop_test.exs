@@ -66,6 +66,22 @@ defmodule OpsCenter.ControlPlane.Reconciler.LoopTest.OkActuator do
   def swap_reap(_ctx, _hash), do: :ok
 end
 
+defmodule OpsCenter.ControlPlane.Reconciler.LoopTest.TimeoutActuator do
+  @moduledoc """
+  B-5299 test stub: `swap_start_new` times out the way a Fusebox RPC does
+  (`{:badrpc, :timeout}` → `{:error, :timeout}`). In production each one has
+  already held the serial Loop for the whole RPC budget (up to 300 s).
+  """
+  @behaviour OpsCenter.ControlPlane.Reconciler.Actuator
+
+  def apply_version(_ctx), do: :ok
+  def apply_config(_ctx), do: :ok
+  def swap_start_new(_ctx), do: {:error, :timeout}
+  def swap_health_check_new(_ctx), do: :ok
+  def swap_haproxy_converge(_ctx), do: :ok
+  def swap_reap(_ctx, _hash), do: :ok
+end
+
 defmodule OpsCenter.ControlPlane.Reconciler.LoopTest do
   # async: false because we share DB state visible to the global Loop
   # (which is started by the application supervisor in test).
@@ -78,6 +94,7 @@ defmodule OpsCenter.ControlPlane.Reconciler.LoopTest do
   alias OpsCenter.ControlPlane.Reconciler.LoopTest.ExitActuator
   alias OpsCenter.ControlPlane.Reconciler.LoopTest.OkActuator
   alias OpsCenter.ControlPlane.Reconciler.LoopTest.RestartFailedActuator
+  alias OpsCenter.ControlPlane.Reconciler.LoopTest.TimeoutActuator
   alias OpsCenter.Domain.BuildArtifact
   alias OpsCenter.Domain.Placement
   alias OpsCenter.Domain.ProjectIntent
@@ -351,6 +368,21 @@ defmodule OpsCenter.ControlPlane.Reconciler.LoopTest do
       # yields <10 rows over these same 10 ticks (test above); this must not.
       assert rows == 10,
              "a self-resolving precondition must not be rate-limited during its grace, got #{rows}/10"
+    end
+
+    test "an RPC timeout backs off after its first occurrence (B-5299)", %{loop: loop} do
+      Application.put_env(:ops_center, :reconciler_actuator, TimeoutActuator)
+
+      {project, _server} = swap_drift_scenario()
+
+      capture_log(fn -> for _ <- 1..10, do: :ok = Loop.reevaluate_all(loop) end)
+
+      # Each timeout already held the serial Loop for the full RPC budget; the
+      # next tick must give other projects their turn instead of retrying it.
+      # Two rows, not one: the first dispatch opens the SwapAttempt (B-111), so
+      # the second tick's decision carries swap_phase and is a new backoff key.
+      # A hard error needs three identical failures per key (4 rows, above).
+      assert swap_start_new_rows(project.id) == 2
     end
 
     test "backoff never stops convergence: the attempt stays open and retryable", %{loop: loop} do
