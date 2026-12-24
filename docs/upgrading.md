@@ -46,6 +46,15 @@ No database migrations. The Elixir libraries stay at v1.1.0.
 
 ## Next release
 
+- **Repo and branch are platform-admin fields (B-30).** A project owner or
+  admin member who is not a platform admin can no longer change a project's
+  `repo` or `branch`, in the browser or the API. Platform admins change them
+  on the project's Settings tab (Source panel): review the change, then
+  confirm with a fresh two-factor code. Saving does not deploy; the new repo
+  needs its deploy key and webhook, and the old repo's should be removed. The
+  change shows on the project's timeline (field names only). Agents still
+  have no path to it.
+
 - **Add-on edge project is picked from existing projects (B-14).** Settings →
   Add-ons offers a select instead of free text, and `Addons.create` refuses a
   slug that isn't a project. An edge that can't take `paths.map` yet is

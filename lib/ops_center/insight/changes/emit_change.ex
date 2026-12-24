@@ -24,7 +24,9 @@ defmodule OpsCenter.Insight.Changes.EmitChange do
 
   require Logger
 
-  @project_shape_fields [:composition, :domains, :target_servers]
+  # B-30: repo and branch decide which code runs with the project's secrets, so a
+  # change is on the timeline (field names only, like every subject here).
+  @project_shape_fields [:composition, :domains, :target_servers, :repo, :branch]
 
   @impl true
   def change(changeset, opts, context) do

@@ -40,3 +40,14 @@ another organisation blocks builds until someone with that access is around.
 
 Out of scope: the same form doesn't request a certificate for a new domain
 (the ticket's related gap). Filed separately if not trivial.
+
+## Decisions during the build
+
+- The Source panel is its own card on the Settings tab, not two more fields
+  in "edit config": that form saves without a step-up, and project owners
+  use it. Only `confirm_repo` is a step-up event, so the review stays free.
+- A refused address clears the review and shows only the reason; the form
+  is re-rendered with the project's current values, never the input.
+- `system` projects: the panel is hidden, and `ProtectSystemProject` still
+  refuses the write underneath.
+- The domain-certificate gap on the edit-config form stays out of scope.
