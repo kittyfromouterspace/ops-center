@@ -19,6 +19,8 @@ defmodule OpsCenter.Domain.PublicEndpointStatus do
     data_layer: AshPostgres.DataLayer,
     authorizers: [Ash.Policy.Authorizer]
 
+  @max_error_length 1000
+
   postgres do
     table "public_endpoint_status"
     repo OpsCenter.Repo
@@ -42,6 +44,23 @@ defmodule OpsCenter.Domain.PublicEndpointStatus do
     create :create do
       accept [:domain, :probed_at, :status_code, :latency_ms, :outcome, :error, :vantage]
       primary? true
+
+      # B-35: a TLS failure's inspect(reason) runs past 255 characters. Keep
+      # the start (it names the error) and bound the row, so a long error can
+      # never cost the probe its record.
+      change fn changeset, _context ->
+        case Ash.Changeset.get_attribute(changeset, :error) do
+          error when is_binary(error) ->
+            Ash.Changeset.force_change_attribute(
+              changeset,
+              :error,
+              String.slice(error, 0, @max_error_length)
+            )
+
+          _ ->
+            changeset
+        end
+      end
     end
 
     read :recent_for_domain do
