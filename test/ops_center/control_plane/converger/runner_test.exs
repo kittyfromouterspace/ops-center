@@ -4,7 +4,11 @@ defmodule OpsCenter.ControlPlane.Converger.RunnerTest do
   observe → surface → (authoritative) converge → verify → rate-limit — with the
   right gating. Exercised via `run_tick/2` (no GenServer) against a fake Converger.
   """
-  use ExUnit.Case, async: false
+  # B-23: DataCase, not ExUnit.Case. run_tick writes (DivergenceRecorder, with
+  # the test config's `converger_divergence_writer: :any`), and without its own
+  # sandbox owner those writes rode on whatever shared owner an earlier test
+  # left behind: "owner exited" when that owner was being torn down.
+  use OpsCenter.DataCase, async: false
 
   alias OpsCenter.ControlPlane.Converger
   alias OpsCenter.ControlPlane.Converger.Runner
@@ -255,5 +259,15 @@ defmodule OpsCenter.ControlPlane.Converger.RunnerTest do
     assert verified() == [:d1]
     # converge returned :ok, so it's recorded (rate-limited) even though verify failed.
     assert Map.has_key?(state.last_converge, :d1)
+  end
+
+  test "B-23: a surfaced divergence is recorded in this test's own sandbox" do
+    set(mode: :shadow, divergences: [:d1])
+    Runner.run_tick(FakeConverger, fresh_state())
+
+    assert [%{converger: "fake", divergence_key: ":d1", mode: :shadow}] =
+             OpsCenter.Domain.ConvergerDivergence
+             |> Ash.read!(authorize?: false)
+             |> Enum.filter(&(&1.converger == "fake"))
   end
 end
