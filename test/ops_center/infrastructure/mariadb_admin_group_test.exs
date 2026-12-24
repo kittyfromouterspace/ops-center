@@ -107,4 +107,20 @@ defmodule OpsCenter.Infrastructure.MariaDBAdminGroupTest do
       assert MariaDBAdmin.parse_group_members([]) == []
     end
   end
+
+  # B-45: the async tools (promote/configure/seed) must never touch a member
+  # of a group: promoting a secondary lifts super_read_only and forks its
+  # GTID history.
+  describe "group_guard/1" do
+    test "a host in no group may be used by the async tools" do
+      assert MariaDBAdmin.group_guard([]) == :ok
+    end
+
+    test "a member in any state is refused, naming the state" do
+      for state <- ~w(ONLINE RECOVERING ERROR UNREACHABLE OFFLINE) do
+        assert MariaDBAdmin.group_guard([%{"MEMBER_STATE" => state}]) ==
+                 {:error, {:group_replication_member, state}}
+      end
+    end
+  end
 end

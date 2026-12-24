@@ -150,3 +150,46 @@ voter joins empty and copies the data. Writes to MySQL stop for the minute
 between the old primary's restart and the group's creation; plan for it.
 Run it without `--limit`: the group play needs every member and fails
 before deciding anything when one is missing or unreachable.
+
+## Tables the group cannot replicate
+
+Alert `mysql_tables_not_group_ready` (warning), or the role stops with
+"Refuse to form the group over tables it cannot replicate", or
+`opscenter-mysql-group bootstrap` answers `error=tables_not_group_ready`.
+
+Group Replication refuses every write to a table that is not InnoDB or has
+neither a primary key nor a unique key over NOT NULL columns. The site gets
+an error on its first write to such a table; reads keep working.
+
+1. List them on any member: `opscenter-mysql-group unfit-tables`
+   (`db.table:no_primary_key` or `db.table:engine_<ENGINE>`).
+2. Fix them in the app's migrations: add a primary key (an `id` column, or
+   the pair of columns of a pivot table), or `ALTER TABLE ... ENGINE=InnoDB`.
+   Don't change the schema by hand on a member: the change would not be in
+   the app's code.
+3. The alert clears on the next monitoring tick.
+
+`sql_require_primary_key` is left off on purpose: it would also refuse
+tables that have only a NOT NULL unique key, which the group accepts.
+
+## Backups
+
+The db voter dumps every MySQL database nightly with `db-backup` (role
+`db_backup`, `db_backup_mysql_enabled: true` on the voter), from its own
+member, so the primary is never slowed down. It dumps only while that member
+is ONLINE; a member that is RECOVERING, OFFLINE or in ERROR may be behind, so
+the run counts as failed (`mysql:*` in `failed`) and `backup_stale` fires
+for the MySQL databases after 36 h.
+
+Files: `mysql-<db>_<timestamp>.sql.gz` next to the PostgreSQL dumps, in the
+same Tarsnap archive. They are taken with `--single-transaction` (no locks)
+and `--set-gtid-purged=OFF`.
+
+Restore one database into the running group, on the primary (through the
+proxy on 3306 or on the primary's 3307):
+
+    gzip -dc mysql-<db>_<ts>.sql.gz | podman exec -i mariadb sh -c \
+      'MYSQL_PWD="$MYSQL_ROOT_PASSWORD" exec mysql -uroot'
+
+The dump recreates the database (`--databases`). The group replicates the
+restore to every member with new GTIDs.

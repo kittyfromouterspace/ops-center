@@ -86,6 +86,7 @@ defmodule OpsCenter.Monitoring.Category do
     patroni_leader_absent: :database,
     patroni_member_unhealthy: :database,
     mysql_group_degraded: :database,
+    mysql_tables_not_group_ready: :database,
     redis_replication_degraded: :database,
     db_connection_pressure: :database,
     db_disk_pressure: :database,

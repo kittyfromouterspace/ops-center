@@ -356,6 +356,29 @@ defmodule OpsCenter.Infrastructure.MariaDBAdmin do
     end
   end
 
+  # B-45: tables Group Replication refuses writes to. The same query is in
+  # roles/mariadb/files/opscenter-mysql-group (UNFIT_SQL).
+  @unfit_sql "SELECT CONCAT(t.TABLE_SCHEMA,'.',t.TABLE_NAME,':'," <>
+               "IF(t.ENGINE<>'InnoDB',CONCAT('engine_',t.ENGINE),'no_primary_key')) AS entry " <>
+               "FROM information_schema.TABLES t WHERE t.TABLE_TYPE='BASE TABLE' " <>
+               "AND t.TABLE_SCHEMA NOT IN ('mysql','sys','information_schema','performance_schema') " <>
+               "AND (t.ENGINE<>'InnoDB' OR NOT EXISTS (SELECT 1 FROM information_schema.STATISTICS s " <>
+               "WHERE s.TABLE_SCHEMA=t.TABLE_SCHEMA AND s.TABLE_NAME=t.TABLE_NAME AND s.NON_UNIQUE=0 " <>
+               "GROUP BY s.INDEX_NAME HAVING SUM(s.NULLABLE='YES')=0)) ORDER BY 1"
+
+  @doc """
+  B-45: the tables a MySQL group cannot replicate, as `"db.table:reason"`
+  (`no_primary_key` or `engine_<ENGINE>`). Group Replication needs InnoDB and
+  a primary key or a unique key over NOT NULL columns.
+  """
+  @spec unfit_tables(String.t()) :: {:ok, [String.t()]} | {:error, term()}
+  def unfit_tables(server) do
+    with {:ok, cfg} <- host_config(server),
+         {:ok, rows} <- query(cfg, @unfit_sql) do
+      {:ok, Enum.map(rows, & &1["entry"])}
+    end
+  end
+
   @doc false
   @spec parse_group_members([map()]) :: [map()]
   def parse_group_members(rows) do
@@ -407,6 +430,35 @@ defmodule OpsCenter.Infrastructure.MariaDBAdmin do
   end
 
   @doc """
+  B-45: refuse the async replication tools on a member of a MySQL group.
+
+  A group member (any MEMBER_STATE for itself, OFFLINE included: it rejoins on
+  its next start) is managed by Group Replication. Promoting it would lift
+  `super_read_only` and fork its GTID history; pointing it at an async source
+  or seeding it would overwrite what the group replicates. Use
+  `opscenter-mysql-group` there (runbook sql-redis-failover).
+  """
+  @spec group_guard([map()]) :: :ok | {:error, {:group_replication_member, String.t()}}
+  def group_guard([]), do: :ok
+
+  def group_guard([%{"MEMBER_STATE" => state} | _]), do: {:error, {:group_replication_member, state}}
+
+  defp not_in_group(cfg) do
+    if mysql?(cfg) do
+      case query(
+             cfg,
+             "SELECT MEMBER_STATE FROM performance_schema.replication_group_members " <>
+               "WHERE MEMBER_ID = @@server_uuid"
+           ) do
+        {:ok, rows} -> group_guard(rows)
+        {:error, reason} -> {:error, {:group_check_failed, reason}}
+      end
+    else
+      :ok
+    end
+  end
+
+  @doc """
   Point a seeded replica at the primary and start streaming.
 
   Sets `gtid_slave_pos` to `gtid_pos` (refusing to clobber a different
@@ -418,7 +470,8 @@ defmodule OpsCenter.Infrastructure.MariaDBAdmin do
   @spec configure_replica(String.t(), String.t(), String.t(), String.t(), String.t()) ::
           :ok | {:error, term()}
   def configure_replica(replica, primary, repl_user, repl_password, gtid_pos) do
-    with {:ok, rcfg} <- host_config(replica) do
+    with {:ok, rcfg} <- host_config(replica),
+         :ok <- not_in_group(rcfg) do
       if mysql?(rcfg),
         do: configure_mysql_replica(replica, rcfg, primary, repl_user, repl_password),
         else: configure_mariadb_replica(replica, rcfg, primary, repl_user, repl_password, gtid_pos)
@@ -481,7 +534,8 @@ defmodule OpsCenter.Infrastructure.MariaDBAdmin do
   """
   @spec promote_replica(String.t()) :: :ok | {:error, term()}
   def promote_replica(server) do
-    with {:ok, cfg} <- host_config(server) do
+    with {:ok, cfg} <- host_config(server),
+         :ok <- not_in_group(cfg) do
       if mysql?(cfg) do
         # Read-only is persisted (mysqld-auto.cnf) so it survives restarts;
         # lift it the same way, or the promoted primary turns read-only on
@@ -516,7 +570,9 @@ defmodule OpsCenter.Infrastructure.MariaDBAdmin do
   @spec seed_replica(String.t(), String.t(), keyword()) ::
           {:ok, String.t()} | {:error, term()}
   def seed_replica(replica, primary, opts \\ []) do
-    with {:ok, pcfg} <- host_config(primary) do
+    with {:ok, pcfg} <- host_config(primary),
+         {:ok, rcfg} <- host_config(replica),
+         :ok <- not_in_group(rcfg) do
       if mysql?(pcfg),
         do: seed_mysql_replica(replica, pcfg),
         else: seed_mariadb_replica(replica, primary, opts)

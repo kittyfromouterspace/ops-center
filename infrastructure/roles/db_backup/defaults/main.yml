@@ -45,6 +45,15 @@ db_backup_log_dir: /var/log/db-backup
 #   * ops_center.metrics: host/VM metric samples, 30-day rolling window
 #   * ops_center.replica_usage_samples: per-replica resource samples
 #   * ops_center.public_endpoint_status: endpoint probe results
+# B-45: dump PostgreSQL and/or the local MySQL/MariaDB member. Turn the MySQL
+# pass on where a member that never takes writes runs (the db voter), so the
+# dump never slows down the primary. The member must be ONLINE in its group
+# (or run no group) or the run counts as failed: a member that is behind must
+# not produce a backup that looks fresh.
+db_backup_pg_enabled: true
+db_backup_mysql_enabled: false
+db_backup_mysql_container: "{{ mariadb_container_name | default('mariadb') }}"
+
 db_backup_exclude_table_data:
   - ops_center.public.metrics
   - ops_center.public.replica_usage_samples

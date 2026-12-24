@@ -64,30 +64,61 @@ defmodule OpsCenterWeb.Api.BackupStatusController do
     end
   end
 
+  # `names` are `{engine, name}`. PostgreSQL names are reported as before;
+  # MySQL/MariaDB ones as "<engine>:<name>".
   defp record_all(names, at) do
-    Enum.reduce(names, {[], []}, fn name, {ok, failed} ->
+    Enum.reduce(names, {[], []}, fn {engine, name}, {ok, failed} ->
+      label = if engine == :postgresql, do: name, else: "#{engine}:#{name}"
+
       # authz: internal API (VerifyInternalToken); backup reporter has no user actor
-      case Database.record_backup(%{name: name, last_backup_at: at}, authorize?: false) do
-        {:ok, _} -> {[name | ok], failed}
-        {:error, _} -> {ok, [name | failed]}
+      case Database.record_backup(%{name: name, engine: engine, last_backup_at: at},
+             authorize?: false
+           ) do
+        {:ok, _} -> {ok ++ [label], failed}
+        {:error, _} -> {ok, failed ++ [label]}
       end
     end)
   end
 
   # A run that dumped nothing is not a successful run, and must not be accepted
   # as one — it would silently advance nothing while returning 200.
+  #
+  # B-45: `sql_databases` (with `sql_engine`, mysql or mariadb) are the MySQL
+  # databases the db voter dumped. A run that dumped only those is a success.
   defp fetch_databases(params) do
-    case Map.get(params, "databases") do
-      [_ | _] = names ->
-        case Enum.filter(names, &(is_binary(&1) and &1 != "")) do
-          [] -> {:error, "databases_empty"}
-          clean -> {:ok, clean}
-        end
+    with {:ok, sql} <- fetch_sql_databases(params) do
+      pg = params |> Map.get("databases") |> clean_names() |> Enum.map(&{:postgresql, &1})
 
-      _ ->
-        {:error, "missing_or_empty:databases"}
+      case pg ++ sql do
+        [] ->
+          if Map.has_key?(params, "databases"),
+            do: {:error, "databases_empty"},
+            else: {:error, "missing_or_empty:databases"}
+
+        all ->
+          {:ok, all}
+      end
     end
   end
+
+  @sql_engines %{"mysql" => :mysql, "mariadb" => :mariadb}
+
+  defp fetch_sql_databases(params) do
+    case clean_names(Map.get(params, "sql_databases")) do
+      [] ->
+        {:ok, []}
+
+      names ->
+        case Map.fetch(@sql_engines, Map.get(params, "sql_engine")) do
+          {:ok, engine} -> {:ok, Enum.map(names, &{engine, &1})}
+          :error -> {:error, "invalid:sql_engine"}
+        end
+    end
+  end
+
+  defp clean_names(names) when is_list(names), do: Enum.filter(names, &(is_binary(&1) and &1 != ""))
+
+  defp clean_names(_), do: []
 
   # The script stamps `20260730T090406Z`; accept ISO8601 too so a future reporter
   # is not forced into the compact form. Absent timestamp = now, since the report

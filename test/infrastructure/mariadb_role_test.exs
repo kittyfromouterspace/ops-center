@@ -105,4 +105,55 @@ defmodule OpsCenter.Infrastructure.MariaDBRoleTest do
              )
            ) =~ "read-only"
   end
+
+  # B-45: the group is never formed over tables it would refuse writes to.
+  describe "tables the group cannot replicate" do
+    @group_tasks Path.expand("../../infrastructure/roles/mariadb/tasks/group.yml", __DIR__)
+    @group_tool Path.expand(
+                  "../../infrastructure/roles/mariadb/files/opscenter-mysql-group",
+                  __DIR__
+                )
+
+    test "the play lists them and refuses before creating the group" do
+      tasks = YamlElixir.read_from_file!(@group_tasks)
+      names = Enum.map(tasks, & &1["name"])
+
+      list = Enum.find_index(names, &(&1 == "List tables the group could not replicate"))
+
+      refuse =
+        Enum.find_index(
+          names,
+          &(&1 == "Refuse to form the group over tables it cannot replicate")
+        )
+
+      create =
+        Enum.find_index(names, &(&1 == "Create the group on the member that holds the data"))
+
+      assert list && refuse && create
+      assert list < refuse and refuse < create
+
+      assert Enum.at(tasks, list)["ansible.builtin.command"] =~
+               "opscenter-mysql-group unfit-tables"
+    end
+
+    test "the tool reports them in state, lists them and refuses bootstrap" do
+      body = File.read!(@group_tool)
+      assert {_, 0} = System.cmd("bash", ["-n", @group_tool])
+      assert body =~ "unfit_tables=$unfit"
+      assert body =~ "unfit-tables) unfit_tables ;;"
+      assert body =~ "error=tables_not_group_ready"
+    end
+
+    test "the tool and MariaDBAdmin ask the same question" do
+      [_, sql] = Regex.run(~r/^UNFIT_SQL="(.*)"$/m, File.read!(@group_tool))
+
+      admin =
+        File.read!(Path.expand("../../lib/ops_center/infrastructure/mariadb_admin.ex", __DIR__))
+
+      [_, elixir] = Regex.run(~r/@unfit_sql (".*?ORDER BY 1")\n/s, admin)
+      {joined, _} = Code.eval_string(elixir)
+
+      assert String.replace(joined, " AS entry", "") == sql
+    end
+  end
 end
