@@ -10,7 +10,9 @@ defmodule OpsCenter.Domain.OperatorAction do
   ## Writers
 
   Writers: `OpsCenterWeb.DriftLive` event handlers (admin-only), and
-  `OpsCenter.Domain.CronControl` for project cron changes (B-21).
+  `OpsCenter.Domain.CronControl` for project cron changes (B-21),
+  `OpsCenter.Domain.ProcessControl` (B-46) and FleetControl's
+  `set_project_environment` (B-57).
   The reconciler does NOT write to this table.
 
   ## Why not use ReconcilerDecision rows
@@ -102,7 +104,9 @@ defmodule OpsCenter.Domain.OperatorAction do
                     :process_delete,
                     :process_restart,
                     :process_pause,
-                    :process_resume
+                    :process_resume,
+                    # B-57: a project's environment (and test APP_ENV name)
+                    :project_environment_set
                   ]
 
       allow_nil? false

@@ -62,7 +62,7 @@ vars are stack-agnostic and always present):
 - **phoenix/otp**: `PHX_SERVER`, `PHX_HOST`, `PORT`, `SERVER_NAME`,
   `SYSLOG_HOST`, `VICTORIALOGS_URL` + BEAM cluster (`RELEASE_NODE`,
   `CLUSTER_NODES`, cookie…).
-- **laravel**: `APP_ENV=production`, `APP_URL`, `LOG_CHANNEL=opscenter`
+- **laravel**: `APP_ENV` from the project's environment (below), `APP_URL`, `LOG_CHANNEL=opscenter`
   (the channel comes from the PHP runtime; UDP syslog to `SYSLOG_HOST`),
   `PORT`, `SERVER_NAME`, `SYSLOG_HOST`, `VICTORIALOGS_URL`. DB as
   discrete `DB_CONNECTION=mysql`, `DB_HOST` (fc-gateway MariaDB
@@ -90,6 +90,43 @@ vars are stack-agnostic and always present):
   `db_engine` says mariadb).
 - **static**: `PORT`, `SERVER_NAME` only.
 - **custom**: generic baseline (`PORT`, `SERVER_NAME`, syslog/VL URLs).
+
+### APP_ENV and the project's environment (B-57)
+
+For **laravel** and **php_plain**, `APP_ENV` follows the project's
+environment (B-5260, `set_project_environment` or `add_project`):
+
+| environment | APP_ENV |
+|---|---|
+| `test` | `staging`, or the project's `app_environment_name` |
+| `live` | `production` |
+| none | `production` |
+
+- **Not overridable from config:** `APP_ENV` in `Project.config` is ignored,
+  like every other derived key. `get_env` shows the value and its source.
+- **Gate production-only work the framework's way:** a scheduled job
+  declared with `->environments(['production'])` runs on the live project
+  and not on its test copy. The same goes for `app()->environment('production')`
+  checks in code.
+- **Custom name:** `app_environment_name` exists for apps whose own
+  convention isn't "staging" (e.g. "stage"). It is only allowed on a test
+  project; live and unset projects always run as `production`. Leaving test
+  clears it.
+- **Warning:** Laravel config keyed on the environment name must include the
+  test name, or that part of the app stays off on test. This covers Horizon's
+  `environments` in `config/horizon.php` (no queue workers start without a
+  matching entry), environment-specific service providers and
+  `->environments([...])` lists.
+- **Rollout:** changing the environment or the name changes the rendered env
+  and the config hash; the normal config apply rolls it out.
+
+The other profiles keep their environment variables in every environment:
+
+- **nextjs:** `NODE_ENV=production`. Next.js expects production builds, and
+  other values change both the build and the runtime.
+- **phoenix/otp:** `MIX_ENV` is fixed when the release is built, not at
+  runtime.
+- **flask, static:** no equivalent variable.
 
 DB engine resolution: `Project.config["db_engine"]`
 (`"mariadb"|"mysql"|"postgresql"`) wins; else stack default above.

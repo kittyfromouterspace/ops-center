@@ -179,6 +179,8 @@ defmodule OpsCenter.Agent.Policy do
     :link_environments,
     :unlink_environments,
     :promote_to_live,
+    # B-57: a project's environment (APP_ENV for laravel/php_plain), audited.
+    :set_project_environment,
     # B-24: GitHub deploy key + webhook through the connected account (admin).
     :setup_github,
     # B-5130: bounded cpu/memory/disk change (FleetControl, admin).

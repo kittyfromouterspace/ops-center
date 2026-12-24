@@ -36,11 +36,13 @@ defmodule OpsCenter.Domain.FleetControl do
     authorizers: [Ash.Policy.Authorizer]
 
   alias OpsCenter.ControlPlane.BuildIntake
+  alias OpsCenter.ControlPlane.EnvBuilder
   alias OpsCenter.ControlPlane.Reconciler.Actuators.Fusebox, as: FuseboxActuator
   alias OpsCenter.ControlPlane.Reconciler.Loop
   alias OpsCenter.ControlPlane.SyncIntent
   alias OpsCenter.Domain.BuildArtifact
   alias OpsCenter.Domain.ContainerBinding
+  alias OpsCenter.Domain.OperatorAction
   alias OpsCenter.Domain.Project
   alias OpsCenter.Domain.ProjectIntent
   alias OpsCenter.Domain.ReplicaState
@@ -401,7 +403,28 @@ defmodule OpsCenter.Domain.FleetControl do
         description:
           ~s(B-5260: "test" or "live" when the project is one environment of a product; omit otherwise. A live project may stand alone; link it to its test project with link_environments.)
 
+      argument :app_environment_name, :string,
+        description:
+          ~s(B-57: with environment "test", the APP_ENV name the app expects instead of "staging". Lowercase, max 32.)
+
       run fn input, _context -> add_project(input.arguments) end
+    end
+
+    action :set_project_environment, :string do
+      description ~s{Mark an existing project as the test or live environment of a product, or neither (B-57). For laravel and php_plain it sets APP_ENV: a test project runs as "staging" (or its name), live and unset as "production"; the change rolls out like any config change. Refused when it would break a test/live link (unlink_environments first). Leaving test clears the name. Audited (OperatorAction project_environment_set).}
+
+      argument :project, :string, allow_nil?: false, description: "Project slug."
+
+      argument :environment, :string,
+        allow_nil?: true,
+        description: ~s("test", "live", or null for a project that is not part of a test/live pair.)
+
+      argument :name, :string,
+        allow_nil?: true,
+        description:
+          ~s{Only with environment "test": the APP_ENV name the app expects instead of "staging" (e.g. "stage" when its Horizon environments are keyed on it). Lowercase letters, digits, - or _, max 32.}
+
+      run fn input, context -> set_project_environment(input.arguments, context.actor) end
     end
 
     action :link_environments, :string do
@@ -1254,7 +1277,7 @@ defmodule OpsCenter.Domain.FleetControl do
 
       {:ok,
        String.trim("""
-       env surface for #{slug}:
+       env surface for #{slug}:#{environment_line(project)}
 
        Tier 3 — plaintext config (#{map_size(config)}):
        #{render_lines(config_lines)}
@@ -1264,6 +1287,18 @@ defmodule OpsCenter.Domain.FleetControl do
        """)}
     end
   end
+
+  # B-57: the derived framework environment variable and where it comes from.
+  defp environment_line(%{stack: stack} = project) when stack in [:laravel, :php_plain] do
+    case EnvBuilder.app_env_source(project) do
+      {value, :test_custom} -> "\nAPP_ENV=#{value} (environment test, custom name)"
+      {value, :test_default} -> "\nAPP_ENV=#{value} (environment test, default)"
+      {value, :default} -> "\nAPP_ENV=#{value} (default)"
+    end
+  end
+
+  defp environment_line(%{stack: :nextjs}), do: "\nNODE_ENV=production (every environment)"
+  defp environment_line(_project), do: ""
 
   defp render_lines([]), do: "  (none)"
   defp render_lines(lines), do: Enum.join(lines, "\n")
@@ -1327,7 +1362,8 @@ defmodule OpsCenter.Domain.FleetControl do
             memory_mb: args[:memory_mb],
             cpu_units: args[:cpu_units],
             domain: args[:domain] || "#{String.replace(args.slug, "_", "-")}.internal",
-            environment: environment
+            environment: environment,
+            app_environment_name: args[:app_environment_name]
           },
           fn {_k, v} -> is_nil(v) end
         )
@@ -1372,6 +1408,85 @@ defmodule OpsCenter.Domain.FleetControl do
       {:ok,
        "filed for approval on /approvals (proposal #{proposal.id}): #{proposal.proposed_action} Live changes only once a person approves it."}
     end
+  end
+
+  # B-57: environment (and test APP_ENV name) of an existing project.
+  defp set_project_environment(args, actor) do
+    with {:ok, environment} <- check_environment(args[:environment]),
+         {:ok, project} <- fetch_project(args.project) do
+      name = args[:name]
+      clears? = environment != :test and is_binary(project.app_environment_name)
+      reason = "environment #{environment || "none"}" <> if(name, do: " name #{name}", else: "")
+
+      audited_env(project, reason, actor, fn ->
+        if name != nil and environment != :test do
+          {:error, "name is only allowed with environment \"test\" (live and unset projects run as production)"}
+        else
+          attrs = %{
+            environment: environment,
+            app_environment_name: if(environment == :test, do: name)
+          }
+
+          project
+          |> Ash.Changeset.for_update(:update, attrs, authorize?: false)
+          |> Ash.update()
+          |> case do
+            {:ok, p} ->
+              {:ok, environment_message(p, clears?)}
+
+            {:error, e} ->
+              {:error, "#{project.slug}: #{describe_errors(e)}" <> unlink_hint(project, e)}
+          end
+        end
+      end)
+    end
+  end
+
+  defp environment_message(p, clears?) do
+    env =
+      if p.environment,
+        do: "the #{p.environment} environment",
+        else: "not part of a test/live pair"
+
+    app_env =
+      if p.stack in [:laravel, :php_plain], do: "; APP_ENV=#{EnvBuilder.app_env(p)}", else: ""
+
+    cleared = if clears?, do: "; the test APP_ENV name was cleared", else: ""
+
+    "#{p.slug} is now #{env}#{app_env}#{cleared}; the config change rolls out through the normal apply (config hash recomputed)"
+  end
+
+  # A linked live project fails on environment_of; name the way out.
+  defp unlink_hint(%{environment: :live, environment_of: of}, _error) when is_binary(of),
+    do: " (it is linked to its test project #{of}; unlink_environments first)"
+
+  defp unlink_hint(_project, _error), do: ""
+
+  defp audited_env(project, reason, actor, fun) do
+    row =
+      OperatorAction.record!(
+        :project_environment_set,
+        project.id,
+        nil,
+        nil,
+        reason,
+        actor && Map.get(actor, :id),
+        authorize?: false
+      )
+
+    result = fun.()
+
+    {outcome, detail} =
+      case result do
+        {:ok, msg} -> {:ok, msg}
+        {:error, msg} -> {:error, to_string(msg)}
+      end
+
+    _ =
+      OperatorAction.update_outcome(row, outcome, String.slice(detail, 0, 500), authorize?: false)
+
+    Logger.info("FleetControl: set_project_environment #{project.slug}: #{reason} → #{outcome}")
+    result
   end
 
   defp unlink_environments(%{live: live}) do

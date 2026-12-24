@@ -6,6 +6,8 @@ defmodule OpsCenter.Domain.Project.Validations.EnvironmentLink do
     `:test` project and never the project itself.
   - A test project has at most one live project (also a unique index).
   - A test project that a live project links to stays a test project.
+  - B-57: `app_environment_name` is only set on a `:test` project and is a
+    short lowercase name (it becomes APP_ENV).
   """
 
   use Ash.Resource.Validation
@@ -23,8 +25,29 @@ defmodule OpsCenter.Domain.Project.Validations.EnvironmentLink do
     of = Ash.Changeset.get_attribute(changeset, :environment_of)
     slug = Ash.Changeset.get_attribute(changeset, :slug)
 
+    name = Ash.Changeset.get_attribute(changeset, :app_environment_name)
+
     with :ok <- check_link(env, of, slug, changeset.data),
+         :ok <- check_name(env, name),
          do: check_still_test(changeset, env)
+  end
+
+  @name ~r/\A[a-z][a-z0-9_-]{0,31}\z/
+
+  defp check_name(_env, nil), do: :ok
+
+  defp check_name(env, _name) when env != :test,
+    do:
+      {:error,
+       field: :app_environment_name, message: "is only allowed on a test project (live and unset run as production)"}
+
+  defp check_name(_env, name) do
+    if is_binary(name) and Regex.match?(@name, name),
+      do: :ok,
+      else:
+        {:error,
+         field: :app_environment_name,
+         message: "must be lowercase letters, digits, - or _, starting with a letter (max 32)"}
   end
 
   defp check_link(_env, nil, _slug, _data), do: :ok

@@ -279,6 +279,22 @@ defmodule OpsCenter.ControlPlane.EnvBuilder do
     end
   end
 
+  @doc """
+  B-57: the APP_ENV a laravel/php_plain project runs as, from its environment
+  (B-5260): a test project runs as its `app_environment_name` or "staging";
+  live and unset projects run as "production". Not overridable from
+  `project.config`. Returns `{value, source}` for get_env via `app_env_source/1`.
+  """
+  @spec app_env(map()) :: String.t()
+  def app_env(project), do: project |> app_env_source() |> elem(0)
+
+  @spec app_env_source(map()) :: {String.t(), :default | :test_default | :test_custom}
+  def app_env_source(%{environment: :test, app_environment_name: name}) when is_binary(name) and name != "",
+    do: {name, :test_custom}
+
+  def app_env_source(%{environment: :test}), do: {"staging", :test_default}
+  def app_env_source(_project), do: {"production", :default}
+
   # MariaDB HAProxy frontend on the fc-bridge gateway (roles/mariadb).
   @mariadb_port 3306
 
@@ -299,7 +315,7 @@ defmodule OpsCenter.ControlPlane.EnvBuilder do
 
       :laravel ->
         Map.merge(base, %{
-          "APP_ENV" => "production",
+          "APP_ENV" => app_env(project),
           "APP_URL" => "https://#{project.domain}",
           # ops-center/runtime defines it (UDP syslog to SYSLOG_HOST); Laravel's
           # own `syslog` channel is local and the guest runs no syslog daemon.
@@ -334,7 +350,7 @@ defmodule OpsCenter.ControlPlane.EnvBuilder do
 
       :php_plain ->
         Map.merge(base, %{
-          "APP_ENV" => "production",
+          "APP_ENV" => app_env(project),
           "REDIS_HOST" => pb_ip,
           "REDIS_PORT" => "6379",
           "REDIS_USERNAME" => project.slug,

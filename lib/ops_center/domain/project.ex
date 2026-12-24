@@ -134,6 +134,7 @@ defmodule OpsCenter.Domain.Project do
         :mission_group,
         :environment,
         :environment_of,
+        :app_environment_name,
         :agent_query_enabled,
         :stack
       ]
@@ -234,6 +235,7 @@ defmodule OpsCenter.Domain.Project do
         :mission_group,
         :environment,
         :environment_of,
+        :app_environment_name,
         :agent_query_enabled,
         :stack
       ]
@@ -368,7 +370,9 @@ defmodule OpsCenter.Domain.Project do
     # not affect ProjectIntent.desired_config_hash.
     # B-5260 (B-5259 design): which environment of a product this project is.
     # nil = not part of a test/live pair (every project before B-5260, and the
-    # platform's own). Not part of the env surface: no config-hash effect.
+    # platform's own). B-57: for laravel/php_plain it picks APP_ENV (test →
+    # "staging" or app_environment_name; live/nil → "production"), so it is
+    # part of the env surface and the config hash for those stacks.
     attribute :environment, :atom do
       public? true
       constraints one_of: [:test, :live]
@@ -381,6 +385,16 @@ defmodule OpsCenter.Domain.Project do
     attribute :environment_of, :string do
       public? true
       description "On a live project: the slug of its test project."
+    end
+
+    # B-57: the APP_ENV a test project runs as, when the app's own convention
+    # isn't "staging" (e.g. Horizon environments keyed on "stage"). Only
+    # allowed on a :test project (EnvironmentLink); live and unset projects
+    # always run as "production".
+    attribute :app_environment_name, :string do
+      public? true
+
+      description "On a test project: the APP_ENV name it runs as (default \"staging\"). Lowercase, max 32."
     end
 
     attribute :mission_group, :string do

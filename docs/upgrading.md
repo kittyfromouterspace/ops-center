@@ -55,6 +55,24 @@ No database migrations. The Elixir libraries stay at v1.1.0.
   token endpoint answers 409 `permission_not_granted` instead of 502
   `mint_failed`. No migration.
 
+- **APP_ENV follows the project's environment (B-57).** For laravel and
+  php_plain, a project with `environment: test` now runs as
+  `APP_ENV=staging`, or as its `app_environment_name` when one is set.
+  Live projects and projects without an environment keep
+  `APP_ENV=production`; their env and config hash are unchanged, so they
+  don't re-apply on upgrade.
+  - **Test projects re-apply once on upgrade**, because their rendered
+    APP_ENV changes. Before upgrading, check each test project's
+    environment-keyed config: Horizon `environments`, environment-specific
+    service providers, `->environments([...])` in the schedule. That
+    config must know "staging" (or set the name the app expects with
+    `set_project_environment`), or its queue workers won't start.
+  - **Migration `b57_app_environment_name`:** adds the nullable column
+    `projects.app_environment_name`. Additive.
+  - **New MCP tool `set_project_environment`** (admin, audited as
+    `project_environment_set`): marks an existing project test, live or
+    neither, with an optional test name.
+
 ## v1.1.38
 
 Upgrade core, ops-center-host and ops-center-builder together (the release

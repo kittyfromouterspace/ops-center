@@ -67,6 +67,8 @@ defmodule OpsCenter.Domain do
     # B-5260: test/live environment and the live project's test slug.
     :environment,
     :environment_of,
+    # B-57: a test project's APP_ENV name (nil = "staging").
+    :app_environment_name,
     :database_name,
     :memory_mb,
     :disk_size_mb,
@@ -197,9 +199,14 @@ defmodule OpsCenter.Domain do
     # forbidden, because they accept internal fields (vm_ip, release_cookie).
     tool :add_project, FleetControl, :add_project,
       description:
-        "Add a tenant project (admin): slug, name, repo (git URL), stack (phoenix|otp|laravel|php_plain|nextjs|flask|static), target_servers (registered names), optional branch (branch or tag, default main), port (default 4000), memory_mb, cpu_units, domain, environment (test|live, B-5260). Then provision_project inside a break-glass window, then build_project. Verify with get_project_by_slug."
+        "Add a tenant project (admin): slug, name, repo (git URL), stack (phoenix|otp|laravel|php_plain|nextjs|flask|static), target_servers (registered names), optional branch (branch or tag, default main), port (default 4000), memory_mb, cpu_units, domain, environment (test|live, B-5260), app_environment_name (with test: APP_ENV name instead of staging, B-57). Then provision_project inside a break-glass window, then build_project. Verify with get_project_by_slug."
 
     # B-5260: test/live environments of one product (B-5259 design).
+    # B-57: environment of an existing project; drives APP_ENV for laravel/php_plain.
+    tool :set_project_environment, FleetControl, :set_project_environment,
+      description:
+        ~s{Mark an existing project test, live or neither (admin, B-57). For laravel/php_plain this sets APP_ENV: test runs as "staging" (or name), live and unset as "production"; the change rolls out through the normal config apply. Refused when it would break a test/live link (unlink_environments first). Args: project, environment ("test"|"live"|null), optional name (only with "test"). Verify with get_env (APP_ENV line) and get_project_by_slug.}
+
     tool :link_environments, FleetControl, :link_environments,
       description:
         "Link a test project and a live project of one product (admin, B-5260): one mission page for both; live runs test's builds (artifact_source_slug) with its version pinned, so it only moves on repin_project. Idempotent. Args: test, live (slugs). Verify with get_project_by_slug (environment, environment_of)."
