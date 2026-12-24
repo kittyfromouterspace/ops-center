@@ -247,6 +247,22 @@ defmodule OpsCenter.ControlPlane.Reconciler.DispatchTest do
       refute_received {:invoked, :apply_config}
     end
 
+    test "B-8: a scheduled retry after a failed migrate goes through despite the stamp", %{
+      ctx: ctx
+    } do
+      now = DateTime.utc_now()
+
+      replica!(ctx, "default", %{
+        app_last_heartbeat_at: DateTime.shift(now, minute: -1),
+        last_apply_attempted_at: DateTime.shift(now, second: -20)
+      })
+
+      ctx = put_in(ctx, [:decision], Map.put(ctx.decision, :metadata, %{apply_retry: 2}))
+
+      assert {:ok, :ok, _} = Dispatch.dispatch(:apply_config, ctx, via: "test")
+      assert_received {:invoked, :apply_config}
+    end
+
     test "once the app has heartbeated after the apply, a new apply_config goes through", %{
       ctx: ctx
     } do

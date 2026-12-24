@@ -478,6 +478,37 @@ defmodule OpsCenter.ControlPlane.ReconcilerTest do
              call(%{intent: intent(), replica: rep, artifact: ready_artifact()})
   end
 
+  describe "B-8: a failed in-place restart is retried soon" do
+    test "with a retry due, config drift re-dispatches :apply_config despite the in-flight stamp" do
+      rep =
+        replica(
+          observed_config_hash: "cfg-v0",
+          last_heartbeat_at: DateTime.shift(DateTime.utc_now(), minute: -2),
+          last_apply_attempted_at: DateTime.shift(DateTime.utc_now(), second: -20)
+        )
+
+      assert %Decision{decision: :apply_config, metadata: %{apply_retry: 2}} =
+               call(%{intent: intent(), replica: rep, artifact: ready_artifact(), apply_retry: 2})
+    end
+
+    test "without one, the in-flight hold is unchanged" do
+      rep =
+        replica(
+          observed_config_hash: "cfg-v0",
+          last_heartbeat_at: DateTime.shift(DateTime.utc_now(), minute: -2),
+          last_apply_attempted_at: DateTime.shift(DateTime.utc_now(), second: -20)
+        )
+
+      assert %Decision{decision: :bare_metal_in_flight} =
+               call(%{
+                 intent: intent(),
+                 replica: rep,
+                 artifact: ready_artifact(),
+                 apply_retry: nil
+               })
+    end
+  end
+
   test ":apply_config refires after post-attempt heartbeat still reports old config hash" do
     heartbeat_after_attempt = DateTime.utc_now()
     recent_attempt = DateTime.shift(heartbeat_after_attempt, second: -10)

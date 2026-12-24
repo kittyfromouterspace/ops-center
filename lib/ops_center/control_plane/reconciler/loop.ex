@@ -90,10 +90,14 @@ defmodule OpsCenter.ControlPlane.Reconciler.Loop do
     #   Keyed on the full cache_entry (decision, desired_version, config_hash,
     #   swap_phase) so ANY change to what we are trying to do resets it — a new
     #   deploy must never inherit the previous target's backoff.
+    # apply_failures: %{key => %{config_hash, attempts, failed_at_ms}}
+    #   B-8: the last in-place apply_config that failed in migrate/restart, kept
+    #   across the in-flight ticks that follow it (which clear `failures`).
     defstruct last_decision: %{},
               debounce_timers: %{},
               last_evaluated_at: %{},
               failures: %{},
+              apply_failures: %{},
               subscribed?: false
   end
 
@@ -1313,7 +1317,13 @@ defmodule OpsCenter.ControlPlane.Reconciler.Loop do
         project: project,
         host_vm_running: host_vm_running,
         build_in_flight: build_in_flight,
-        app_cpu_cores: app_cpu_cores
+        app_cpu_cores: app_cpu_cores,
+        apply_retry:
+          apply_retry(
+            Map.get(state.apply_failures, key),
+            intent && intent.desired_config_hash,
+            now_ms()
+          )
       })
 
     # B-151: the rolling-deploy gate is computed HERE — inside the single funnel
@@ -1453,6 +1463,7 @@ defmodule OpsCenter.ControlPlane.Reconciler.Loop do
 
         state
         |> record_attempt_outcome(key, decision, actuator_outcome, actuator_error)
+        |> record_apply_failure(key, decision, actuator_outcome, actuator_error)
         |> Map.update!(:last_decision, &Map.put(&1, key, cache_entry))
     end
   end
@@ -1565,6 +1576,56 @@ defmodule OpsCenter.ControlPlane.Reconciler.Loop do
   end
 
   defp now_ms, do: System.monotonic_time(:millisecond)
+
+  # --- B-8: retry a failed in-place restart soon ---------------------------------
+  #
+  # A failed `bin/migrate` (or restart) on an in-place apply_config leaves the
+  # app stopped: the host stopped the old app before migrate. Nothing heartbeats,
+  # so the in-flight gates (Reconciler.apply_config_in_flight?/1, Dispatch's
+  # B-2023 guard) would hold the next attempt for their 300 s cap. Three quick
+  # retries heal a transient cause (a short DB outage, a lock timeout) within
+  # about two minutes; after them the normal cadence resumes, so a real schema
+  # error doesn't restart the app every minute. In memory and per node: a peer
+  # node's Loop keeps the normal cadence, which is the safe side.
+  @apply_retry_delays_ms [15_000, 30_000, 60_000]
+  @retryable_apply_errors ["migrate_failed", "restart_failed"]
+
+  @doc false
+  @spec retryable_apply_error?(String.t() | nil) :: boolean()
+  def retryable_apply_error?(err) when is_binary(err), do: Enum.any?(@retryable_apply_errors, &String.contains?(err, &1))
+
+  def retryable_apply_error?(_), do: false
+
+  @doc false
+  # The retry number (2, 3, 4) when one is due now, else nil.
+  @spec apply_retry(map() | nil, String.t() | nil, integer()) :: pos_integer() | nil
+  def apply_retry(%{config_hash: hash, attempts: n, failed_at_ms: at}, hash, now)
+      when n <= length(@apply_retry_delays_ms) do
+    if now - at >= Enum.at(@apply_retry_delays_ms, n - 1), do: n + 1
+  end
+
+  def apply_retry(_entry, _desired_config_hash, _now), do: nil
+
+  defp record_apply_failure(state, key, %Decision{decision: :apply_config} = d, :failed, error) do
+    if retryable_apply_error?(error && to_string(error)) do
+      attempts =
+        case Map.get(state.apply_failures, key) do
+          %{config_hash: h, attempts: n} when h == d.desired_config_hash -> n + 1
+          _ -> 1
+        end
+
+      entry = %{config_hash: d.desired_config_hash, attempts: attempts, failed_at_ms: now_ms()}
+      %{state | apply_failures: Map.put(state.apply_failures, key, entry)}
+    else
+      state
+    end
+  end
+
+  defp record_apply_failure(state, key, %Decision{decision: d}, outcome, _error)
+       when (d == :apply_config and outcome == :ok) or d == :converged,
+       do: %{state | apply_failures: Map.delete(state.apply_failures, key)}
+
+  defp record_apply_failure(state, _key, _decision, _outcome, _error), do: state
 
   defp cache_entry(%Decision{} = decision) do
     {decision.decision, decision.desired_version, decision.desired_config_hash, decision.swap_phase}

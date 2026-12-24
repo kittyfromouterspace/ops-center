@@ -294,6 +294,34 @@ defmodule OpsCenter.ControlPlane.Reconciler.LoopTest do
     end
   end
 
+  describe "B-8: retry schedule after a failed in-place restart" do
+    test "only migrate and restart failures count" do
+      assert Loop.retryable_apply_error?(~s({:migrate_failed, "lock timeout"}))
+      assert Loop.retryable_apply_error?(~s({:restart_failed, "beam never appeared"}))
+      refute Loop.retryable_apply_error?(":timeout")
+      refute Loop.retryable_apply_error?(nil)
+    end
+
+    test "a retry is due 15, 30, then 60 s after the 1st, 2nd and 3rd failure, then never" do
+      failed_at = 1_000_000
+
+      for {attempts, wait_ms} <- [{1, 15_000}, {2, 30_000}, {3, 60_000}] do
+        entry = %{config_hash: "cfg-v1", attempts: attempts, failed_at_ms: failed_at}
+        refute Loop.apply_retry(entry, "cfg-v1", failed_at + wait_ms - 1)
+        assert Loop.apply_retry(entry, "cfg-v1", failed_at + wait_ms) == attempts + 1
+      end
+
+      entry = %{config_hash: "cfg-v1", attempts: 4, failed_at_ms: failed_at}
+      refute Loop.apply_retry(entry, "cfg-v1", failed_at + 3_600_000)
+    end
+
+    test "a different desired config hash is a new target: no retry from the old failure" do
+      entry = %{config_hash: "cfg-v1", attempts: 1, failed_at_ms: 0}
+      refute Loop.apply_retry(entry, "cfg-v2", 60_000)
+      refute Loop.apply_retry(nil, "cfg-v1", 60_000)
+    end
+  end
+
   describe "dispatch outcomes" do
     test "every Dispatch skip maps to :not_attempted, never a CaseClauseError" do
       # 2026-10-20: `{:not_attempted, :apply_in_flight}` (B-2023) crashed the

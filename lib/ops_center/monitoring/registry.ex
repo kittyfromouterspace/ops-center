@@ -319,6 +319,8 @@ defmodule OpsCenter.Monitoring.Registry do
     # host. Without this rule B-978 would trade a VM-stopping storm for an
     # invisible outage. Page; shadow until 2026-08-21.
     OpsCenter.Monitoring.Rules.RecreateSuppressed,
+    # B-8: an in-place restart failed in migrate/restart, so the app is down.
+    OpsCenter.Monitoring.Rules.ApplyMigrateFailed,
     # B-3077: bound secrets older than 180 days, one finding per project.
     # Dashboard only: the standing report that keeps rotation routine.
     OpsCenter.Monitoring.Rules.SecretRotationDue

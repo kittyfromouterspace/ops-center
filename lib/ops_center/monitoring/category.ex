@@ -61,6 +61,7 @@ defmodule OpsCenter.Monitoring.Category do
     swap_drain_stalled: :deploy,
     stale_version_vm: :deploy,
     recreate_suppressed: :deploy,
+    apply_migrate_failed: :deploy,
     build_step_failures: :deploy,
     build_agent_down: :deploy,
     pg_writer_degraded: :deploy,
