@@ -10,6 +10,7 @@ defmodule OpsCenter.TicketingTest do
   alias OpsCenter.Factory
   alias OpsCenter.Planning.BacklogItem
   alias OpsCenter.Planning.TicketSyncWorker
+  alias OpsCenter.Ticketing.Footer
   alias OpsCenter.Ticketing.Providers.GitHub
   alias OpsCenter.Ticketing.Providers.Jira
   alias OpsCenter.Ticketing.Sync
@@ -245,6 +246,60 @@ defmodule OpsCenter.TicketingTest do
       adf = Jira.text_to_adf("First para\n\nSecond para")
       assert length(adf["content"]) == 2
       assert Jira.adf_to_text(adf) == "First para\n\nSecond para"
+    end
+  end
+
+  # B-48: the Jira editor rewrites the footer paragraph we sent.
+  describe "footer after a description edited in the Jira UI" do
+    defp para(nodes), do: %{"type" => "paragraph", "content" => nodes}
+    defp text(t), do: %{"type" => "text", "text" => t}
+
+    test "a hardBreak between rule and footer line comes back as a line break" do
+      adf = %{
+        "type" => "doc",
+        "version" => 1,
+        "content" => [
+          para([text("The widget breaks.")]),
+          para([text("---"), %{"type" => "hardBreak"}, text("OpsCenter B-7")])
+        ]
+      }
+
+      assert Jira.adf_to_text(adf) == "The widget breaks.\n\n---\nOpsCenter B-7"
+      assert Footer.strip(Jira.adf_to_text(adf)) == "The widget breaks."
+    end
+
+    test "a divider (rule node) with the footer line in its own paragraph" do
+      adf = %{
+        "type" => "doc",
+        "version" => 1,
+        "content" => [
+          para([text("The widget breaks.")]),
+          %{"type" => "rule"},
+          para([text("OpsCenter B-7")])
+        ]
+      }
+
+      assert Footer.strip(Jira.adf_to_text(adf)) == "The widget breaks."
+    end
+
+    test "longer rule, NBSP, blank lines and CRLF are all stripped" do
+      for footer <- [
+            "\n\n-----\nOpsCenter B-7",
+            "\n\n---\u00A0\nOpsCenter B-7",
+            "\n\n --- \n\nOpsCenter B-7\n",
+            "\r\n\r\n---\r\nOpsCenter B-7\r\n",
+            "\n\n---\n\n\nOpsCenter B-7 · superseded by B-9"
+          ] do
+        assert Footer.strip("Body" <> footer) == "Body", "not stripped: #{inspect(footer)}"
+      end
+    end
+
+    test "a footer that is not at the end, or a rule without the footer, stays" do
+      kept = "Body\n\n---\nOpsCenter B-7\n\nMore text after it."
+      assert Footer.strip(kept) == kept
+
+      rule_only = "Body\n\n-----\nnot a footer"
+      assert Footer.strip(rule_only) == rule_only
     end
   end
 
