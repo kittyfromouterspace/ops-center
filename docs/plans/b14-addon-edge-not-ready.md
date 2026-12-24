@@ -42,3 +42,17 @@ exist, every request got a 503, and `mount_status/1` said "mounted".
 - `create/2` refuses an unknown `edge_project`; a known one works.
 - A cached status with an unknown project gives `:unknown_project` and no
   edge entry.
+
+## Decisions during the build
+
+- Readiness lives in `:persistent_term`, written only on a change of state
+  (first failure, each 5-minute retry, recovery), never per tick.
+- `edge_entries/0` deliberately ignores readiness; otherwise the desired map
+  would be empty when the edge becomes ready and the mount could never come
+  back (`mount_status/1` and the sidebar do consider it).
+- The project check runs at refresh (cached in the status) and at create,
+  not per render. A cache without the flag counts as known.
+- If the project table can't be read, `project_exists?/1` answers true: a
+  read failure must not unmount a working add-on.
+- The edit form has no update path for `edge_project` today (create only),
+  so only create validates.

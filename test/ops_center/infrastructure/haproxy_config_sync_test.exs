@@ -7,6 +7,7 @@ defmodule OpsCenter.Infrastructure.HAProxyConfigSyncTest do
   """
   use ExUnit.Case, async: true
 
+  alias OpsCenter.Infrastructure.HAProxyConfigSync
   alias OpsCenter.Infrastructure.HAProxyConfigSync, as: Sync
 
   defp project(slug, domain, domains \\ []), do: %{slug: slug, domain: domain, domains: domains}
@@ -53,5 +54,62 @@ defmodule OpsCenter.Infrastructure.HAProxyConfigSyncTest do
 
   test "no projects → empty maps" do
     assert Sync.map_pairs([]) == %{exact: [], wildcard: []}
+  end
+
+  describe "B-14: a map write the edge can't take" do
+    @t0 1_000_000
+
+    test "the first file-system failure warns once and waits 5 minutes" do
+      assert {:warn_once, entry} =
+               Sync.map_sync_step(
+                 nil,
+                 {:error, :eacces},
+                 @t0
+               )
+
+      assert entry.reason == :eacces
+      assert entry.retry_at_ms == @t0 + 300_000
+
+      assert {:quiet, entry2} =
+               Sync.map_sync_step(
+                 entry,
+                 {:error, :eacces},
+                 @t0 + 300_000
+               )
+
+      assert entry2.retry_at_ms == @t0 + 600_000
+
+      assert Sync.map_sync_due?(entry, @t0 + 299_999) ==
+               false
+
+      assert Sync.map_sync_due?(entry, @t0 + 300_000)
+      assert Sync.map_sync_due?(nil, @t0)
+    end
+
+    test "success after a failure logs once and clears; success alone is silent" do
+      {:warn_once, entry} =
+        Sync.map_sync_step(nil, {:error, :enoent}, @t0)
+
+      assert {:recovered, nil} =
+               Sync.map_sync_step(entry, :ok, @t0 + 1)
+
+      assert {:ok, nil} = Sync.map_sync_step(nil, :ok, @t0)
+    end
+
+    test "an RPC or other error still warns every time and marks nothing" do
+      assert {:warn, nil} =
+               Sync.map_sync_step(
+                 nil,
+                 {:badrpc, :nodedown},
+                 @t0
+               )
+
+      assert {:warn, nil} =
+               Sync.map_sync_step(
+                 nil,
+                 {:error, :timeout},
+                 @t0
+               )
+    end
   end
 end

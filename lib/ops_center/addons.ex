@@ -35,12 +35,14 @@ defmodule OpsCenter.Addons do
   alias OpsCenter.Domain.Addon
   alias OpsCenter.Domain.Secret
 
+  require Ash.Query
   require Logger
 
   @contract_versions [1]
   @capabilities %{"ui" => :ui, "approvals" => :approvals, "pulse" => :pulse}
   @roles %{"admin" => :admin, "user" => :user, "mission_user" => :mission_user}
   @rank %{admin: 3, user: 2, mission_user: 1}
+  # --- entries ----------------------------------------------------------------
   @cache {__MODULE__, :status}
   @secret_service "addons"
   @timeout_ms 3_000
@@ -50,8 +52,6 @@ defmodule OpsCenter.Addons do
   # the puzzle piece.
   @icons ~w(hero-home hero-play hero-folder hero-user-group hero-chart-bar
             hero-cpu-chip hero-sparkles hero-bolt hero-cog-6-tooth hero-puzzle-piece)
-
-  # --- entries ----------------------------------------------------------------
 
   @type entry :: %{
           slug: String.t(),
@@ -176,7 +176,8 @@ defmodule OpsCenter.Addons do
       edge_project: string(attrs["edge_project"])
     }
 
-    with {:ok, addon} <-
+    with :ok <- known_project(params.edge_project),
+         {:ok, addon} <-
            Addon
            |> Ash.Changeset.for_create(:create, params, actor: actor)
            |> Ash.create()
@@ -185,6 +186,27 @@ defmodule OpsCenter.Addons do
       {:ok, addon}
     end
   end
+
+  # B-14: a typo'd edge project (dashes for underscores) mounted the add-on on a
+  # backend that doesn't exist, and every request got a 503.
+  defp known_project(nil), do: :ok
+
+  defp known_project(slug) do
+    if project_exists?(slug),
+      do: :ok,
+      else: {:error, "edge project #{inspect(slug)} is not a project here; pick an existing project slug"}
+  end
+
+  @doc false
+  def project_exists?(slug) when is_binary(slug) do
+    OpsCenter.Domain.Project
+    |> Ash.Query.filter(slug == ^slug)
+    |> Ash.exists?(authorize?: false)
+  rescue
+    _ -> true
+  end
+
+  def project_exists?(_), do: false
 
   defp store_token(_addon, _key, token, _actor) when token in [nil, ""], do: :ok
 
@@ -206,6 +228,7 @@ defmodule OpsCenter.Addons do
   @spec set_enabled(String.t(), boolean(), map()) :: {:ok, Addon.t()} | {:error, String.t()}
   def set_enabled(id, enabled, actor) do
     with {:ok, addon} <- fetch(id, actor),
+         # --- edge path mounts (B-5061) ----------------------------------------------------
          {:ok, addon} <-
            addon
            |> Ash.Changeset.for_update(:update, %{enabled: enabled}, actor: actor)
@@ -237,8 +260,6 @@ defmodule OpsCenter.Addons do
     end
   end
 
-  # --- edge path mounts (B-5061) ----------------------------------------------------
-
   @doc """
   `paths.map` entries for the edge: `{"<core host><mount>/", "be_<project>"}`
   for every enabled, healthy add-on that names its `edge_project` and whose
@@ -258,7 +279,13 @@ defmodule OpsCenter.Addons do
   end
 
   @type mount_reason ::
-          :mounts_off | :not_healthy | :no_edge_project | :invalid_path | :path_taken
+          :mounts_off
+          | :not_healthy
+          | :no_edge_project
+          | :unknown_project
+          | :invalid_path
+          | :path_taken
+          | :edge_not_ready
 
   @doc """
   B-13: whether an add-on's mount is live, or why not. With mounts off
@@ -271,11 +298,25 @@ defmodule OpsCenter.Addons do
   def mount_status(slug) when is_binary(slug) do
     case Enum.find(all(), &(&1.slug == slug)) do
       nil -> {:not_mounted, :not_healthy}
-      entry -> mount_status(entry, status())
+      entry -> entry |> mount_status(status()) |> with_edge_readiness()
     end
   end
 
-  def mount_status(%{} = entry), do: mount_status(entry, status())
+  def mount_status(%{} = entry), do: entry |> mount_status(status()) |> with_edge_readiness()
+
+  # B-14: OpsCenter wants the mount, but an edge can't take paths.map yet (the
+  # haproxy role hasn't run with haproxy_addon_mounts). edge_entries/0 doesn't
+  # ask this, so the desired map is ready the moment the edge is.
+  defp with_edge_readiness({:mounted, _} = mounted) do
+    alias OpsCenter.Infrastructure.HAProxyConfigSync
+
+    case HAProxyConfigSync.edge_not_ready(HAProxyConfigSync.paths_map_file()) do
+      [] -> mounted
+      _ -> {:not_mounted, :edge_not_ready}
+    end
+  end
+
+  defp with_edge_readiness(other), do: other
 
   defp mount_status(entry, status) do
     cond do
@@ -287,6 +328,10 @@ defmodule OpsCenter.Addons do
 
       not (is_binary(entry[:edge_project]) and entry[:edge_project] != "") ->
         {:not_mounted, :no_edge_project}
+
+      # B-14: recorded by the last refresh; a status without it (older cache) passes.
+      status[entry.slug][:edge_project_known] == false ->
+        {:not_mounted, :unknown_project}
 
       true ->
         mount = status[entry.slug].manifest.mount_path
@@ -471,7 +516,8 @@ defmodule OpsCenter.Addons do
           manifest: manifest,
           version: manifest.version,
           error: nil,
-          checked_at: now
+          checked_at: now,
+          edge_project_known: is_nil(entry[:edge_project]) or project_exists?(entry[:edge_project])
         }
 
       {:error, reason} ->
@@ -515,7 +561,7 @@ defmodule OpsCenter.Addons do
   # land on core: Not Found). With mounts off, the operator routes the
   # add-on's path some other way, so the links stay.
   defp routable?(entry, cache) do
-    case mount_status(entry, cache) do
+    case entry |> mount_status(cache) |> with_edge_readiness() do
       {:mounted, _} -> true
       {:not_mounted, :mounts_off} -> true
       _ -> false

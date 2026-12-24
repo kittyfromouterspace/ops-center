@@ -90,10 +90,14 @@ file-model edge, `haproxy_addon_mounts: true` in the HAProxy role (B-13),
 plus `ADDON_EDGE_MOUNTS=true` on ops center.
 
 An add-on proposes its mount and links in its manifest (`mount_path`, `nav`);
-the admin decides whether it is mounted by naming the project that serves it
-(`edge_project`) on the add-ons screen. Ops center mounts it only while it is
+the admin decides whether it is mounted by picking the project that serves it
+(`edge_project`, a project that exists here) on the add-ons screen. Ops center
+mounts it only while it is
 healthy and its `mount_path` is one segment that none of ops center's own
-pages use. The add-ons screen shows "mounted at /x" or the reason it is not.
+pages use. The add-ons screen shows "mounted at /x" or the reason it is not,
+including an edge that can't take `paths.map` yet (B-14): ops center then
+logs that once per edge, retries every 5 minutes, and the screen says to run
+the HAProxy play with `haproxy_addon_mounts: true`.
 With mounts on, the sidebar shows an add-on's links only while its mount is
 live, so a dead mount never offers links that land on ops center's Not Found.
 
@@ -203,7 +207,8 @@ add-on does. Do the steps in order; each one has a check.
 | --- | --- | --- |
 | No add-on section in the sidebar | Add-on unhealthy, disabled, without the `ui` capability, or (with mounts on) not mounted | Settings → Add-ons shows the state and the mount status |
 | Links render ops center's Not Found (404) | The mount is not live at the edge | Steps 3 and 5. Check `paths.map` warnings in ops center's log |
-| `<mount>` answers 503 | The map points at a backend that does not exist | The edge project is not the project's slug (step 3) |
+| `<mount>` answers 503 | The map points at a backend that does not exist | The edge project is not the project's slug (step 3). Since B-14 ops center refuses an unknown project and shows "its edge project is not a project here" for one that disappeared |
+| "an edge has no paths.map yet" on the add-ons screen | The HAProxy role hasn't run with `haproxy_addon_mounts: true` on that edge | Run the HAProxy play for that host; the mount goes live within 5 minutes |
 | 401 warnings for the manifest, mount gone | Core and add-on tokens differ | Step 4; restart the add-on after a token change |
 | A page answers 500, the add-on logs `secret_key_base to be at least 64 bytes` | Short `SECRET_KEY_BASE` | Step 1 |
 | After a VM recycle, the add-on is down for minutes; ops center logs `SecretsBundle: unknown token` | The new VM presented a stale boot token; the boot-token refresher heals it in a few minutes (B-16) | Wait for the refresh, or restart in place (a config change) instead of a recycle |
