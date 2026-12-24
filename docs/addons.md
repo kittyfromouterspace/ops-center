@@ -212,3 +212,36 @@ add-on does. Do the steps in order; each one has a check.
 | 401 warnings for the manifest, mount gone | Core and add-on tokens differ | Step 4; restart the add-on after a token change |
 | A page answers 500, the add-on logs `secret_key_base to be at least 64 bytes` | Short `SECRET_KEY_BASE` | Step 1 |
 | After a VM recycle, the add-on is down for minutes; ops center logs `SecretsBundle: unknown token` | The new VM presented a stale boot token; the boot-token refresher heals it in a few minutes (B-16) | Wait for the refresh, or restart in place (a config change) instead of a recycle |
+
+## Dev secrets for the coding agent (B-19)
+
+The Agents add-on runs code it wrote and code from pull requests. It never
+gets a project's production secrets. Instead, a project can have a separate
+**dev set**: secrets under the service `dev/<slug>`. The agent fetches that
+set when a job on the project starts, keeps it in memory for that job only,
+and passes it to the job's tools and tests.
+
+**Add a project's dev secrets.** On the Secrets screen, add each one with
+service `dev/<project slug>` and the env var name as the key, for example
+`dev/shop` / `STRIPE_SECRET` with a Stripe *test* key. Use values that only
+work against test systems. Keys that are not env var names (`A-Z`, digits,
+`_`, starting with a letter) are skipped. Turn a key off to stop handing it
+out.
+
+**Let the agent fetch them.** Set `DEV_SECRETS=enabled` in the Agents
+add-on project's config (`set_config_key`). Ops Center then issues it a
+`:dev_secrets_reader` grant as `OPS_CENTER_DEV_SECRETS_GRANT`, the only
+credential `POST /api/internal/dev-secrets/:slug` accepts. The shared
+internal token is refused.
+
+What the endpoint does and doesn't do:
+
+- It returns only the active keys of `dev/<slug>`. It never returns the
+  project's bindings, another service, or another project's set.
+- Platform projects have no dev set (403); an unknown project is 404.
+- At most 30 fetches a minute per grant (429 with `Retry-After`).
+- Every fetch writes an operator action `dev_secrets_fetched` on the project,
+  naming who fetched and which keys. Values never reach the audit or logs.
+
+To stop all fetching, remove `DEV_SECRETS` from the add-on's config; the
+grant stops being rendered at the next config apply.

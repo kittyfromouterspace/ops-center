@@ -157,6 +157,8 @@ defmodule OpsCenterWeb.Plugs.GrantRouteScopeTest do
     "GET /api/internal/step_timings/:project/:kind" => :self_checked,
     "POST /api/internal/ssh-cert" => :self_checked,
     "POST /api/internal/github-token" => :self_checked,
+    # B-19: the controller accepts only a :dev_secrets_reader grant.
+    "POST /api/internal/dev-secrets/:slug" => :self_checked,
     "POST /api/internal/build-queue/claim" => :self_checked,
     "POST /api/internal/build-queue/:id/done" => :self_checked,
     "POST /api/internal/build-queue/:id/failed" => :self_checked,

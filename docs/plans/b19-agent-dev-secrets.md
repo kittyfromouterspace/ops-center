@@ -47,3 +47,15 @@ secret, an inactive key and a binding never appear; the shared bearer, a
 wrong grant type, a platform project and an unknown project are refused; the
 audit row names keys and holds no value; the 31st call in a minute is 429;
 the grant env var is issued only with `DEV_SECRETS=enabled`.
+
+## Decisions during the build
+
+- Auth is a capability grant, not the add-on's `addons/<SLUG>_TOKEN`: that
+  token only goes outward (core → add-on manifest). Grants are how add-ons
+  call core (`GITHUB_MINT` pattern), and they are verified, scoped and
+  stamped with their last use already.
+- The grant is not scoped to one target project: the agent codes on many.
+  The scope is the `dev/` service prefix, plus refusing platform projects.
+- Audit uses `OperatorAction` (append-only, per project, visible where
+  operators already look) rather than a new resource.
+- The runbook entry lives in `docs/addons.md` next to the add-on set-up.

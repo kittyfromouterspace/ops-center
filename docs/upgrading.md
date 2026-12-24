@@ -144,6 +144,11 @@ channel does this).
   telemetry try local ops_center VMs, then peers over the mesh, then the
   configured public URLs (the heartbeat pump's order). No config change.
 
+- **Dev secrets for the coding agent (B-19).** New grant type
+  `:dev_secrets_reader` and endpoint `POST /api/internal/dev-secrets/:slug`,
+  returning only a project's `dev/<slug>` secrets. Off until the Agents
+  add-on's project has `DEV_SECRETS=enabled`; the agent side ships with
+  ops-center-agent. See docs/addons.md, "Dev secrets for the coding agent".
 - **cron.yml declares command and check-in crons (B-55).** File entries may
   carry `command`, `grace_s` and `alert_on_skip`; a command entry without a
   timeout gets 300 s as with `set_cron`. The builder accepts the new blocks

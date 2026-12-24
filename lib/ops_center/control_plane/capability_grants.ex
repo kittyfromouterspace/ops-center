@@ -380,6 +380,30 @@ defmodule OpsCenter.ControlPlane.CapabilityGrants do
   end
 
   @doc """
+  EnvBuilder render-time helper (B-19): the plaintext of `project`'s
+  `:dev_secrets_reader` grant, the only credential
+  `POST /api/internal/dev-secrets/:slug` accepts. Issued idempotently, one
+  seat per project; nil on any failure (fail closed).
+  """
+  def dev_secrets_env_token(project) do
+    subject = "#{project.slug}/dev_secrets"
+
+    case issue_or_existing(:dev_secrets_reader,
+           subject: subject,
+           slug: project.slug,
+           capabilities: [:read_dev_secrets]
+         ) do
+      {:ok, _grant, plaintext} ->
+        plaintext
+
+      {:error, error} ->
+        Logger.warning("CapabilityGrants.dev_secrets_env_token failed for subject=#{subject}: #{inspect(error)}")
+
+        nil
+    end
+  end
+
+  @doc """
   EnvBuilder render-time helper (B-1452): the plaintext of `project`'s
   `:ssh_cert_minter` grant, the ONLY credential `POST /api/internal/ssh-cert`
   accepts. A minted cert is NOPASSWD-sudo `ops-agent` on every host, so the

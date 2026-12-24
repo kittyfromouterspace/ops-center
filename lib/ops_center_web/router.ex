@@ -389,6 +389,10 @@ defmodule OpsCenterWeb.Router do
     # (a :github_token_minter grant only).
     post "/github-token", GitHubTokenController, :create
 
+    # B-19: one project's dev secrets for the coding agent (a
+    # :dev_secrets_reader grant only).
+    post "/dev-secrets/:slug", DevSecretsController, :create
+
     post "/heartbeat", HeartbeatController, :heartbeat
 
     # B-3252: the private metrics channel. Capability grants only — the
