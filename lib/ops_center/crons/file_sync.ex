@@ -47,8 +47,15 @@ defmodule OpsCenter.Crons.FileSync do
     :catch_up,
     :catch_up_window_s,
     :retry,
-    :public
+    :public,
+    # B-55: command (B-44) and check-in (B-42) crons, and B-21's skip alerts.
+    :command,
+    :grace_s,
+    :alert_on_skip
   ]
+
+  # set_cron's default for a command cron the file gives no timeout (B-44).
+  @command_timeout_s 300
 
   @atom_fields [:kind, :method, :overlap, :catch_up]
   @job_keys ["name" | Enum.map(@file_fields, &Atom.to_string/1)]
@@ -173,7 +180,8 @@ defmodule OpsCenter.Crons.FileSync do
          {:ok, name} <- fetch_name(job) do
       defaults = for f <- @file_fields, into: %{}, do: {f, default(f)}
 
-      Enum.reduce_while(@file_fields, {:ok, Map.put(defaults, :name, name)}, fn f, {:ok, acc} ->
+      @file_fields
+      |> Enum.reduce_while({:ok, Map.put(defaults, :name, name)}, fn f, {:ok, acc} ->
         case Map.fetch(job, Atom.to_string(f)) do
           :error ->
             {:cont, {:ok, acc}}
@@ -185,10 +193,16 @@ defmodule OpsCenter.Crons.FileSync do
             end
         end
       end)
+      |> command_timeout(job)
     end
   end
 
   defp attrs(_), do: {:error, "the entry is not a map"}
+
+  defp command_timeout({:ok, %{kind: :command} = attrs}, job) when not is_map_key(job, "timeout_s"),
+    do: {:ok, Map.put(attrs, :timeout_s, @command_timeout_s)}
+
+  defp command_timeout(result, _job), do: result
 
   defp known_keys(job) do
     case job |> Map.keys() |> Enum.reject(&(&1 in @job_keys)) do
@@ -231,6 +245,8 @@ defmodule OpsCenter.Crons.FileSync do
       else: :ok
   end
 
+  # B-55: check-in and command crons have no path for the edge to refuse.
+  defp edge_deniable(%{kind: kind}) when kind in [:checkin, :command], do: :ok
   defp edge_deniable(%{public: true}), do: :ok
 
   defp edge_deniable(%{path: path}) do

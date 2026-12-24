@@ -2,7 +2,7 @@
 
 The control plane runs project crons (B-21). A cron is a row in ops_center. On each slot, the leader runs it in one healthy replica of the project, either as one HTTP request (kind A) or as a declared command in that VM (kind B), and records the result. Nothing is scheduled inside a VM, so a stopped VM, a swap or a host reboot does not stop a project's crons. It works the same for every stack: the job is an ordinary route in the app (Laravel, Next.js, Phoenix or Python).
 
-Design: [plans/cron-design.md](plans/cron-design.md). This page covers kind A (HTTP, the control plane runs the job), kind B (commands in the VM, see [Commands in the VM](#commands-in-the-vm-kind-b)) and kind C (check-ins, the app runs the job and OpsCenter watches; see [Check-ins](#check-ins-kind-checkin)). Crons are declared over MCP/UI, or HTTP crons in the app's repository file (`.opscenter/cron.yml`, B-43; see [The repository file](#the-repository-file-opscentercronyml)).
+Design: [plans/cron-design.md](plans/cron-design.md). This page covers kind A (HTTP, the control plane runs the job), kind B (commands in the VM, see [Commands in the VM](#commands-in-the-vm-kind-b)) and kind C (check-ins, the app runs the job and OpsCenter watches; see [Check-ins](#check-ins-kind-checkin)). Crons are declared over MCP/UI, or in the app's repository file (`.opscenter/cron.yml`, B-43; see [The repository file](#the-repository-file-opscentercronyml)).
 
 ## Declaring a cron
 
@@ -48,7 +48,17 @@ jobs:
     retry: true                  # idempotent jobs only
     public: false                # default: the public edge refuses the path
     auth_header: x-cron-token    # default authorization (sends Bearer <secret>)
+  - name: scheduler              # kind B (B-55): a command in the VM
+    schedule: "* * * * *"
+    command: [php, artisan, "schedule:run"]   # an argv list, never a shell string
+    timeout: 10m                 # default 5m for a command cron
+    alert_on_skip: false         # any kind: a skipped slot raises no alert
+  - name: nightly-export         # kind C (B-55): the app runs it and checks in
+    schedule: "0 3 * * *"
+    checkin: { grace: 30m }      # or checkin: {} for the default 15m
 ```
+
+- **The kind is the block.** Each job has exactly one of `http`, `command` or `checkin`. An explicit `kind:` is allowed when it agrees. Keys a kind has no use for are refused: `secret_env`, `auth_header` and `public` are only for `http`; `timeout` and `retry` are not for `checkin`. Command items follow the rules in [Commands in the VM](#commands-in-the-vm-kind-b); quote an item YAML would read as a number (`"5"`). Needs a builder and an OpsCenter with B-55: an older OpsCenter refuses the new keys and shows the entry on /drift.
 
 - **The build checks it.** The builder reads the file right after the checkout, before any of the app's own code runs, and validates it strictly: known keys only, cron expressions, names, paths, durations and the kinds this version runs. An invalid file fails the build with the job and the reason, so it never reaches a deploy. `paused` is not allowed in the file: pausing is an operator action.
 - **A deploy applies it.** When the project's desired version changes (a new build, a repin or a rollback), OpsCenter makes the project's file-managed crons match that version's file: it creates new entries, updates changed ones (keys left out go back to their defaults) and deletes file-managed crons the file no longer lists. A version without the file has no file-managed crons.
