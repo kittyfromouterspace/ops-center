@@ -28,6 +28,76 @@ defmodule OpsCenter.Infrastructure.GitHubApp do
   @keys ~w(app_id app_slug app_owner app_client_id app_client_secret app_webhook_secret
            app_private_key app_installation_id app_account)
 
+  # Least privilege for core itself (docs/github-app.md "What the app may do").
+  @base_permissions %{
+    "contents" => "read",
+    "metadata" => "read",
+    "administration" => "write",
+    "repository_hooks" => "write",
+    "issues" => "write"
+  }
+
+  # B-54: the Agents add-on's narrow tokens (POST /api/internal/github-token)
+  # push branches, open pull requests and post commit statuses.
+  @agents_permissions %{"contents" => "write", "pull_requests" => "write", "statuses" => "write"}
+
+  @levels %{"read" => 1, "write" => 2, "admin" => 3}
+
+  @doc """
+  B-54: the permissions this OpsCenter's App should have. Core's own set, plus
+  contents, pull requests and statuses at write while the Agents add-on is
+  enabled (`OpsCenter.Addons.list/0`).
+  """
+  @spec permissions() :: %{String.t() => String.t()}
+  def permissions do
+    if agents_addon?(),
+      do: Map.merge(@base_permissions, @agents_permissions),
+      else: @base_permissions
+  end
+
+  @doc "Whether a granted level (`nil` for none) covers a wanted one: none < read < write."
+  @spec covers?(String.t() | nil, String.t()) :: boolean()
+  def covers?(granted, wanted), do: Map.get(@levels, granted, 0) >= Map.get(@levels, wanted, 99)
+
+  @doc """
+  B-54: what stands between `permissions/0` and the installation, read from
+  GitHub with the App's JWT (no request is made without an installed App).
+
+  * `:ok`: everything wanted is granted.
+  * `{:update_app, missing, url}`: the App doesn't ask for `missing` yet; its
+    owner adds them on the App's permissions page `url`. GitHub has no API for
+    this.
+  * `{:accept, missing, url}`: the App asks, but the installation's owner
+    hasn't accepted yet, on the installation page `url`.
+  * `{:error, reason}`.
+
+  `missing` is a sorted list of `{permission, wanted_level}`.
+  """
+  @spec permission_status() ::
+          :ok | {:update_app | :accept, [{String.t(), String.t()}], String.t()} | {:error, term()}
+  def permission_status do
+    wanted = permissions()
+
+    with {:ok, app_id, pem} <- app_key(),
+         {:ok, installation_id} <- installed_id(),
+         jwt = GitHubToken.jwt(app_id, pem),
+         {:ok, app} <- get_json("/app", jwt),
+         {:ok, inst} <- get_json("/app/installations/#{installation_id}", jwt) do
+      case {missing(wanted, app["permissions"]), missing(wanted, inst["permissions"])} do
+        {[], []} ->
+          :ok
+
+        {[], missing} ->
+          {:accept, missing, inst["html_url"] || installation_url(app, installation_id)}
+
+        {missing, _} ->
+          {:update_app, missing, app_permissions_url(app)}
+      end
+    end
+  rescue
+    e in [MatchError, ArgumentError, ErlangError] -> {:error, {:bad_private_key, e.__struct__}}
+  end
+
   @doc "The manifest for this OpsCenter at `base_url` (`https://host`)."
   @spec manifest(String.t(), String.t()) :: map()
   def manifest(base_url, name) do
@@ -41,13 +111,7 @@ defmodule OpsCenter.Infrastructure.GitHubApp do
       "setup_url" => base <> "/auth/github/app/installed",
       "setup_on_update" => true,
       "public" => false,
-      "default_permissions" => %{
-        "contents" => "read",
-        "metadata" => "read",
-        "administration" => "write",
-        "repository_hooks" => "write",
-        "issues" => "write"
-      },
+      "default_permissions" => permissions(),
       "default_events" => ["push"]
     }
   end
@@ -210,6 +274,51 @@ defmodule OpsCenter.Infrastructure.GitHubApp do
     end
   rescue
     e in [MatchError, ArgumentError, ErlangError] -> {:error, {:bad_private_key, e.__struct__}}
+  end
+
+  defp agents_addon?, do: Enum.any?(OpsCenter.Addons.list(), &(&1.slug == "agents"))
+
+  defp installed_id do
+    case load("app_installation_id") do
+      {:ok, id} -> {:ok, String.trim(id)}
+      :error -> {:error, :not_installed}
+    end
+  end
+
+  defp get_json(path, jwt) do
+    case Req.get([url: @api <> path, headers: headers(jwt)] ++ http_opts()) do
+      {:ok, %{status: 200, body: %{} = body}} -> {:ok, body}
+      {:ok, %{status: status}} -> {:error, {:http, status}}
+      {:error, reason} -> {:error, reason}
+    end
+  end
+
+  defp missing(wanted, granted) do
+    granted = if is_map(granted), do: granted, else: %{}
+
+    wanted
+    |> Enum.reject(fn {k, v} -> covers?(granted[k], v) end)
+    |> Enum.sort()
+  end
+
+  defp app_permissions_url(%{"slug" => slug} = app) do
+    case app["owner"] do
+      %{"type" => "Organization", "login" => org} ->
+        "#{@web}/organizations/#{URI.encode(org)}/settings/apps/#{URI.encode(slug)}/permissions"
+
+      _ ->
+        "#{@web}/settings/apps/#{URI.encode(slug)}/permissions"
+    end
+  end
+
+  defp installation_url(app, id) do
+    case app["owner"] do
+      %{"type" => "Organization", "login" => org} ->
+        "#{@web}/organizations/#{URI.encode(org)}/settings/installations/#{id}"
+
+      _ ->
+        "#{@web}/settings/installations/#{id}"
+    end
   end
 
   defp pick(installations, id, app_id) do

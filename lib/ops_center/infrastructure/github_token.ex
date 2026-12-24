@@ -29,6 +29,9 @@ defmodule OpsCenter.Infrastructure.GitHubToken do
   @status_key {__MODULE__, :status}
   # re-mint this long before the token's own expiry
   @refresh_margin_s 300
+  # B-54: how long the installation's granted permissions are trusted
+  @granted_key {__MODULE__, :granted}
+  @granted_ttl_s 300
   @status_ttl_ms to_timeout(minute: 5)
   # B-54: what a narrow token for the Agents add-on may ask for
   # (permission => allowed levels); GitHub's metadata permission is read-only
@@ -131,7 +134,8 @@ defmodule OpsCenter.Infrastructure.GitHubToken do
          {:ok, perms} <- check_permissions(permissions),
          {:ok, creds} <- scoped_credentials(),
          :ok <- same_account(owner, creds.account),
-         :ok <- managed(owner, name) do
+         :ok <- managed(owner, name),
+         :ok <- granted(creds, perms) do
       scoped_token(creds, name, perms)
     end
   end
@@ -143,6 +147,7 @@ defmodule OpsCenter.Infrastructure.GitHubToken do
   def reset_cache do
     :persistent_term.erase(@token_key)
     :persistent_term.erase(@status_key)
+    :persistent_term.erase(@granted_key)
 
     for {{__MODULE__, :scoped, _} = key, _} <- :persistent_term.get(),
         do: :persistent_term.erase(key)
@@ -290,6 +295,47 @@ defmodule OpsCenter.Infrastructure.GitHubToken do
     case GitHubClient.owner_repo(project.repo) do
       {:ok, owner_repo} -> String.downcase(owner_repo)
       :error -> nil
+    end
+  end
+
+  # B-54: a permission the installation hasn't granted is named before GitHub
+  # refuses the mint with a bare 422. Unknown (GitHub unreachable) lets the mint
+  # decide: GitHub stays the authority.
+  defp granted(creds, perms) do
+    case installation_permissions(creds) do
+      {:ok, granted} ->
+        case Enum.find(Enum.sort(perms), fn {k, v} ->
+               not OpsCenter.Infrastructure.GitHubApp.covers?(granted[k], v)
+             end) do
+          nil -> :ok
+          {k, _} -> {:error, {:permission_not_granted, k}}
+        end
+
+      :unknown ->
+        :ok
+    end
+  end
+
+  defp installation_permissions(creds) do
+    fingerprint = :crypto.hash(:sha256, [creds.app_id, 0, creds.installation_id, 0, creds.pem])
+    now = System.system_time(:second)
+
+    case :persistent_term.get(@granted_key, nil) do
+      {^fingerprint, granted, at} when now - at < @granted_ttl_s ->
+        {:ok, granted}
+
+      _ ->
+        jwt = jwt(creds.app_id, creds.pem)
+        url = "#{@api}/app/installations/#{creds.installation_id}"
+
+        case Req.get([url: url, headers: headers(jwt)] ++ http_opts()) do
+          {:ok, %{status: 200, body: %{"permissions" => %{} = granted}}} ->
+            :persistent_term.put(@granted_key, {fingerprint, granted, now})
+            {:ok, granted}
+
+          _ ->
+            :unknown
+        end
     end
   end
 

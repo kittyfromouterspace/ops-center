@@ -30,6 +30,8 @@ defmodule OpsCenterWeb.SettingsLive do
          # B-5293: checked against GitHub (cached); only once connected
          github_status: if(connected?(socket), do: GitHubToken.status()),
          github_app: GitHubApp.info(),
+         # B-54: read from GitHub when the GITHUB tab opens
+         github_app_permissions: nil,
          github_username: GitHubProvisioner.github_username(),
          github_configured: github_oauth_configured?(),
          llm_save_flash: nil,
@@ -49,7 +51,9 @@ defmodule OpsCenterWeb.SettingsLive do
 
   @impl true
   def handle_event("change_tab", %{"tab" => tab}, socket) do
-    {:noreply, assign(socket, active_tab: String.to_existing_atom(tab))}
+    socket = assign(socket, active_tab: String.to_existing_atom(tab))
+
+    {:noreply, if(socket.assigns.active_tab == :github, do: assign_app_permissions(socket), else: socket)}
   end
 
   def handle_event("revoke_fleet_key", %{"id" => id}, socket) do
@@ -271,6 +275,13 @@ defmodule OpsCenterWeb.SettingsLive do
               Installed on {@github_app.account}
             </span>
             <span :if={!@github_app.installed?} class="text-warning">not installed yet</span>
+          </:field>
+          <:field :if={@github_app_permissions} label="Permissions">
+            <% p = permission_view(@github_app_permissions) %>
+            <span class={p.class}>{p.text}</span>
+            <a :if={p.url} href={p.url} target="_blank" rel="noopener" class="link link-primary ml-1">
+              {p.link}
+            </a>
           </:field>
           <:field :if={!@github_app} label="Status">No GitHub App yet</:field>
         </.dossier_card>
@@ -771,12 +782,53 @@ defmodule OpsCenterWeb.SettingsLive do
   defp is_admin?(_), do: false
 
   defp refresh_github(socket) do
-    assign(socket,
+    socket
+    |> assign(
       github_app: GitHubApp.info(),
       github_connected: GitHubProvisioner.github_connected?(),
       github_status: GitHubToken.status()
     )
+    |> assign_app_permissions()
   end
+
+  # B-54: what the App still needs for the Agents add-on, and where to fix it.
+  defp assign_app_permissions(socket) do
+    status =
+      case socket.assigns[:github_app] do
+        %{installed?: true} -> GitHubApp.permission_status()
+        _ -> nil
+      end
+
+    assign(socket, github_app_permissions: status)
+  end
+
+  defp permission_view(:ok), do: %{class: "text-success", text: "All granted", url: nil, link: nil}
+
+  defp permission_view({:update_app, missing, url}),
+    do: %{
+      class: "text-warning",
+      text: "The App doesn't ask for #{missing_text(missing)} yet.",
+      url: url,
+      link: "Add them on GitHub"
+    }
+
+  defp permission_view({:accept, missing, url}),
+    do: %{
+      class: "text-warning",
+      text: "The installation hasn't accepted #{missing_text(missing)}.",
+      url: url,
+      link: "Review and accept on GitHub"
+    }
+
+  defp permission_view({:error, reason}),
+    do: %{
+      class: "text-base-content/60",
+      text: "Couldn't read them from GitHub (#{inspect(reason)}).",
+      url: nil,
+      link: nil
+    }
+
+  defp missing_text(missing), do: Enum.map_join(missing, ", ", fn {k, v} -> "#{k}: #{v}" end)
 
   defp app_mode?(%{mode: :app}), do: true
   defp app_mode?(_), do: false

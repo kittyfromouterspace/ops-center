@@ -59,16 +59,35 @@ defmodule OpsCenter.Infrastructure.GitHubTokenScopedTest do
     test_pid = self()
     {:ok, n} = Agent.start_link(fn -> 0 end)
 
-    Req.Test.stub(@stub, fn conn ->
-      {:ok, body, conn} = Plug.Conn.read_body(conn)
-      send(test_pid, {:mint, conn.request_path, Jason.decode!(body)})
-      i = Agent.get_and_update(n, &{&1 + 1, &1 + 1})
-      at = DateTime.utc_now() |> DateTime.shift(hour: 1) |> DateTime.to_iso8601()
+    Req.Test.stub(@stub, fn
+      %{method: "GET", request_path: "/app/installations/777"} = conn ->
+        Req.Test.json(conn, %{"permissions" => granted()})
 
-      conn
-      |> Plug.Conn.put_status(201)
-      |> Req.Test.json(%{"token" => "ghs_scoped_#{i}", "expires_at" => at})
+      conn ->
+        mint_reply(conn, test_pid, n)
     end)
+  end
+
+  defp granted,
+    do:
+      Process.get(:granted, %{
+        "contents" => "write",
+        "pull_requests" => "write",
+        "statuses" => "write",
+        "metadata" => "read"
+      })
+
+  defp mint_reply(conn, test_pid, n) do
+    (fn ->
+       {:ok, body, conn} = Plug.Conn.read_body(conn)
+       send(test_pid, {:mint, conn.request_path, Jason.decode!(body)})
+       i = Agent.get_and_update(n, &{&1 + 1, &1 + 1})
+       at = DateTime.utc_now() |> DateTime.shift(hour: 1) |> DateTime.to_iso8601()
+
+       conn
+       |> Plug.Conn.put_status(201)
+       |> Req.Test.json(%{"token" => "ghs_scoped_#{i}", "expires_at" => at})
+     end).()
   end
 
   test "the mint names the one repository and only the asked permissions", %{pem: pem} do
@@ -138,6 +157,18 @@ defmodule OpsCenter.Infrastructure.GitHubTokenScopedTest do
 
     assert {:error, {:bad_permission_level, "contents"}} =
              GitHubToken.scoped("acme/widgets", %{"contents" => %{"a" => 1}})
+  end
+
+  test "a permission the installation hasn't granted is named, and nothing is minted", %{pem: pem} do
+    app!(pem)
+    Process.put(:granted, %{"contents" => "read", "metadata" => "read"})
+    stub_mint()
+
+    assert {:error, {:permission_not_granted, "statuses"}} =
+             GitHubToken.scoped("acme/widgets", %{"statuses" => "write"})
+
+    refute_received {:mint, _, _}
+    assert {:ok, _} = GitHubToken.scoped("acme/widgets", %{"contents" => "read"})
   end
 
   test "OAuth mode can't narrow a token, so it refuses" do

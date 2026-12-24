@@ -59,6 +59,27 @@ a per-repository hook when you want one.
 | Repository hooks: write | per-repository webhooks (only when asked for) |
 | Issues: write | ticketing |
 
+With the Agents add-on enabled, the app also asks for these, for the add-on's
+narrow tokens (`POST /api/internal/github-token`, one repository at a time):
+
+| Permission | Used for |
+|---|---|
+| Contents: write | pushing the add-on's branches |
+| Pull requests: write | opening and updating its pull requests |
+| Commit statuses: write | posting `ops-center/quality-gate` |
+
+An app registered before the add-on was enabled doesn't ask for them. GitHub
+has no API to change an app's permissions, so Settings → GITHUB →
+"Permissions" says what's missing and links to the step that fixes it:
+
+1. The app's owner adds the permissions on the app's permissions page on
+   GitHub ("Add them on GitHub").
+2. The installation's owner accepts them on the installation page ("Review
+   and accept on GitHub"). GitHub also emails them.
+
+Until both are done, the token endpoint answers a write request with 409
+`permission_not_granted` and names the permission.
+
 Event: `push`. The app is private: only its owner can install it.
 
 ## Rotate the private key
