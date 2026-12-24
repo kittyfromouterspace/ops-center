@@ -44,7 +44,60 @@ No database migrations. The Elixir libraries stay at v1.1.0.
   It needs a builder from v1.1.10 or later: an older builder ignores
   `verify_tag`, and the channel refuses its builds as unverified.
 
-## Next release
+## v1.1.39
+
+Upgrade core, ops-center-host and ops-center-builder together (the release
+channel does this).
+
+- **Next.js builds: NEXT_PUBLIC_* config is checked (B-6, builder).** Number
+  values now reach `npm run build` as strings (they were dropped). A
+  `NEXT_PUBLIC_*` key with an invalid name, or with a value that is not a
+  string or number, fails the build and names the key. A `NEXT_PUBLIC_*` key
+  delivered as a build secret fails the build too, since Next.js would inline
+  it into the browser bundle. Check nextjs projects' config before upgrading
+  the builder.
+- **Test and live environments (B-5260 to B-5264, B-5302).** Three
+  migrations run on upgrade: project environment fields, anonymise rules on
+  build artifacts, and `migrate_requested_at` on project intents. New MCP
+  tools: `link_environments`, `unlink_environments`, `promote_to_live` and
+  `refresh_test_from_live`.
+  - Pair a test and a live project with the TEST | LIVE switch on the
+    mission page or `link_environments`. Nothing changes for projects you
+    don't pair.
+  - Going live is a wizard and readiness page that ends in a proposal a
+    person approves.
+  - "Promote" sends live the exact build test ran.
+  - "Refresh test from live" dumps live's database, anonymises it with the
+    rules the project ships next to its migrations, and swaps it into test's
+    database. It refuses when a table or column holding personal data has no
+    rule (see `docs/anonymisation.md`).
+  - MySQL/MariaDB is dumped with `mariadb-dump`; Postgres as `postgres` over
+    SSH on the Patroni leader, and the dump never leaves that host.
+  - Nothing to do on upgrade. Before the first refresh, check that the
+    project's anonymise rules cover its schema.
+- **Deploy keys match only their own repo (B-5, builder).** A private
+  `git:` dependency must be written with `.git` at the end to use its deploy
+  key. `github:` dependencies already are, and a project's own repo URL works
+  in any form.
+- **MySQL backups from the database voter host (B-45).** Opt-in: set
+  `db_backup_mysql_enabled=true` and run `deploy-backups.yml`. The async
+  replication tools now refuse Group Replication members, and an alert names
+  tables that can't join the group. Nothing changes until backups are on.
+- **App reachability in deployment_status (B-38).** Rows gain
+  `app_reachable`, `app_last_heartbeat_at` and `app_probe_status`.
+  `AppHeartbeatStale` can now also fire for a replica whose app never
+  reported, when the host probe reads `no_ip` or `http_error`. Nothing to do.
+- **Faster recovery from a failed migrate (B-8).** An in-place config apply
+  whose `bin/migrate` or restart fails is now retried 15, 30 and 60 s later
+  instead of after the 300 s in-flight cap. A new paging alert,
+  `ApplyMigrateFailed`, fires while a placement's latest apply in the last 15
+  minutes failed that way; the message carries the error tail with secrets
+  masked. Runbook: `infrastructure/runbooks/apply-migrate-failed.md`. Nothing
+  to do on upgrade; route the alert like other deploy pages.
+- **Host agents reach OpsCenter over the mesh first (B-40, host).** Host
+  facts, watched units, security events, the artifact inventory and
+  telemetry try local ops_center VMs, then peers over the mesh, then the
+  configured public URLs (the heartbeat pump's order). No config change.
 
 - **cron.yml declares command and check-in crons (B-55).** File entries may
   carry `command`, `grace_s` and `alert_on_skip`; a command entry without a
