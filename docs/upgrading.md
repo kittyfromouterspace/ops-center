@@ -53,8 +53,10 @@ No database migrations. The Elixir libraries stay at v1.1.0.
   Sentinel. The release channel rolls the host agent out first, so a normal
   rollout needs nothing extra.
 - On fleets with a MySQL group or Sentinel, the `dbcheck` role must run again
-  (`opscenter-dbcheck` gains its loopback listener for the host agent). Until
-  it has, waves refuse at the fence (the agent reports `not_running`).
+  (`opscenter-dbcheck` gains its loopback listener for the host agent). Run
+  it before the next wave. Until then, a MySQL fleet's wave refuses with
+  `mysql_facts_unreadable`, and a Sentinel-only fleet's wave cannot see Redis
+  and would not move its master first.
   Runbook: `sql-redis-failover.md`, section "Reboot waves (B-47)".
 
 ## v1.1.36
