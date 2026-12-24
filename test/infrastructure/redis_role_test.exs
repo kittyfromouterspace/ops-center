@@ -20,6 +20,17 @@ defmodule OpsCenter.Infrastructure.RedisRoleTest do
     assert File.read!(@conf) =~ ~r{^aclfile /data/users\.acl$}m
   end
 
+  @defaults Path.expand("../../infrastructure/roles/redis/defaults/main.yml", __DIR__)
+
+  # B-50: job queues (BullMQ) need noeviction; volatile-lru may evict their TTL
+  # keys under memory pressure. The policy is an inventory choice.
+  test "the eviction policy is a role variable, volatile-lru unless set" do
+    conf = File.read!(@conf)
+    assert conf =~ ~r/^maxmemory-policy \{\{ redis_maxmemory_policy \}\}$/m
+    refute conf =~ ~r/^maxmemory-policy [a-z-]+$/m
+    assert File.read!(@defaults) =~ ~r/^redis_maxmemory_policy: "?volatile-lru"?$/m
+  end
+
   @tasks Path.expand("../../infrastructure/roles/redis/tasks/main.yml", __DIR__)
 
   # ACL SAVE writes a temp file next to users.acl. The image hands /data to

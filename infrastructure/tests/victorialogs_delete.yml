@@ -24,7 +24,8 @@
     # when it contains every word.
     - name: Start the stub
       ansible.builtin.shell: |
-        nohup {{ ansible_playbook_python }} - >/dev/null 2>&1 <<'PY' &
+        portfile=$(mktemp)
+        nohup {{ ansible_playbook_python }} - "$portfile" >/dev/null 2>&1 <<'PY' &
         import base64, http.server, json, urllib.parse
         lines = ["GenServer terminating bundle_map CANARY-5166",
                  "proc_lib crash bundle_map CANARY-5166",
@@ -57,15 +58,26 @@
             do_GET = handle_any
             do_POST = handle_any
             def log_message(self, *a): pass
-        http.server.HTTPServer(("127.0.0.1", 18766), H).serve_forever()
+        import sys
+        srv = http.server.HTTPServer(("127.0.0.1", 0), H)
+        open(sys.argv[1], "w").write(str(srv.server_address[1]))
+        srv.serve_forever()
         PY
-        echo $!
+        pid=$!
+        for _ in $(seq 100); do [ -s "$portfile" ] && break; sleep 0.1; done
+        echo "$pid $(cat "$portfile")"; rm -f "$portfile"
       register: stub
       changed_when: false
 
+    # B-53: the stub binds a free port, so parallel gates never share one.
+    - name: Remember the stub's PID and port
+      ansible.builtin.set_fact:
+        stub_pid: "{{ stub.stdout.split()[0] }}"
+        stub_port: "{{ stub.stdout.split()[1] }}"
+
     - name: Wait for the stub
       ansible.builtin.wait_for:
-        port: 18766
+        port: "{{ stub_port }}"
         host: 127.0.0.1
         timeout: 10
 
@@ -74,7 +86,7 @@
   connection: local
   gather_facts: false
   vars:
-    victorialogs_store_listen: 127.0.0.1:18766
+    victorialogs_store_listen: "127.0.0.1:{{ stub_port }}"
     victorialogs_auth_dir: "{{ vl_tmp }}"
     victorialogs_auth_user: ops_center
   tasks:
@@ -150,7 +162,7 @@
   gather_facts: false
   tasks:
     - name: Kill it
-      ansible.builtin.command: kill {{ hostvars['localhost'].stub.stdout }}
+      ansible.builtin.command: kill {{ hostvars['localhost'].stub_pid }}
       changed_when: false
 
     - name: Done

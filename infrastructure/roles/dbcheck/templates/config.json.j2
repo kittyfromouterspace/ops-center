@@ -12,5 +12,8 @@
     'user': redis_admin_user | default('opscenter-admin'),
     'password': redis_admin_password,
     'min_replicas': redis_min_replicas_to_write | default(1) | int,
+    'sentinel_host': redis_mesh_ip,
+    'sentinel_port': redis_sentinel_port | default(26379) | int,
+    'master_name': redis_sentinel_master_name | default('opscenter'),
   } if (redis_sentinel | default(false) | bool) and (redis_enabled | default(true) | bool) else none),
 } | to_nice_json }}

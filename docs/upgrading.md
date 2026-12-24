@@ -46,6 +46,22 @@ No database migrations. The Elixir libraries stay at v1.1.0.
 
 ## Unreleased
 
+- **Cron batch (B-21, B-42, B-43, B-44): migrations.** Four migrations,
+  all additive: `crons` gains `alert_on_skip` (B-21), `grace_s` and a nullable `path` (B-42),
+  `source` (B-43) and `command` (B-44); `cron_runs` gains
+  `exit_code`; `build_artifacts` gains the parsed `cron_file`.
+- **Check-in crons (B-42).** `set_cron kind: "checkin"` declares a job the
+  app runs itself; it reports each run to
+  `POST /api/internal/crons/<name>/checkin` with its `HEARTBEAT_TOKEN`
+  (runtime helpers `checkin` / `with_checkin`). New alert `CronCheckinLate`,
+  in shadow until 2027-01-07 like the other cron alerts.
+- **Repository cron file (B-43).** Upgrade ops-center-builder together with
+  core: the builder validates `.opscenter/cron.yml` and reports it with the
+  artifact, and a deploy then syncs the project's file-managed crons. Builds
+  from an older builder carry no file, so they have no file-managed crons.
+- **CRONS tab (B-21).** Admins create, edit, delete, pause, resume and run
+  crons on the project page; everyone with project access sees them and
+  their history.
 - **Command crons (B-44).** A cron can now run a declared command in a VM
   (`set_cron kind: "command"`, see docs/crons.md). One migration: `crons`
   gains `command` and `path` becomes nullable; `cron_runs` gains
@@ -61,6 +77,42 @@ No database migrations. The Elixir libraries stay at v1.1.0.
     Declare one `php artisan schedule:run` command cron (every minute,
     `timeout_s: 120`, `overlap: allow`) and remove `schedule:work` from the
     app's own shim in the same release, or both schedulers run.
+- **Reboot waves and MySQL/Redis (B-47).**
+  - **Upgrade ops-center-host together with core, before the next reboot
+    wave.** A wave now asks every host agent for its MySQL and Redis state
+    (`Fusebox.DbCheck`). It refuses with `host_agent_outdated` while any host
+    runs an older agent, also on fleets without MySQL Group Replication or Redis
+    Sentinel. The release channel rolls the host agent out first, so a normal
+    rollout needs nothing extra.
+  - On fleets with a MySQL group or Sentinel, the `dbcheck` role must run again
+    (`opscenter-dbcheck` gains its loopback listener for the host agent). Run
+    it before the next wave. Until then, a MySQL fleet's wave refuses with
+    `mysql_facts_unreadable`, and a Sentinel-only fleet's wave cannot see Redis
+    and would not move its master first.
+    Runbook: `sql-redis-failover.md`, section "Reboot waves (B-47)".
+
+## v1.1.37
+
+No migration. Builder and host have version-only changes.
+
+- **GitHub access through a GitHub App (B-5292).** Settings → GitHub can
+  register this installation's own GitHub App from a manifest and adopt its
+  installation. OpsCenter then uses one-hour installation tokens that belong
+  to the app's installation, not to a person. Nothing changes until an admin
+  sets the app up: existing installs keep their OAuth token. With the app
+  installed, new projects get no per-repository webhook (the app's webhook
+  delivers pushes); deploy keys are unchanged and existing hooks keep working.
+  See `docs/github-app.md`.
+- **A GitHub credential that GitHub refuses is reported everywhere.** The
+  release channel, the head poller, project setup and the Settings check raise
+  `github_token_rejected` (runbook `github-token-rejected.md`), and Settings
+  shows "GitHub refuses the token: reconnect GitHub". Connecting GitHub logs a
+  warning when GitHub hands out an expiring token (a GitHub App with
+  user-token expiry on: 8 hours).
+- Release channel: when GitHub refuses the stored token (401), the tag check
+  retries without it on the public repos and raises a `github_token_rejected`
+  alert (runbook `github-token-rejected.md`) instead of failing silently.
+  (B-41)
 
 ## v1.1.36
 
