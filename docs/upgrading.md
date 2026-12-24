@@ -46,6 +46,11 @@ No database migrations. The Elixir libraries stay at v1.1.0.
 
 ## Next release
 
+- **Add-on edge project is picked from existing projects (B-14).** Settings →
+  Add-ons offers a select instead of free text, and `Addons.create` refuses a
+  slug that isn't a project. An edge that can't take `paths.map` yet is
+  reported once (and on the add-ons screen) instead of a warning every 30 s.
+
 - **The Agents add-on's GitHub token toggle is now `GITHUB_MINT` (B-5306).**
   `GITHUB_TOKEN_MINT` (v1.1.38) is refused by `set_config_key` because its
   name reads as a secret, so it could only be set in the UI. Set

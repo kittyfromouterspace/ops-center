@@ -45,6 +45,8 @@ defmodule OpsCenter.AddonsEdgeTest do
       end
     end)
 
+    Factory.create!(:project, %{slug: "agents_addon"})
+    on_exit(fn -> HAProxyConfigSync.reset_edge_readiness() end)
     %{admin: Factory.create!(:admin)}
   end
 
@@ -282,6 +284,59 @@ defmodule OpsCenter.AddonsEdgeTest do
 
       assert [%{slug: "agents"}] = Addons.nav_for(admin)
       assert Addons.mount_status("agents") == {:not_mounted, :mounts_off}
+    end
+  end
+
+  describe "B-14: edge readiness and the edge project" do
+    test "an edge without a writable paths.map: :edge_not_ready, entries unchanged", %{
+      admin: admin
+    } do
+      add!(admin)
+      serve()
+      :ok = Addons.refresh()
+      entries = Addons.edge_entries()
+
+      HAProxyConfigSync.mark_edge_not_ready(
+        "server1",
+        HAProxyConfigSync.paths_map_file(),
+        :eacces
+      )
+
+      assert Addons.mount_status("agents") == {:not_mounted, :edge_not_ready}
+      assert Addons.edge_entries() == entries
+
+      HAProxyConfigSync.mark_edge_ready("server1", HAProxyConfigSync.paths_map_file())
+      assert Addons.mount_status("agents") == {:mounted, "/agents"}
+    end
+
+    test "create refuses an edge project that names no project", %{admin: admin} do
+      assert {:error, message} =
+               Addons.create(
+                 %{
+                   slug: "agents",
+                   name: "Agents",
+                   base_url: "http://agents.test",
+                   edge_project: "ops-center-agent"
+                 },
+                 admin
+               )
+
+      assert message =~ "ops-center-agent"
+    end
+
+    test "a project that disappeared later: :unknown_project and no edge entry", %{admin: admin} do
+      add!(admin)
+      serve()
+
+      OpsCenter.Domain.Project
+      |> Ash.read!(authorize?: false)
+      |> Enum.filter(&(&1.slug == "agents_addon"))
+      |> Enum.each(&Ash.destroy!(&1, authorize?: false))
+
+      :ok = Addons.refresh()
+
+      assert Addons.mount_status("agents") == {:not_mounted, :unknown_project}
+      assert Addons.edge_entries() == []
     end
   end
 end

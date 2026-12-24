@@ -314,13 +314,118 @@ defmodule OpsCenter.Infrastructure.HAProxyConfigSync do
   end
 
   defp sync_one_map(node, server_name, file, pairs) do
-    case :rpc.call(node, Fusebox.HAProxyRuntime, :sync_domain_map, [file, pairs], 10_000) do
-      :ok ->
-        :ok
+    entry = Map.get(edge_readiness(), {server_name, file})
+    now = System.monotonic_time(:millisecond)
 
-      other ->
-        Logger.warning("HAProxyConfigSync.sync_domain_maps: #{server_name} #{file} → #{inspect(other)}")
+    if map_sync_due?(entry, now) do
+      result = :rpc.call(node, Fusebox.HAProxyRuntime, :sync_domain_map, [file, pairs], 10_000)
+
+      case map_sync_step(entry, result, now) do
+        {:ok, _} ->
+          :ok
+
+        {:recovered, _} ->
+          Logger.info("HAProxyConfigSync: #{server_name} #{file} is writable again; syncing every tick (B-14)")
+
+          mark_edge_ready(server_name, file)
+
+        {:warn_once, new_entry} ->
+          Logger.warning(
+            "HAProxyConfigSync: #{server_name} can't take #{file} (#{inspect(new_entry.reason)}). The edge " <>
+              "has no writable map file yet: run the haproxy play for that host (for paths.map, with " <>
+              "haproxy_addon_mounts: true). Retrying every 5 min, quietly (B-14)."
+          )
+
+          put_readiness(server_name, file, new_entry)
+
+        {:quiet, new_entry} ->
+          Logger.debug("HAProxyConfigSync: #{server_name} #{file} still not writable (#{inspect(new_entry.reason)})")
+
+          put_readiness(server_name, file, new_entry)
+
+        {:warn, _} ->
+          Logger.warning("HAProxyConfigSync.sync_domain_maps: #{server_name} #{file} → #{inspect(result)}")
+      end
     end
+  end
+
+  # --- B-14: an edge that can't take a map file yet ------------------------------
+  #
+  # Until the haproxy role has run with the map enabled, the host agent's write
+  # fails on the file system (root-owned /etc/haproxy, no file). That is a state,
+  # not an event: say it once, retry every 5 minutes, and let Addons.mount_status
+  # report it instead of a warning per host per 30 s tick.
+  @readiness_key {__MODULE__, :edge_not_ready}
+  @not_ready_retry_ms 300_000
+  @fs_errors [:eacces, :enoent, :erofs, :enotdir]
+
+  @doc false
+  # Pure: what to do with one sync result, given the pair's not-ready entry.
+  @spec map_sync_step(map() | nil, term(), integer()) ::
+          {:ok | :recovered | :warn, nil} | {:warn_once | :quiet, map()}
+  def map_sync_step(nil, :ok, _now), do: {:ok, nil}
+  def map_sync_step(%{}, :ok, _now), do: {:recovered, nil}
+
+  def map_sync_step(entry, {:error, reason}, now) when reason in @fs_errors do
+    new_entry = %{
+      reason: reason,
+      since_ms: (entry && entry.since_ms) || now,
+      retry_at_ms: now + @not_ready_retry_ms
+    }
+
+    {if(entry, do: :quiet, else: :warn_once), new_entry}
+  end
+
+  def map_sync_step(_entry, _other, _now), do: {:warn, nil}
+
+  @doc false
+  def map_sync_due?(nil, _now), do: true
+  def map_sync_due?(%{retry_at_ms: at}, now), do: now >= at
+
+  @doc "The add-on path map's file on every edge."
+  def paths_map_file, do: @paths_map_file
+
+  @doc "B-14: `%{{server, file} => %{reason, since_ms, retry_at_ms}}` for edges that can't take a map."
+  def edge_readiness, do: :persistent_term.get(@readiness_key, %{})
+
+  @doc "B-14: the edges that can't take `file` yet."
+  @spec edge_not_ready(String.t()) :: [String.t()]
+  def edge_not_ready(file) do
+    for {{server, ^file}, _} <- edge_readiness(), do: server
+  end
+
+  @doc false
+  def mark_edge_not_ready(server, file, reason) do
+    now = System.monotonic_time(:millisecond)
+
+    put_readiness(server, file, %{
+      reason: reason,
+      since_ms: now,
+      retry_at_ms: now + @not_ready_retry_ms
+    })
+  end
+
+  @doc false
+  def mark_edge_ready(server, file) do
+    readiness = edge_readiness()
+
+    if Map.has_key?(readiness, {server, file}),
+      do: :persistent_term.put(@readiness_key, Map.delete(readiness, {server, file}))
+
+    :ok
+  end
+
+  @doc false
+  def reset_edge_readiness, do: :persistent_term.erase(@readiness_key)
+
+  # Written only on a change of state, never per tick.
+  defp put_readiness(server, file, entry) do
+    readiness = edge_readiness()
+
+    if Map.get(readiness, {server, file}) != entry,
+      do: :persistent_term.put(@readiness_key, Map.put(readiness, {server, file}, entry))
+
+    :ok
   end
 
   @doc """

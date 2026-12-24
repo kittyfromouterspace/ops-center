@@ -512,8 +512,10 @@ defmodule OpsCenterWeb.SettingsLive do
             />
             <.input
               field={@addon_form[:edge_project]}
+              type="select"
               label="Edge project (optional: its backend serves the mount on this host)"
-              placeholder="agents_addon"
+              prompt="none"
+              options={@project_slugs}
             />
             <.input
               field={@addon_form[:token]}
@@ -629,8 +631,20 @@ defmodule OpsCenterWeb.SettingsLive do
     assign(socket,
       addons: Addons.all(),
       addon_status: Addons.status(),
+      # B-14: the edge project is picked, not typed (a typo mounted a 503).
+      project_slugs: project_slugs(socket.assigns[:current_user]),
       addon_form: socket.assigns[:addon_form] || to_form(%{}, as: :addon)
     )
+  end
+
+  # Read as the admin on the page: the select offers what they may see.
+  defp project_slugs(actor) do
+    OpsCenter.Domain.Project
+    |> Ash.read!(actor: actor)
+    |> Enum.map(& &1.slug)
+    |> Enum.sort()
+  rescue
+    _ -> []
   end
 
   defp addon_state(%{enabled: false}, _status), do: "disabled"
@@ -647,6 +661,11 @@ defmodule OpsCenterWeb.SettingsLive do
   defp mount_text({:not_mounted, :path_taken}), do: "not mounted: its mount path is one of ops center's own pages"
 
   defp mount_text({:not_mounted, :not_healthy}), do: "not mounted: not healthy"
+
+  defp mount_text({:not_mounted, :unknown_project}), do: "not mounted: its edge project is not a project here"
+
+  defp mount_text({:not_mounted, :edge_not_ready}),
+    do: "not mounted: an edge has no paths.map yet; run the haproxy play with haproxy_addon_mounts: true"
 
   defp mount_class({:mounted, _}), do: "text-success"
   defp mount_class({:not_mounted, :mounts_off}), do: "opacity-60"

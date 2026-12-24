@@ -9,6 +9,7 @@ defmodule OpsCenterWeb.AddonsSettingsTest do
 
   alias OpsCenter.Addons
   alias OpsCenter.Factory
+  alias OpsCenter.Infrastructure.HAProxyConfigSync
 
   @svc __MODULE__.Addon
 
@@ -18,6 +19,9 @@ defmodule OpsCenterWeb.AddonsSettingsTest do
           do: {key, Application.fetch_env(:ops_center, key)}
 
     Application.delete_env(:ops_center, :coding_agent_url)
+    # B-14: an add-on's edge project must be a project here.
+    Factory.create!(:project, %{slug: "agents_addon"})
+    on_exit(fn -> HAProxyConfigSync.reset_edge_readiness() end)
     Req.Test.set_req_test_to_shared()
     Application.put_env(:ops_center, :addon_http_opts, plug: {Req.Test, @svc})
 
@@ -164,6 +168,29 @@ defmodule OpsCenterWeb.AddonsSettingsTest do
       register!(admin, "agents_addon")
       view = open_tab(conn, admin)
       assert has_element?(view, "#addon-agents-mount", "mounted at /agents")
+    end
+
+    test "B-14: an edge without paths.map says what to run", %{conn: conn, admin: admin} do
+      Application.put_env(:ops_center, :addon_edge_mounts, true)
+      register!(admin, "agents_addon")
+
+      HAProxyConfigSync.mark_edge_not_ready(
+        "server1",
+        HAProxyConfigSync.paths_map_file(),
+        :eacces
+      )
+
+      view = open_tab(conn, admin)
+      assert has_element?(view, "#addon-agents-mount", "haproxy_addon_mounts")
+    end
+
+    test "B-14: the edge project is picked from existing projects", %{conn: conn, admin: admin} do
+      view = open_tab(conn, admin)
+
+      assert has_element?(
+               view,
+               ~s(#addon-form select[name="addon[edge_project]"] option[value="agents_addon"])
+             )
     end
 
     test "no edge project", %{conn: conn, admin: admin} do
