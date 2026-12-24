@@ -49,6 +49,12 @@ table inet filter {
         # PostgreSQL replication / basebackup between members
         ip saddr { {{ _pg_peers }} } tcp dport 5432 accept
 
+        # B-31: the voter is the third member of the MySQL group and of Redis
+        # Sentinel. MySQL (3307) and Group Replication (33061), Redis (6380)
+        # and Sentinel (26379), and opscenter-dbcheck (8011) for the compute
+        # hosts' HAProxy, all from the same peer set.
+        ip saddr { {{ _pg_peers }} } tcp dport { {{ nftables_voter_db_ports | default('3307, 33061, 6380, 26379, 8011') }} } accept
+
         # B-170: node_exporter/vmagent scrape rule removed — the VictoriaMetrics
         # metrics pipeline is retired (the witness has no host-metric feed; it is
         # covered by the out-of-band external deadman, B-118).

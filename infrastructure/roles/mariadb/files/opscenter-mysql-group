@@ -1,0 +1,162 @@
+#!/bin/bash
+# B-31: Group Replication bootstrap and membership for the SQL host service
+# (MySQL 8.4). Called by roles/mariadb; safe to run by hand (see the
+# runbook "sql-redis-failover"). Talks to the local container over TCP.
+#
+#   opscenter-mysql-group state       one line: key=value facts
+#   opscenter-mysql-group bootstrap   create the group here (refused unless
+#                                     this host holds the data and no member
+#                                     ever joined a group)
+#   opscenter-mysql-group join        join the running group (an async
+#                                     replica is converted in place, an empty
+#                                     member resets its own GTIDs first)
+#   opscenter-mysql-group set-primary make this member the primary
+#
+# Environment: MYSQL_CONTAINER, MYSQL_HOST, MYSQL_PORT, GR_RECOVERY_USER.
+# bootstrap and join read the recovery user's password from stdin; it never
+# appears on a command line. Output carries no secrets.
+set -euo pipefail
+
+: "${MYSQL_CONTAINER:=mariadb}"
+: "${MYSQL_HOST:?}"
+: "${MYSQL_PORT:=3307}"
+: "${GR_RECOVERY_USER:=opscenter_gr}"
+[[ "$GR_RECOVERY_USER" =~ ^[A-Za-z0-9_]+$ ]] || { echo "error=bad_recovery_user"; exit 2; }
+
+q() {
+  podman exec -i "$MYSQL_CONTAINER" sh -c \
+    'MYSQL_PWD="$MYSQL_ROOT_PASSWORD" exec mysql -uroot --protocol=TCP -h "$1" -P "$2" -N -B' \
+    _ "$MYSQL_HOST" "$MYSQL_PORT"
+}
+
+one() { printf '%s\n' "$1" | q | head -n1; }
+
+read_password() {
+  IFS= read -r GR_PW || true
+  [[ -n "${GR_PW:-}" && "$GR_PW" =~ ^[A-Za-z0-9_+/=-]+$ ]] || { echo "error=bad_recovery_password"; exit 2; }
+}
+
+member_state() { one "SELECT IFNULL((SELECT MEMBER_STATE FROM performance_schema.replication_group_members WHERE MEMBER_ID=@@server_uuid), 'NONE')"; }
+member_role() { one "SELECT IFNULL((SELECT MEMBER_ROLE FROM performance_schema.replication_group_members WHERE MEMBER_ID=@@server_uuid), '')"; }
+
+state() {
+  local user_dbs async boot
+  user_dbs=$(one "SELECT COUNT(*) FROM information_schema.schemata WHERE schema_name NOT IN ('mysql','sys','information_schema','performance_schema')")
+  async=$(one "SELECT COUNT(*) FROM performance_schema.replication_connection_configuration WHERE CHANNEL_NAME=''")
+  boot=$(one "SELECT COUNT(*) FROM performance_schema.persisted_variables WHERE VARIABLE_NAME='group_replication_start_on_boot' AND VARIABLE_VALUE='ON'")
+  echo "member_state=$(member_state) member_role=$(member_role) user_dbs=$user_dbs async_replica=$async joined_before=$boot server_uuid=$(one 'SELECT @@server_uuid')"
+}
+
+wait_state() { # wanted states (regex), seconds
+  local want=$1 secs=$2 s
+  for _ in $(seq 1 "$secs"); do
+    s=$(member_state)
+    [[ "$s" =~ ^($want)$ ]] && return 0
+    [[ "$s" == ERROR ]] && { echo "error=member_error"; return 1; }
+    sleep 1
+  done
+  echo "error=timeout state=$s"; return 1
+}
+
+set_recovery_channel() {
+  q <<SQL
+CHANGE REPLICATION SOURCE TO SOURCE_USER='$GR_RECOVERY_USER', SOURCE_PASSWORD='$GR_PW' FOR CHANNEL 'group_replication_recovery';
+SQL
+}
+
+persist_membership() {
+  # From now on the member rejoins by itself after every restart; the
+  # group, not the inventory, decides who is primary. Clear the read-only
+  # pins the async era persisted: GR sets super_read_only itself.
+  q <<'SQL'
+SET PERSIST group_replication_start_on_boot = ON;
+RESET PERSIST IF EXISTS super_read_only;
+RESET PERSIST IF EXISTS read_only;
+SQL
+}
+
+bootstrap() {
+  read_password
+  local s; s=$(state)
+  case "$s" in
+    *member_state=ONLINE*) echo "result=unchanged $s"; return 0 ;;
+  esac
+  [[ "$s" == *"joined_before=0"* ]] || { echo "error=joined_before_refusing_bootstrap"; exit 3; }
+  [[ "$s" == *"async_replica=0"* ]] || { echo "error=async_replica_cannot_bootstrap"; exit 3; }
+  # The recovery user is created here and reaches every member through
+  # the group (and, before the conversion, through async replication).
+  q <<SQL
+CREATE USER IF NOT EXISTS '$GR_RECOVERY_USER'@'%' IDENTIFIED BY '$GR_PW';
+ALTER USER '$GR_RECOVERY_USER'@'%' IDENTIFIED BY '$GR_PW';
+GRANT REPLICATION SLAVE, CONNECTION_ADMIN, BACKUP_ADMIN, CLONE_ADMIN, GROUP_REPLICATION_STREAM ON *.* TO '$GR_RECOVERY_USER'@'%';
+SQL
+  set_recovery_channel
+  q <<'SQL'
+STOP GROUP_REPLICATION;
+SET GLOBAL offline_mode = OFF;
+SET GLOBAL group_replication_bootstrap_group = ON;
+START GROUP_REPLICATION;
+SET GLOBAL group_replication_bootstrap_group = OFF;
+SQL
+  wait_state ONLINE 60
+  persist_membership
+  echo "result=bootstrapped $(state)"
+}
+
+join() {
+  read_password
+  local s; s=$(state)
+  case "$s" in
+    *member_state=ONLINE*|*member_state=RECOVERING*) echo "result=unchanged $s"; return 0 ;;
+  esac
+  if [[ "$s" == *"async_replica=1"* ]]; then
+    # Async replica of the old primary: let it apply what it has received,
+    # then drop the async channel. Its GTIDs are a subset of the group's,
+    # so distributed recovery is incremental.
+    q <<'SQL'
+STOP REPLICA IO_THREAD;
+SQL
+    for _ in $(seq 1 120); do
+      [[ $(one "SELECT GTID_SUBSET(RECEIVED_TRANSACTION_SET, @@gtid_executed) FROM performance_schema.replication_connection_status WHERE CHANNEL_NAME=''") == 1 ]] && break
+      sleep 1
+    done
+    q <<'SQL'
+STOP REPLICA;
+RESET REPLICA ALL FOR CHANNEL '';
+SQL
+  elif [[ "$s" == *"user_dbs=0"* && "$s" == *"joined_before=0"* ]]; then
+    # A fresh server: its first-boot setup wrote GTIDs of its own, which
+    # the group would refuse as errant. Nothing of value lives here yet.
+    q <<'SQL'
+RESET BINARY LOGS AND GTIDS;
+SQL
+  fi
+  set_recovery_channel
+  q <<'SQL'
+STOP GROUP_REPLICATION;
+SET GLOBAL offline_mode = OFF;
+START GROUP_REPLICATION;
+SQL
+  wait_state 'ONLINE|RECOVERING' 120
+  persist_membership
+  wait_state ONLINE 1800
+  echo "result=joined $(state)"
+}
+
+set_primary() {
+  local uuid
+  [[ $(member_state) == ONLINE ]] || { echo "error=not_online"; exit 3; }
+  uuid=$(one "SELECT @@server_uuid")
+  [[ $(member_role) == PRIMARY ]] && { echo "result=unchanged"; return 0; }
+  one "SELECT group_replication_set_as_primary('$uuid')" >/dev/null
+  [[ $(member_role) == PRIMARY ]] || { echo "error=not_primary_after_switch"; exit 1; }
+  echo "result=switched $(state)"
+}
+
+case "${1:-}" in
+  state) state ;;
+  bootstrap) bootstrap ;;
+  join) join ;;
+  set-primary) set_primary ;;
+  *) echo "usage: $0 state|bootstrap|join|set-primary" >&2; exit 2 ;;
+esac

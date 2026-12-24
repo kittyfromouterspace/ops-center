@@ -1,0 +1,80 @@
+---
+# B-31: the primary check HAProxy follows. It reads the mariadb and redis
+# role defaults (who is a member, addresses, ports).
+- name: Read the mariadb role defaults
+  ansible.builtin.include_role:
+    name: mariadb
+    tasks_from: expose.yml
+    public: true
+
+- name: Read the redis role defaults
+  ansible.builtin.include_role:
+    name: redis
+    tasks_from: expose.yml
+    public: true
+
+- name: Remove opscenter-dbcheck where neither service fails over
+  when: not (dbcheck_enabled | bool)
+  block:
+    - name: Stop opscenter-dbcheck
+      ansible.builtin.systemd:
+        name: opscenter-dbcheck.service
+        state: stopped
+        enabled: false
+      failed_when: false
+
+    - name: Remove its files
+      ansible.builtin.file:
+        path: "{{ item }}"
+        state: absent
+      loop:
+        - /etc/systemd/system/opscenter-dbcheck.service
+        - /etc/opscenter-dbcheck
+        - /usr/local/sbin/opscenter-dbcheck
+
+- name: Stop here when opscenter-dbcheck is not needed
+  ansible.builtin.meta: end_host
+  when: not (dbcheck_enabled | bool)
+
+- name: Create the config directory
+  ansible.builtin.file:
+    path: /etc/opscenter-dbcheck
+    state: directory
+    owner: root
+    group: root
+    mode: "0700"
+
+- name: Write the config (holds the Redis admin password)
+  ansible.builtin.template:
+    src: config.json.j2
+    dest: /etc/opscenter-dbcheck/config.json
+    owner: root
+    group: root
+    mode: "0600"
+  no_log: true
+  notify: Restart opscenter-dbcheck
+
+- name: Install opscenter-dbcheck
+  ansible.builtin.copy:
+    src: opscenter-dbcheck
+    dest: /usr/local/sbin/opscenter-dbcheck
+    owner: root
+    group: root
+    mode: "0755"
+  notify: Restart opscenter-dbcheck
+
+- name: Install the unit
+  ansible.builtin.template:
+    src: opscenter-dbcheck.service.j2
+    dest: /etc/systemd/system/opscenter-dbcheck.service
+    owner: root
+    group: root
+    mode: "0644"
+  notify: Restart opscenter-dbcheck
+
+- name: Start opscenter-dbcheck
+  ansible.builtin.systemd:
+    name: opscenter-dbcheck.service
+    state: started
+    enabled: true
+    daemon_reload: true

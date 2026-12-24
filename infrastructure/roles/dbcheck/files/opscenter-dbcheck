@@ -1,0 +1,189 @@
+#!/usr/bin/python3
+"""opscenter-dbcheck (B-31): who is the primary, answered like Patroni's REST API.
+
+HAProxy on every compute host sends `GET /mysql/primary` and
+`GET /redis/primary` to this service on each member and routes to the
+member that answers 200. Everything else is 503.
+
+  /mysql/primary  200 when the local MySQL is the ONLINE primary of a group
+                  whose majority it can see, and writable
+                  (super_read_only and offline_mode off).
+  /redis/primary  200 when the local Redis is a master with enough good
+                  replicas to take writes (min-replicas-to-write).
+  /health         the last facts of both, as JSON (always 200).
+
+A poller refreshes the facts every POLL_SECONDS; an answer older than
+STALE_SECONDS counts as unknown (503), so a hung poller can never keep a
+member UP. Configuration comes from /etc/opscenter-dbcheck/config.json
+(root-only: it holds the Redis admin password).
+"""
+
+import json
+import socket
+import subprocess
+import sys
+import threading
+import time
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+CONFIG_PATH = "/etc/opscenter-dbcheck/config.json"
+POLL_SECONDS = 2
+STALE_SECONDS = 10
+
+MYSQL_SQL = (
+    "SELECT"
+    " IFNULL((SELECT MEMBER_STATE FROM performance_schema.replication_group_members"
+    " WHERE MEMBER_ID=@@server_uuid), 'NONE'),"
+    " IFNULL((SELECT MEMBER_ROLE FROM performance_schema.replication_group_members"
+    " WHERE MEMBER_ID=@@server_uuid), ''),"
+    " (SELECT COUNT(*) FROM performance_schema.replication_group_members WHERE MEMBER_STATE='ONLINE'),"
+    " (SELECT COUNT(*) FROM performance_schema.replication_group_members),"
+    " @@super_read_only, @@offline_mode"
+)
+
+state = {"mysql": None, "redis": None}
+lock = threading.Lock()
+
+
+def mysql_facts(cfg):
+    cmd = [
+        "podman", "exec", cfg["container"], "sh", "-c",
+        'MYSQL_PWD="$MYSQL_ROOT_PASSWORD" exec mysql -uroot --protocol=TCP'
+        ' -h "$1" -P "$2" -N -B -e "$3"',
+        "_", cfg["host"], str(cfg["port"]), MYSQL_SQL,
+    ]
+    out = subprocess.run(cmd, capture_output=True, text=True, timeout=5)
+    if out.returncode != 0:
+        return {"ok": False, "error": "query_failed"}
+    fields = out.stdout.strip().split("\t")
+    if len(fields) != 6:
+        return {"ok": False, "error": "unexpected_output"}
+    member_state, role, online, total, sro, offline = fields
+    online, total = int(online), int(total)
+    ok = (
+        member_state == "ONLINE"
+        and role == "PRIMARY"
+        and online * 2 > total
+        and sro == "0"
+        and offline == "0"
+    )
+    return {
+        "ok": ok,
+        "member_state": member_state,
+        "member_role": role,
+        "members_online": online,
+        "members": total,
+        "super_read_only": sro == "1",
+        "offline_mode": offline == "1",
+    }
+
+
+def resp(*parts):
+    out = b"*%d\r\n" % len(parts)
+    for p in parts:
+        b = p.encode()
+        out += b"$%d\r\n%s\r\n" % (len(b), b)
+    return out
+
+
+def read_reply(f):
+    line = f.readline()
+    if not line:
+        raise ConnectionError("closed")
+    kind, rest = line[:1], line[1:].rstrip(b"\r\n")
+    if kind in (b"+", b":"):
+        return rest.decode()
+    if kind == b"-":
+        raise RuntimeError(rest.decode())
+    if kind == b"$":
+        n = int(rest)
+        if n < 0:
+            return None
+        data = f.read(n + 2)
+        return data[:-2].decode()
+    raise RuntimeError("unexpected reply")
+
+
+def redis_facts(cfg):
+    with socket.create_connection((cfg["host"], cfg["port"]), timeout=3) as s:
+        f = s.makefile("rb")
+        s.sendall(resp("AUTH", cfg["user"], cfg["password"]))
+        read_reply(f)
+        s.sendall(resp("INFO", "replication"))
+        info = read_reply(f) or ""
+    kv = {}
+    for line in info.splitlines():
+        if ":" in line:
+            k, v = line.split(":", 1)
+            kv[k] = v.strip()
+    good = int(kv.get("min_slaves_good_slaves", kv.get("connected_slaves", "0")))
+    need = int(cfg.get("min_replicas", 1))
+    ok = kv.get("role") == "master" and good >= need
+    return {
+        "ok": ok,
+        "role": kv.get("role"),
+        "connected_replicas": int(kv.get("connected_slaves", "0")),
+        "good_replicas": good,
+        "master_link_status": kv.get("master_link_status"),
+    }
+
+
+def poll(name, fn, cfg):
+    while True:
+        try:
+            facts = fn(cfg)
+        except Exception as exc:  # noqa: BLE001 - any failure means "not primary"
+            facts = {"ok": False, "error": type(exc).__name__}
+        facts["at"] = time.time()
+        with lock:
+            state[name] = facts
+        time.sleep(POLL_SECONDS)
+
+
+def current(name):
+    with lock:
+        facts = state.get(name)
+    if not facts or time.time() - facts["at"] > STALE_SECONDS:
+        return False, {"ok": False, "error": "stale"}
+    return facts["ok"], facts
+
+
+class Handler(BaseHTTPRequestHandler):
+    def do_GET(self):  # noqa: N802 - http.server API
+        if self.path in ("/mysql/primary", "/redis/primary"):
+            ok, facts = current(self.path.split("/")[1])
+            self.reply(200 if ok else 503, facts)
+        elif self.path == "/health":
+            self.reply(200, {k: current(k)[1] for k in state})
+        else:
+            self.reply(404, {"error": "not_found"})
+
+    do_OPTIONS = do_GET  # HAProxy's default check method
+
+    def reply(self, code, body):
+        data = json.dumps(body).encode()
+        self.send_response(code)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(data)))
+        self.end_headers()
+        self.wfile.write(data)
+
+    def log_message(self, *_args):
+        pass
+
+
+def main():
+    with open(CONFIG_PATH) as fh:
+        cfg = json.load(fh)
+    for name, fn in (("mysql", mysql_facts), ("redis", redis_facts)):
+        if cfg.get(name):
+            threading.Thread(target=poll, args=(name, fn, cfg[name]), daemon=True).start()
+        else:
+            state.pop(name)
+    server = ThreadingHTTPServer((cfg["listen"], int(cfg["port"])), Handler)
+    server.daemon_threads = True
+    server.serve_forever()
+
+
+if __name__ == "__main__":
+    sys.exit(main())

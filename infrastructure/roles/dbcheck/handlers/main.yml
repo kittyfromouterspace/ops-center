@@ -1,0 +1,6 @@
+---
+- name: Restart opscenter-dbcheck
+  ansible.builtin.systemd:
+    name: opscenter-dbcheck.service
+    state: restarted
+    daemon_reload: true

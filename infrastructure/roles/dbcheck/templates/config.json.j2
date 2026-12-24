@@ -1,0 +1,16 @@
+{{ {
+  'listen': dbcheck_listen,
+  'port': dbcheck_port | int,
+  'mysql': ({
+    'container': mariadb_container_name | default('mariadb'),
+    'host': mariadb_local_ip,
+    'port': mariadb_container_port | default(3307) | int,
+  } if (mariadb_group_replication | default(false) | bool) and (mariadb_enabled | default(true) | bool) else none),
+  'redis': ({
+    'host': redis_local_ip,
+    'port': redis_container_port | default(6380) | int,
+    'user': redis_admin_user | default('opscenter-admin'),
+    'password': redis_admin_password,
+    'min_replicas': redis_min_replicas_to_write | default(1) | int,
+  } if (redis_sentinel | default(false) | bool) and (redis_enabled | default(true) | bool) else none),
+} | to_nice_json }}

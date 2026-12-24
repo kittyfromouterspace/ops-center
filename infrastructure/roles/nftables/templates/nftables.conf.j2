@@ -208,6 +208,10 @@ table inet filter {
         ip saddr { {{ nftables_mesh_cidr }}, 127.0.0.1, {{ fc_bridge_subnet }} } tcp dport {{ nftables_mariadb_direct_port }} accept
         ip saddr { {{ nftables_mesh_cidr }}, 127.0.0.1, {{ fc_bridge_subnet }} } tcp dport {{ nftables_redis_proxy_port }} accept
         ip saddr { {{ nftables_mesh_cidr }}, 127.0.0.1, {{ fc_bridge_subnet }} } tcp dport {{ nftables_redis_direct_port }} accept
+        # B-31 failover plumbing, between hosts only: MySQL Group Replication
+        # (XCom), Redis Sentinel, and opscenter-dbcheck (HAProxy's primary
+        # check). Guests never reach these (see the forward chain).
+        ip saddr { {{ nftables_mesh_cidr }}, 127.0.0.1 } tcp dport { {{ nftables_db_failover_ports | default('33061, 26379, 8011') }} } accept
 {% if nftables_mailpit_enabled | default(false) | bool %}
         # Mailpit test-mail catcher (B-25): guests on this host send to the
         # local HAProxy SMTP frontend; only compute hosts' frontends reach the
@@ -278,6 +282,10 @@ table inet filter {
         # traffic (172.20.N.x) is untouched.
         iifname "fc-bridge" oifname "wg0" ip daddr {{ nftables_mesh_cidr }} tcp dport { {{ nftables_host_dist_ports }} } meta mark & {{ nftables_fusebox_rpc_mark }} == {{ nftables_fusebox_rpc_mark }} counter accept comment "b2714-rpc-guest-mesh"
         iifname "fc-bridge" oifname "wg0" ip daddr {{ nftables_mesh_cidr }} tcp dport { {{ nftables_host_dist_ports }} } counter {{ (nftables_fusebox_dist_enforce | bool) | ternary('drop', 'accept') }} comment "b2714-other-guest-mesh"
+
+        # B-31: a guest leaving via wg0 is masqueraded as this host, which the
+        # peers' input chains trust; keep guests off the failover ports.
+        iifname "fc-bridge" oifname "wg0" ip daddr {{ nftables_mesh_cidr }} tcp dport { {{ nftables_db_failover_ports | default('33061, 26379, 8011') }} } counter drop comment "b31-guest-failover-ports"
 
         # Allow WireGuard ↔ fc-bridge (cross-server VM traffic)
         iifname "wg0" oifname "fc-bridge" accept

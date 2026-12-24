@@ -44,6 +44,47 @@ No database migrations. The Elixir libraries stay at v1.1.0.
   It needs a builder from v1.1.10 or later: an older builder ignores
   `verify_tag`, and the channel refuses its builds as unverified.
 
+## v1.1.36
+
+No migration. Builder and host should be updated together, as with every
+release.
+
+- **MySQL and Redis fail over by themselves (B-31).** A fleet with the MySQL
+  engine and three or more members (compute hosts plus db voters) now runs
+  MySQL Group Replication and Redis Sentinel, with the db voter as the third
+  vote, the way Patroni already runs PostgreSQL. HAProxy on each compute
+  host routes `:3306` and `:6379` to whichever member `opscenter-dbcheck`
+  (new, port 8011 on the mesh) reports as primary. Runbook:
+  `infrastructure/runbooks/sql-redis-failover.md`. To stay on the async
+  pair, set `mariadb_group_replication: false` and `redis_sentinel: false`.
+
+  Before the first run:
+
+  1. **Set `mariadb_engine` in `group_vars/all.yml`**, not only for
+     `compute`: the db voter needs it too. The role refuses a voter whose
+     engine differs.
+  2. **Run the `nftables` role** on every host first (`--tags nftables`).
+     It opens 33061 (Group Replication), 26379 (Sentinel) and 8011 between
+     hosts, and on the db voter also 3307 and 6380. Guests cannot reach
+     them.
+  3. Plan a quiet minute: MySQL writes stop between the old primary's
+     restart and the group's creation, and Redis restarts once per host.
+
+  Then run `site.yml --tags mariadb,redis` **without `--limit`** (the group
+  play needs every member). It installs Podman on the db voter, converts the
+  async pair in place (the old primary creates the group with its data, the
+  old replica catches up incrementally, the voter joins empty and copies
+  the data), starts a Sentinel on every member and re-renders both HAProxy
+  frontends. A second run changes nothing. Check with
+  `playbooks/sql-redis-failover-drill.yml -e victim=<first compute host>`.
+
+  New alerts: `mysql_group_degraded` (no primary: critical; fewer than three
+  ONLINE members: warning) and `redis_replication_degraded` (no master or
+  two masters: critical; a master without replica or a broken link:
+  warning). `MariaDBAdmin.replication_status/1` ignores Group Replication's
+  own channels, so provisioning and the database sweep keep finding the
+  primary.
+
 ## v1.1.35
 
 No migration. Builder and host should be updated together, as with every

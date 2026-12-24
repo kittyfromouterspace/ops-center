@@ -1,0 +1,18 @@
+# Redis Sentinel — created once by Ansible (B-31), then owned by Sentinel:
+# it rewrites this file with what it learns (the current master, the other
+# Sentinels and replicas). The role never overwrites it, so a run after a
+# failover changes nothing. Holds the admin password: mode 0600.
+port {{ redis_sentinel_port }}
+bind {{ redis_mesh_ip }}
+dir /data
+sentinel resolve-hostnames no
+sentinel announce-ip {{ redis_mesh_ip }}
+sentinel announce-port {{ redis_sentinel_port }}
+requirepass {{ redis_admin_password }}
+sentinel sentinel-pass {{ redis_admin_password }}
+sentinel monitor {{ redis_sentinel_master_name }} {{ redis_initial_master_ip }} {{ redis_container_port }} {{ ((redis_members | length) // 2) + 1 }}
+sentinel auth-user {{ redis_sentinel_master_name }} {{ redis_admin_user }}
+sentinel auth-pass {{ redis_sentinel_master_name }} {{ redis_admin_password }}
+sentinel down-after-milliseconds {{ redis_sentinel_master_name }} {{ redis_sentinel_down_after_ms }}
+sentinel failover-timeout {{ redis_sentinel_master_name }} {{ redis_sentinel_failover_timeout_ms }}
+sentinel parallel-syncs {{ redis_sentinel_master_name }} 1

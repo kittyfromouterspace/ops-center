@@ -1,0 +1,110 @@
+# MySQL and Redis failover (B-31)
+
+Alerts: `mysql_group_degraded`, `redis_replication_degraded`.
+
+With three or more members (the compute hosts plus the db voter), the SQL
+host service runs **MySQL Group Replication** and Redis runs **Sentinel**.
+Both fail over by themselves, the way Patroni does for PostgreSQL. On each
+compute host, HAProxy (`:3306`, `:6379` on the fc-bridge) sends guests to
+whichever member `opscenter-dbcheck` (port 8011 on the mesh) reports as the
+primary. Ansible never names a primary, so a normal `site.yml` run after a
+failover changes nothing.
+
+| | MySQL | Redis |
+|---|---|---|
+| Votes | the group (Paxos majority) | the Sentinels (quorum 2 of 3) |
+| Never primary | the db voter (weight 0) unless it is the last member of a majority | the db voter (`replica-priority 0`) |
+| Fencing | a member that loses the majority blocks writes, leaves after 30 s, goes `super_read_only` | a master with no good replica refuses writes (`min-replicas-to-write 1`) |
+| Coming back | rejoins by itself (`start_on_boot`, persisted) as a secondary | the start wrapper asks the Sentinels and starts as a replica |
+| Typical switch time | about 20 s | about 6 s |
+
+## Look
+
+```sh
+# MySQL: this member and the group (any member)
+sudo opscenter-mysql-group state
+sudo podman exec mariadb sh -c 'MYSQL_PWD="$MYSQL_ROOT_PASSWORD" mysql -uroot --protocol=TCP -h <member-ip> -P 3307 \
+  -e "SELECT MEMBER_HOST, MEMBER_STATE, MEMBER_ROLE FROM performance_schema.replication_group_members"'
+
+# Redis: who the Sentinels say is master, and this instance's role
+sudo podman exec redis sh -c 'REDISCLI_AUTH="$(cat /usr/local/etc/redis/sentinel.auth)" \
+  redis-cli --no-auth-warning -h <mesh-ip> -p 26379 SENTINEL get-master-addr-by-name opscenter'
+sudo podman exec redis sh -c 'REDISCLI_AUTH="$(cat /usr/local/etc/redis/sentinel.auth)" \
+  redis-cli --no-auth-warning --user opscenter-admin -h <mesh-ip> -p 6380 INFO replication'
+
+# What HAProxy sees
+curl -s http://<mesh-ip>:8011/health
+```
+
+`opscenter-mysql-group` and the commands above print no secrets.
+
+## Common cases
+
+**A member is down or missing (warning).** The host or its container is
+down. It rejoins by itself when it starts. If it stays out:
+`systemctl restart mariadb` (or `redis`) on that host, then check `state`
+again. A MySQL member that was away longer than the binary-log retention
+(30 days) is refilled with the clone plugin automatically.
+
+**A MySQL member is in ERROR.** It lost the majority (network) and left the
+group; it retries every five minutes (three times). After the network is
+back: `systemctl restart mariadb` there to rejoin at once.
+
+**A Redis replica's link is down.** `systemctl restart redis` on that host:
+the start wrapper asks the Sentinels for the master and follows it.
+
+**Two Redis masters (critical).** Normally a returning old master for a few
+seconds, before the Sentinels demote it. If it persists, the Sentinels
+disagree: check `SENTINEL get-master-addr-by-name` on all three, then
+restart the stray instance (it comes back as a replica of the majority's
+master). It takes no writes meanwhile (no replicas).
+
+## Planned switch (maintenance)
+
+```sh
+ansible-playbook playbooks/sql-redis-switchover.yml -e target=server2
+```
+
+## Drill
+
+```sh
+ansible-playbook playbooks/sql-redis-failover-drill.yml -e victim=server1
+```
+
+Stops MySQL and Redis on the victim, checks a write through the other
+compute host's HAProxy, prints the time it took, starts them again and
+waits until the victim is back as a secondary and a replica. Sites see a
+few seconds of errors while the primary moves.
+
+## Full outage (no primary anywhere, critical)
+
+Every MySQL member was down at the same time (all hosts rebooted at once).
+The group does not restart itself after that, by design: bootstrapping the
+wrong member would throw away the newest writes. The Ansible role refuses
+too and points here.
+
+1. On every member, read `gtid_executed`:
+   `sudo podman exec mariadb sh -c 'MYSQL_PWD="$MYSQL_ROOT_PASSWORD" mysql -uroot --protocol=TCP -h <member-ip> -P 3307 -N -e "SELECT @@gtid_executed"'`
+2. Pick the member whose set contains the others' (the most transactions).
+3. On that member only:
+   ```sql
+   STOP GROUP_REPLICATION;
+   SET GLOBAL offline_mode = OFF;
+   SET GLOBAL group_replication_bootstrap_group = ON;
+   START GROUP_REPLICATION;
+   SET GLOBAL group_replication_bootstrap_group = OFF;
+   ```
+4. On each other member: `STOP GROUP_REPLICATION; SET GLOBAL offline_mode = OFF; START GROUP_REPLICATION;`
+5. Check with `opscenter-mysql-group state` on each.
+
+Redis needs nothing: the Sentinels keep their state on disk and pick the
+master again once two of them run.
+
+## Setup and first conversion
+
+`site.yml --tags mariadb,redis` does it. On a fleet that ran the async pair,
+the first run converts in place: the old primary creates the group (its
+data stays), the old replica joins with an incremental catch-up, the db
+voter joins empty and copies the data. Writes to MySQL stop for the minute
+between the old primary's restart and the group's creation; plan for it.
+Run it without `--limit`: the group play needs every member.

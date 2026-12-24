@@ -1,7 +1,6 @@
 # Redis HAProxy frontend — managed by Ansible (B-4732).
 # Single logical master: guests dial the local fc-bridge gateway :6379
-# on either compute host; the replica host's frontend routes to the
-# primary peer. NEVER active/active — queue semantics forbid it.
+# on either compute host. NEVER active/active — queue semantics forbid it.
 frontend ft_redis
     bind {{ fc_bridge_ip }}:{{ redis_haproxy_port }}
     mode tcp
@@ -9,10 +8,22 @@ frontend ft_redis
 
 backend be_redis
     mode tcp
+{% if redis_sentinel | bool %}
+    # B-31 Sentinel: every member is listed over the mesh; only the one
+    # opscenter-dbcheck reports as a master that can take writes is UP.
+    option httpchk GET /redis/primary
+    http-check expect status 200
+    default-server inter 2s fall 2 rise 2 on-marked-down shutdown-sessions
+{% for host in redis_members %}
+    server redis-{{ host }} {{ hostvars[host].wireguard_ip }}:{{ redis_container_port }} check port {{ redis_check_port }}
+{% endfor %}
+{% else %}
+    # Async pair: local on the primary, peer-routed over wg0 on the replica.
     option tcp-check
     default-server inter 5s fall 3 rise 2
 {% if redis_role == 'primary' %}
     server redis-local {{ fc_bridge_ip }}:{{ redis_container_port }} check
 {% else %}
     server redis-primary {{ redis_primary_fc_ip }}:{{ redis_container_port }} check
+{% endif %}
 {% endif %}

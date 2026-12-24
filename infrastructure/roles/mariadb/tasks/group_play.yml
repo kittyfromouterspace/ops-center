@@ -1,0 +1,12 @@
+---
+# B-31: entry point for the "Form the MySQL group" play. Only members of a
+# Group Replication fleet take part; everyone else stops here.
+- name: Skip hosts that are not group members
+  ansible.builtin.meta: end_host
+  when: >-
+    not (mariadb_group_replication | bool)
+    or not (mariadb_enabled | bool)
+    or inventory_hostname not in mariadb_members
+
+- name: Form the group
+  ansible.builtin.include_tasks: group.yml

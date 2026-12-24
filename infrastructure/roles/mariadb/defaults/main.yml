@@ -4,8 +4,10 @@
 # stacks; PostgreSQL remains the Elixir/Python default — see
 # Database.engine). Modelled on roles/meilisearch.
 #
-# Topology v1: a single logical cluster — primary on the first compute
-# host, async GTID replica on the second. Guests always dial their LOCAL
+# Topology: with three members (two compute hosts + the db voter) MySQL
+# runs Group Replication and fails over by itself (B-31, below). Otherwise
+# a single logical cluster — primary on the first compute host, async GTID
+# replica on the second. Guests always dial their LOCAL
 # fc-bridge gateway :3306; the HAProxy TCP frontend on the replica host
 # routes to the primary peer (fc-bridge subnets are routed over wg0), so
 # writes are single-master correct from every replica. Failover =
@@ -38,15 +40,63 @@ mariadb_backup_dir: "/var/lib/mariadb/backups"
 # guests use the HAProxy frontend :3306 on the same IP.
 mariadb_container_port: 3307
 mariadb_haproxy_port: 3306
-# primary | replica (host_vars). The first compute host is primary.
-# The first compute host is primary, the others replicas; server ids follow
-# the compute group order (each must be unique for replication).
+# Members of the SQL host service: every compute host, plus the db voters
+# when Group Replication is on (B-31).
+mariadb_members: >-
+  {{ (groups['compute'] + ((groups['db_voters'] | default([])) if (mariadb_group_replication | bool) else []))
+     | unique }}
+# B-31: MySQL Group Replication (single-primary) across three or more
+# members: the group elects the primary and fences a member that loses the
+# majority, like Patroni does for PostgreSQL. Needs the mysql engine and at
+# least three members (two members cannot survive the loss of either), so
+# it is on by default exactly then. The fleet's engine is the first compute
+# host's (a voter with another engine is refused by tasks/main.yml).
+# Off: the async primary/replica pair below (no automatic failover).
+mariadb_group_replication: >-
+  {{ (hostvars[groups['compute'] | first].mariadb_engine | default('mariadb')) == 'mysql'
+     and ((groups['compute'] + (groups['db_voters'] | default([]))) | unique | length) >= 3 }}
+# Async mode only: primary | replica (host_vars). The first compute host is
+# primary, the others replicas. Group Replication ignores this.
 mariadb_role: "{{ 'primary' if inventory_hostname == (groups['compute'] | first) else 'replica' }}"
-# Per-host server-id for GTID replication (host_vars: 1, 2, …).
-mariadb_server_id: "{{ (groups['compute'] | default([inventory_hostname])).index(inventory_hostname) + 1 }}"
+# Per-host server-id (each must be unique). Follows the compute group order,
+# then the db voters, so existing ids never change when voters join.
+mariadb_server_id: >-
+  {{ ((groups['compute'] + (groups['db_voters'] | default([]))) | unique).index(inventory_hostname) + 1
+     if inventory_hostname in (groups['compute'] + (groups['db_voters'] | default([])))
+     else 1 }}
+# The address guests reach the service on (compute hosts: their fc-bridge)
+# and the mesh address members, HAProxy and Ops Center use across hosts.
+mariadb_local_ip: "{{ fc_bridge_ip | default(wireguard_ip) }}"
+mariadb_mesh_ip: "{{ wireguard_ip | default(mariadb_local_ip) }}"
+mariadb_bind_addresses: "{{ [mariadb_local_ip, mariadb_mesh_ip] | unique | join(',') }}"
+# Group Replication (B-31). The group name is a UUID, the same on every
+# member; the default is derived from the first compute host so a fleet
+# never needs to pick one. The recovery user is created by the bootstrap
+# and used by every joining member; its password is derived from the root
+# password (no extra vault secret), override with mariadb_gr_recovery_password.
+mariadb_gr_group_name: "{{ ('opscenter-mysql-group-' ~ (groups['compute'] | first)) | to_uuid }}"
+mariadb_gr_port: 33061
+mariadb_gr_recovery_user: "opscenter_gr"
+mariadb_gr_recovery_password: >-
+  {{ ((mariadb_root_password ~ ':opscenter-group-replication') | hash('sha256'))[:40] }}
+# Election order: the highest weight among ONLINE members becomes primary.
+# A db voter (small, often remote) only when nothing else is left.
+mariadb_gr_member_weight: "{{ 0 if inventory_hostname not in groups['compute'] else 50 }}"
+# Seconds a member that cannot see the majority keeps trying before it
+# leaves the group (writes block meanwhile, they never fork). It then goes
+# super_read_only and keeps trying to rejoin.
+mariadb_gr_unreachable_majority_timeout: 30
+# Where the group is created the first time (the host that holds the data:
+# the old async primary). Never used again once a member has joined.
+mariadb_gr_bootstrap_host: "{{ groups['compute'] | first }}"
+mariadb_gr_ip_allowlist: "{{ nftables_mesh_cidr | default('10.80.0.0/16') }}"
+# Port of opscenter-dbcheck (roles/dbcheck), which HAProxy asks who the
+# primary is.
+mariadb_check_port: "{{ dbcheck_port | default(8011) }}"
 # Root password from the vault (group_vars/vault.yml, dummy in this repo).
 mariadb_root_password: "{{ vault_mariadb_root_password }}"
 # OOM guard (meili pattern): soft MemoryHigh + hard MemoryMax ceilings so
 # the database can never OOM the host's app VMs.
-mariadb_memory_high: "8G"
-mariadb_memory_max: "12G"
+# A db voter is a small machine that also runs a PostgreSQL replica.
+mariadb_memory_high: "{{ '8G' if inventory_hostname in groups['compute'] else '1G' }}"
+mariadb_memory_max: "{{ '12G' if inventory_hostname in groups['compute'] else '1536M' }}"

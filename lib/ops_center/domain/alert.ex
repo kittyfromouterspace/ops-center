@@ -412,6 +412,9 @@ defmodule OpsCenter.Domain.Alert do
                     :patroni_leader_absent,
                     # B-358: a Patroni follower absent / non-streaming (HA degraded).
                     :patroni_member_unhealthy,
+                    # B-31: MySQL group / Redis replication (automatic failover).
+                    :mysql_group_degraded,
+                    :redis_replication_degraded,
                     # B-2525: an authoritative converger whose action keeps failing.
                     :converger_action_failing,
                     # Reconciler / swap

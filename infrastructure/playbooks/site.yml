@@ -287,8 +287,27 @@
   roles:
     - meilisearch
 
+# B-31: with three or more members (compute + db voters) MySQL runs Group
+# Replication and Redis runs Sentinel; the db voter is the third vote, as it
+# is for Patroni. opscenter-dbcheck comes first: the HAProxy frontends the
+# roles render route by its answers.
+- name: Setup opscenter-dbcheck (MySQL/Redis primary check, B-31)
+  hosts: compute:db_voters
+  become: true
+  tags:
+    - mariadb
+    - redis
+    - dbcheck
+  pre_tasks:
+    - name: Load secrets
+      ansible.builtin.include_vars:
+        file: "{{ ops_vars_dir | default(inventory_dir ~ '/group_vars') }}/vault.yml"
+      tags: [always]
+  roles:
+    - dbcheck
+
 - name: Setup MariaDB (SQL host service, B-4732)
-  hosts: compute   # primary + replica pair; the voter host is PostgreSQL-only
+  hosts: compute:db_voters   # db voters only as Group Replication members (B-31)
   serial: 1
   become: true
   tags:
@@ -298,11 +317,35 @@
       ansible.builtin.include_vars:
         file: "{{ ops_vars_dir | default(inventory_dir ~ '/group_vars') }}/vault.yml"
       tags: [always]
+    - name: Install Podman on a db voter that joins the group
+      ansible.builtin.include_role:
+        name: podman
+      when:
+        - inventory_hostname in (groups['db_voters'] | default([]))
+        - inventory_hostname not in groups['compute']
+        - (mariadb_engine | default('mariadb')) == 'mysql'
+        - ((groups['compute'] + (groups['db_voters'] | default([]))) | unique | length) >= 3
   roles:
     - mariadb
 
+- name: Form the MySQL group (B-31)
+  hosts: compute:db_voters
+  become: true
+  tags:
+    - mariadb
+  pre_tasks:
+    - name: Load secrets
+      ansible.builtin.include_vars:
+        file: "{{ ops_vars_dir | default(inventory_dir ~ '/group_vars') }}/vault.yml"
+      tags: [always]
+  tasks:
+    - name: Create the group, join members, route HAProxy to the primary
+      ansible.builtin.include_role:
+        name: mariadb
+        tasks_from: group_play.yml
+
 - name: Setup Redis (cache/queue host service, B-4732)
-  hosts: compute   # single logical master + replica (never active/active — queues)
+  hosts: compute:db_voters   # db voters only as Sentinel members (B-31)
   serial: 1
   become: true
   tags:
@@ -313,6 +356,13 @@
       ansible.builtin.include_vars:
         file: "{{ ops_vars_dir | default(inventory_dir ~ '/group_vars') }}/vault.yml"
       tags: [always]
+    - name: Install Podman on a db voter that joins Sentinel
+      ansible.builtin.include_role:
+        name: podman
+      when:
+        - inventory_hostname in (groups['db_voters'] | default([]))
+        - inventory_hostname not in groups['compute']
+        - ((groups['compute'] + (groups['db_voters'] | default([]))) | unique | length) >= 3
   roles:
     - redis
 

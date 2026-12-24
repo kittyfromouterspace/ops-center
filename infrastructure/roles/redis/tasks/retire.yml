@@ -29,3 +29,15 @@
   containers.podman.podman_image:
     name: "{{ redis_image }}"
     state: absent
+
+# B-31: the Sentinel goes with the instance. Its data dir stays.
+- name: Stop the Sentinel
+  ansible.builtin.systemd:
+    name: "{{ redis_sentinel_container_name }}.service"
+    state: stopped
+  failed_when: false
+
+- name: Remove the Sentinel quadlet
+  ansible.builtin.file:
+    path: "/etc/containers/systemd/{{ redis_sentinel_container_name }}.container"
+    state: absent

@@ -81,6 +81,8 @@ defmodule OpsCenter.Monitoring.Category do
     replication_lag: :database,
     patroni_leader_absent: :database,
     patroni_member_unhealthy: :database,
+    mysql_group_degraded: :database,
+    redis_replication_degraded: :database,
     db_connection_pressure: :database,
     db_disk_pressure: :database,
     pg_bouncer_queueing: :database,

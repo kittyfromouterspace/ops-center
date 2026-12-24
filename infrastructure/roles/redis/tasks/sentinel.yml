@@ -1,0 +1,65 @@
+---
+# B-31: one Sentinel per member. Its config is written once, pointing at the
+# current master (asked from the Sentinels already running, or the bootstrap
+# host on a new fleet), and is Sentinel's own from then on.
+
+- name: Create the Sentinel data directory
+  ansible.builtin.file:
+    path: "{{ redis_sentinel_data_dir }}"
+    state: directory
+    owner: "999"
+    group: "{{ redis_container_gid }}"
+    mode: "0750"
+
+- name: Check for an existing Sentinel config
+  ansible.builtin.stat:
+    path: "{{ redis_sentinel_data_dir }}/sentinel.conf"
+  register: redis_sentinel_conf
+
+- name: Find the current master
+  ansible.builtin.command: >-
+    podman exec {{ redis_container_name }} /usr/local/bin/opscenter-redis-start --print-master
+  register: redis_current_master
+  changed_when: false
+  when: not redis_sentinel_conf.stat.exists
+
+- name: Write the first Sentinel config
+  ansible.builtin.template:
+    src: sentinel.conf.j2
+    dest: "{{ redis_sentinel_data_dir }}/sentinel.conf"
+    owner: "999"
+    group: "{{ redis_container_gid }}"
+    mode: "0600"
+    force: false
+  vars:
+    redis_initial_master_ip: "{{ redis_current_master.stdout | trim }}"
+  no_log: true
+  when: not redis_sentinel_conf.stat.exists
+
+- name: Create the Sentinel container unit
+  ansible.builtin.template:
+    src: redis-sentinel.container.j2
+    dest: "/etc/containers/systemd/{{ redis_sentinel_container_name }}.container"
+    owner: root
+    group: root
+    mode: "0644"
+  register: redis_sentinel_unit
+
+- name: Start the Sentinel
+  ansible.builtin.systemd:
+    daemon_reload: true
+    name: "{{ redis_sentinel_container_name }}.service"
+    state: "{{ 'restarted' if redis_sentinel_unit is changed else 'started' }}"
+    enabled: true
+
+- name: Wait until the local Sentinel answers with a master
+  ansible.builtin.command: >-
+    podman exec {{ redis_container_name }} sh -c
+    'REDISCLI_AUTH="$(cat /usr/local/etc/redis/sentinel.auth)" exec redis-cli --no-auth-warning
+    -h {{ redis_mesh_ip }} -p {{ redis_sentinel_port }}
+    SENTINEL get-master-addr-by-name {{ redis_sentinel_master_name }}'
+  register: redis_sentinel_master
+  until: redis_sentinel_master.rc == 0 and (redis_sentinel_master.stdout_lines | length) == 2
+  retries: 15
+  delay: 2
+  changed_when: false

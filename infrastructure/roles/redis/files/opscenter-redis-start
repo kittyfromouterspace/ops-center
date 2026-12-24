@@ -1,0 +1,47 @@
+#!/bin/sh
+# B-31: start Redis as master or replica of whoever the Sentinels say is the
+# master. redis.conf stays Ansible-owned and read-only; the role is decided
+# here at every start, so neither the inventory nor a role run ever names
+# the master after the group exists.
+#
+# Asks every Sentinel; the most common answer wins. With no Sentinel
+# answering (the very first start, or every Sentinel down) it falls back to
+# BOOTSTRAP_IP. A wrong guess is harmless: `min-replicas-to-write` keeps a
+# master without replicas from taking writes, and the Sentinels re-point a
+# stray master within seconds.
+#
+#   opscenter-redis-start                 exec redis-server
+#   opscenter-redis-start --print-master  print the master's address and exit
+#
+# Environment: SENTINELS (space-separated addresses), SENTINEL_PORT,
+# MASTER_NAME, SELF_IP, BOOTSTRAP_IP, REDIS_PORT, REDIS_CONF. The Sentinel
+# password is read from SENTINEL_AUTH_FILE, never from the command line.
+set -eu
+
+answers=""
+if [ -r "${SENTINEL_AUTH_FILE:-/nonexistent}" ]; then
+  REDISCLI_AUTH=$(cat "$SENTINEL_AUTH_FILE")
+  export REDISCLI_AUTH
+fi
+for s in $SENTINELS; do
+  a=$(timeout 3 redis-cli --no-auth-warning -h "$s" -p "$SENTINEL_PORT" \
+    SENTINEL get-master-addr-by-name "$MASTER_NAME" 2>/dev/null | head -n1) || a=""
+  case "$a" in
+    [0-9]*.[0-9]*.[0-9]*.[0-9]*) answers="$answers$a
+" ;;
+  esac
+done
+unset REDISCLI_AUTH
+
+master=$(printf '%s' "$answers" | grep -v '^$' | sort | uniq -c | sort -rn | awk 'NR==1 {print $2}')
+[ -n "$master" ] || master="$BOOTSTRAP_IP"
+
+if [ "${1:-}" = "--print-master" ]; then
+  echo "$master"
+  exit 0
+fi
+
+if [ "$master" = "$SELF_IP" ]; then
+  exec redis-server "$REDIS_CONF"
+fi
+exec redis-server "$REDIS_CONF" --replicaof "$master" "$REDIS_PORT"

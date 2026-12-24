@@ -1,0 +1,119 @@
+---
+# B-31: create and grow the MySQL group. Runs for every member at once
+# (play without `serial`), after tasks/main.yml has put the Group Replication
+# flags in place on each of them. Idempotent: a member that is ONLINE or
+# RECOVERING is left alone, so a run after a failover changes nothing.
+#
+# The group is created only when no member is in one and none ever joined
+# one (start_on_boot never persisted). If members joined before but none is
+# ONLINE now, every member was down at once: the run stops and points at the
+# runbook, because bootstrapping the wrong member loses the newest writes.
+
+- name: Read each member's group state
+  ansible.builtin.command: /usr/local/sbin/opscenter-mysql-group state
+  environment:
+    MYSQL_CONTAINER: "{{ mariadb_container_name }}"
+    MYSQL_HOST: "{{ mariadb_local_ip }}"
+    MYSQL_PORT: "{{ mariadb_container_port }}"
+    GR_RECOVERY_USER: "{{ mariadb_gr_recovery_user }}"
+  register: mariadb_gr_state
+  changed_when: false
+
+- name: Decide what the group needs
+  ansible.builtin.set_fact:
+    mariadb_gr_online: >-
+      {{ ansible_play_hosts | select('in', mariadb_members) | list
+         | map('extract', hostvars, ['mariadb_gr_state', 'stdout'])
+         | select('search', 'member_state=(ONLINE|RECOVERING)') | list | length > 0 }}
+    mariadb_gr_ever_joined: >-
+      {{ ansible_play_hosts | select('in', mariadb_members) | list
+         | map('extract', hostvars, ['mariadb_gr_state', 'stdout'])
+         | select('search', 'joined_before=1') | list | length > 0 }}
+  run_once: true
+
+- name: Stop when every member of a formed group is down
+  ansible.builtin.fail:
+    msg: >-
+      No member of the MySQL group is ONLINE, but members joined one before:
+      every member went down at once. Bootstrap by hand on the member with
+      the most transactions (runbook sql-redis-failover, "Full outage").
+  when:
+    - not (mariadb_gr_online | bool)
+    - mariadb_gr_ever_joined | bool
+  run_once: true
+
+- name: Create the group on the member that holds the data
+  ansible.builtin.command: /usr/local/sbin/opscenter-mysql-group bootstrap
+  args:
+    stdin: "{{ mariadb_gr_recovery_password }}"
+  environment:
+    MYSQL_CONTAINER: "{{ mariadb_container_name }}"
+    MYSQL_HOST: "{{ mariadb_local_ip }}"
+    MYSQL_PORT: "{{ mariadb_container_port }}"
+    GR_RECOVERY_USER: "{{ mariadb_gr_recovery_user }}"
+  register: mariadb_gr_bootstrap
+  changed_when: "'result=bootstrapped' in mariadb_gr_bootstrap.stdout"
+  # no_log hides the password on stdin; the tool prints no secrets, so the
+  # next task shows (and judges) its output.
+  failed_when: false
+  no_log: true
+  when:
+    - not (mariadb_gr_online | bool)
+    - inventory_hostname == mariadb_gr_bootstrap_host
+
+- name: Check the bootstrap result
+  ansible.builtin.assert:
+    that: mariadb_gr_bootstrap.rc == 0
+    fail_msg: "bootstrap failed: {{ mariadb_gr_bootstrap.stdout | default('') }}"
+    success_msg: "{{ mariadb_gr_bootstrap.stdout | default('') }}"
+  when: mariadb_gr_bootstrap is not skipped
+
+# One member at a time: each join is a distributed recovery from a donor.
+- name: Join the members that are not in the group
+  ansible.builtin.command: /usr/local/sbin/opscenter-mysql-group join
+  args:
+    stdin: "{{ mariadb_gr_recovery_password }}"
+  environment:
+    MYSQL_CONTAINER: "{{ hostvars[item].mariadb_container_name }}"
+    MYSQL_HOST: "{{ hostvars[item].mariadb_local_ip }}"
+    MYSQL_PORT: "{{ hostvars[item].mariadb_container_port }}"
+    GR_RECOVERY_USER: "{{ mariadb_gr_recovery_user }}"
+  delegate_to: "{{ item }}"
+  loop: "{{ ansible_play_hosts | select('in', mariadb_members) | list }}"
+  register: mariadb_gr_join
+  changed_when: "'result=joined' in mariadb_gr_join.stdout"
+  failed_when: false
+  no_log: true
+  run_once: true
+  when: >-
+    item != mariadb_gr_bootstrap_host or (mariadb_gr_online | bool)
+
+- name: Check the join results
+  ansible.builtin.assert:
+    that: >-
+      mariadb_gr_join.results | rejectattr('skipped', 'defined')
+      | rejectattr('rc', 'equalto', 0) | list | length == 0
+    fail_msg: "{{ mariadb_gr_join.results | map(attribute='stdout', default='') | list }}"
+    success_msg: "{{ mariadb_gr_join.results | map(attribute='stdout', default='') | list }}"
+  run_once: true
+
+- name: Create HAProxy mariadb config directory
+  ansible.builtin.file:
+    path: /etc/haproxy/services.d
+    state: directory
+    owner: fusebox
+    group: fusebox
+    mode: "0775"
+  when: inventory_hostname in groups['compute']
+  tags: [mariadb-haproxy]
+
+- name: Deploy HAProxy mariadb frontend config
+  ansible.builtin.template:
+    src: mariadb-haproxy.cfg.j2
+    dest: /etc/haproxy/services.d/mariadb.cfg
+    owner: fusebox
+    group: fusebox
+    mode: "0644"
+  when: inventory_hostname in groups['compute']
+  notify: Reassemble and reload haproxy
+  tags: [mariadb-haproxy]

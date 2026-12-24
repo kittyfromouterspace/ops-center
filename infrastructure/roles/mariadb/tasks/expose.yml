@@ -1,0 +1,4 @@
+---
+# B-31: nothing to run. roles/dbcheck includes this with `public: true` to read
+# this role's defaults (lowest precedence, so the inventory still wins).
+[]
