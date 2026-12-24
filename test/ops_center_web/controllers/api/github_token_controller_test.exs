@@ -63,6 +63,11 @@ defmodule OpsCenterWeb.Api.GitHubTokenControllerTest do
           {"app_account", "acme"}
         ],
         do: :ok = Secret.set_secret("github", k, v, "test", authorize?: false)
+
+    OpsCenter.Factory.create!(:project, %{
+      slug: "gh-widgets-#{System.unique_integer([:positive])}",
+      repo: "git@github.com:acme/widgets.git"
+    })
   end
 
   defp grant(type \\ :github_token_minter, caps \\ [:mint_github_token]) do
@@ -141,6 +146,43 @@ defmodule OpsCenterWeb.Api.GitHubTokenControllerTest do
                "permissions" => %{"statuses" => "write"}
              })
              |> json_response(403)
+  end
+
+  test "a repo no project uses is refused, even inside the installation", %{conn: conn} do
+    app!()
+
+    assert %{"error" => "repo_not_managed"} =
+             conn
+             |> call(grant(), %{
+               "repo" => "acme/payroll",
+               "permissions" => %{"contents" => "write"}
+             })
+             |> json_response(403)
+  end
+
+  test "a nested permission value is a 400, and odd keys don't reach the log raw", %{conn: conn} do
+    app!()
+
+    log =
+      capture_log(fn ->
+        assert %{"error" => "bad_permission_level"} =
+                 conn
+                 |> call(grant(), %{
+                   "repo" => "acme/widgets",
+                   "permissions" => %{"contents" => %{"a" => 1}}
+                 })
+                 |> json_response(400)
+
+        assert %{"error" => "permission_not_allowed"} =
+                 build_conn()
+                 |> call(grant(), %{
+                   "repo" => "acme/widgets",
+                   "permissions" => %{"x\nFAKE LOG LINE" => "write"}
+                 })
+                 |> json_response(400)
+      end)
+
+    refute log =~ "\nFAKE LOG LINE"
   end
 
   test "without the App (OAuth or nothing) there is nothing narrow to hand out", %{conn: conn} do

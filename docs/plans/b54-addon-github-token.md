@@ -22,13 +22,19 @@ instead, and OpsCenter never hands out more than one call needs.
   `metadata`; `read` or `write`). GitHub's `repositories` and `permissions`
   fields on `POST /app/installations/{id}/access_tokens` enforce it, so the
   token can't do more even if leaked. The repo's owner must be the
-  installation's account. Never an unrestricted installation token.
+  installation's account, and the repo must be one some project uses
+  (`Project.repo`, normalised like B-24's `GitHubClient.owner_repo/1`), so a
+  holder can't reach repos OpsCenter doesn't manage even when the App is
+  installed on "All repositories". `metadata` is read only (GitHub's own
+  rule). Never an unrestricted installation token.
 - **App mode only:** an OAuth token can't be narrowed, so OAuth mode answers
   409 `not_app_mode`.
 - **Logged:** who asked (the grant's subject), the repo and the permissions.
   Never the token.
 - Tokens are cached per (repo, permissions) until five minutes before they
-  expire.
+  expire, in `:persistent_term`. Each new key costs a global GC; that is fine
+  for repos × permission sets refreshed hourly. If the add-on ever mints per
+  job, move the cache to ETS.
 
 ## Not in this PR
 

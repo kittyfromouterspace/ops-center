@@ -19,6 +19,7 @@ defmodule OpsCenter.Infrastructure.GitHubToken do
   """
 
   alias OpsCenter.Domain.Secret
+  alias OpsCenter.Infrastructure.GitHubClient
   alias OpsCenter.Monitoring.Rules.GithubTokenRejected
 
   require Logger
@@ -30,8 +31,13 @@ defmodule OpsCenter.Infrastructure.GitHubToken do
   @refresh_margin_s 300
   @status_ttl_ms to_timeout(minute: 5)
   # B-54: what a narrow token for the Agents add-on may ask for
-  @scoped_permissions ~w(contents pull_requests statuses metadata)
-  @scoped_levels ~w(read write)
+  # (permission => allowed levels); GitHub's metadata permission is read-only
+  @scoped_permissions %{
+    "contents" => ~w(read write),
+    "pull_requests" => ~w(read write),
+    "statuses" => ~w(read write),
+    "metadata" => ~w(read)
+  }
 
   @type mode :: :app | :oauth | :none
 
@@ -99,6 +105,7 @@ defmodule OpsCenter.Infrastructure.GitHubToken do
     end
   end
 
+  # ── app mode ───────────────────────────────────────────────────────────────
   @doc """
   B-54: a token for ONE repository (`"owner/name"`) with only `permissions`
   (`%{"statuses" => "write"}`), minted from OpsCenter's GitHub App for the
@@ -107,9 +114,12 @@ defmodule OpsCenter.Infrastructure.GitHubToken do
   leaks.
 
   Refused before GitHub: a malformed repo (`:bad_repo`), an owner other than
-  the installation's account (`:repo_not_in_installation`), a permission
-  outside #{inspect(@scoped_permissions)} (`{:permission_not_allowed, p}`), a
-  level other than read/write (`{:bad_permission_level, p}`), none at all
+  the installation's account (`:repo_not_in_installation`), a repo no
+  project uses (`:repo_not_managed`: the holder can't reach repos OpsCenter
+  doesn't manage, even when the App is installed on all of them), a
+  permission outside #{inspect(Map.keys(@scoped_permissions))}
+  (`{:permission_not_allowed, p}`), a level that permission doesn't take
+  (`{:bad_permission_level, p}`; metadata is read only), none at all
   (`:no_permissions`). OAuth mode can't narrow a token (`:not_app_mode`).
 
   Cached per (repo, permissions) until five minutes before expiry. Never
@@ -121,7 +131,8 @@ defmodule OpsCenter.Infrastructure.GitHubToken do
     with {:ok, owner, name} <- parse_repo(repo),
          {:ok, perms} <- check_permissions(permissions),
          {:ok, creds} <- scoped_credentials(),
-         :ok <- same_account(owner, creds.account) do
+         :ok <- same_account(owner, creds.account),
+         :ok <- managed(owner, name) do
       scoped_token(creds, name, perms)
     end
   end
@@ -154,8 +165,6 @@ defmodule OpsCenter.Infrastructure.GitHubToken do
     input <> "." <> Base.url_encode64(:public_key.sign(input, :sha256, key), padding: false)
   end
 
-  # ── app mode ───────────────────────────────────────────────────────────────
-
   defp app_credentials do
     with {:ok, app_id} <- load("app_id"),
          {:ok, pem} <- load("app_private_key"),
@@ -174,6 +183,7 @@ defmodule OpsCenter.Infrastructure.GitHubToken do
       {^fingerprint, token, expires_at} when expires_at - now > @refresh_margin_s ->
         {:ok, token}
 
+      # ── scoped tokens (B-54) ───────────────────────────────────────────────────
       _ ->
         with {:ok, token, expires_at} <- mint(creds) do
           :persistent_term.put(@token_key, {fingerprint, token, expires_at})
@@ -208,8 +218,6 @@ defmodule OpsCenter.Infrastructure.GitHubToken do
     e in [MatchError, ArgumentError, ErlangError] -> {:error, {:bad_private_key, e.__struct__}}
   end
 
-  # ── scoped tokens (B-54) ───────────────────────────────────────────────────
-
   defp parse_repo(repo) when is_binary(repo) do
     case String.split(repo, "/") do
       [owner, name] ->
@@ -231,10 +239,14 @@ defmodule OpsCenter.Infrastructure.GitHubToken do
     Enum.reduce_while(perms, {:ok, %{}}, fn {k, v}, {:ok, acc} ->
       k = to_string(k)
 
-      cond do
-        k not in @scoped_permissions -> {:halt, {:error, {:permission_not_allowed, k}}}
-        v not in @scoped_levels -> {:halt, {:error, {:bad_permission_level, k}}}
-        true -> {:cont, {:ok, Map.put(acc, k, v)}}
+      case Map.fetch(@scoped_permissions, k) do
+        :error ->
+          {:halt, {:error, {:permission_not_allowed, k}}}
+
+        {:ok, levels} ->
+          if v in levels,
+            do: {:cont, {:ok, Map.put(acc, k, v)}},
+            else: {:halt, {:error, {:bad_permission_level, k}}}
       end
     end)
   end
@@ -258,6 +270,27 @@ defmodule OpsCenter.Infrastructure.GitHubToken do
       else: {:error, :repo_not_in_installation}
   end
 
+  # B-54 review: only a repo some project points at (the same github.com
+  # normalising as B-24's GitHubClient.owner_repo/1).
+  defp managed(owner, name) do
+    wanted = String.downcase(owner <> "/" <> name)
+
+    managed? =
+      case Ash.read(OpsCenter.Domain.Project, authorize?: false) do
+        {:ok, projects} -> Enum.any?(projects, &(project_repo(&1) == wanted))
+        _ -> false
+      end
+
+    if managed?, do: :ok, else: {:error, :repo_not_managed}
+  end
+
+  defp project_repo(project) do
+    case GitHubClient.owner_repo(project.repo) do
+      {:ok, owner_repo} -> String.downcase(owner_repo)
+      :error -> nil
+    end
+  end
+
   defp scoped_token(creds, name, perms) do
     fingerprint = :crypto.hash(:sha256, [creds.app_id, 0, creds.installation_id, 0, creds.pem])
     key = {__MODULE__, :scoped, {String.downcase(name), Enum.sort(perms)}}
@@ -276,14 +309,14 @@ defmodule OpsCenter.Infrastructure.GitHubToken do
     end
   end
 
-  # ── status ─────────────────────────────────────────────────────────────────
-
   defp check(:none), do: nil
 
   defp check(mode) do
     case get() do
       {:ok, token} ->
         path = if mode == :app, do: "/installation/repositories?per_page=1", else: "/user"
+
+        # ── helpers ────────────────────────────────────────────────────────────────
 
         case Req.get([url: @api <> path, headers: headers(token)] ++ http_opts()) do
           {:ok, %{status: 200}} ->
@@ -301,8 +334,6 @@ defmodule OpsCenter.Infrastructure.GitHubToken do
         false
     end
   end
-
-  # ── helpers ────────────────────────────────────────────────────────────────
 
   defp oauth_or(fallback) do
     case load("access_token") do

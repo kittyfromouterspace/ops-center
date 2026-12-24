@@ -8,6 +8,7 @@ defmodule OpsCenter.Infrastructure.GitHubTokenScopedTest do
   use OpsCenter.DataCase, async: false
 
   alias OpsCenter.Domain.Secret
+  alias OpsCenter.Factory
   alias OpsCenter.Infrastructure.GitHubToken
 
   @stub __MODULE__.GitHub
@@ -38,6 +39,20 @@ defmodule OpsCenter.Infrastructure.GitHubTokenScopedTest do
     put!("app_private_key", pem)
     put!("app_installation_id", "777")
     put!("app_account", "Acme")
+    managed!()
+  end
+
+  # Only repos OpsCenter manages (a project's repo) may get a token.
+  defp managed! do
+    for {slug, repo} <- [
+          {"widgets", "git@github.com:acme/widgets.git"},
+          {"gadgets", "https://github.com/Acme/gadgets"}
+        ],
+        do:
+          Factory.create!(:project, %{
+            slug: "gh-#{slug}-#{System.unique_integer([:positive])}",
+            repo: repo
+          })
   end
 
   defp stub_mint do
@@ -95,6 +110,34 @@ defmodule OpsCenter.Infrastructure.GitHubTokenScopedTest do
     assert {:error, :bad_repo} = GitHubToken.scoped("widgets", %{"statuses" => "write"})
     assert {:error, :bad_repo} = GitHubToken.scoped("acme/../x", %{"statuses" => "write"})
     refute_received {:mint, _, _}
+  end
+
+  test "a repository in the installation that no project uses is refused", %{pem: pem} do
+    app!(pem)
+    stub_mint()
+
+    assert {:error, :repo_not_managed} =
+             GitHubToken.scoped("acme/payroll", %{"contents" => "read"})
+
+    refute_received {:mint, _, _}
+  end
+
+  test "metadata is read-only at GitHub, so a write is refused here", %{pem: pem} do
+    app!(pem)
+    stub_mint()
+
+    assert {:error, {:bad_permission_level, "metadata"}} =
+             GitHubToken.scoped("acme/widgets", %{"metadata" => "write"})
+
+    assert {:ok, _} = GitHubToken.scoped("acme/widgets", %{"metadata" => "read"})
+  end
+
+  test "a non-string permission level is a bad level, not a crash", %{pem: pem} do
+    app!(pem)
+    stub_mint()
+
+    assert {:error, {:bad_permission_level, "contents"}} =
+             GitHubToken.scoped("acme/widgets", %{"contents" => %{"a" => 1}})
   end
 
   test "OAuth mode can't narrow a token, so it refuses" do

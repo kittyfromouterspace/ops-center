@@ -13,7 +13,7 @@ defmodule OpsCenterWeb.Api.GitHubTokenController do
   `INTERNAL_API_TOKEN` every VM holds is refused with 403.
 
   Errors: 400 for a malformed repo or a permission outside the allowlist, 403
-  for a repo outside the installation's account, 409 when OpsCenter isn't in
+  for a repo outside the installation's account or one no project uses, 409 when OpsCenter isn't in
   App mode (an OAuth token can't be narrowed), 502 when GitHub refuses the
   mint (for example the App lacks the permission).
 
@@ -48,7 +48,7 @@ defmodule OpsCenterWeb.Api.GitHubTokenController do
 
     case GitHubToken.scoped(repo, if(is_map(perms), do: perms, else: %{})) do
       {:ok, %{token: token, expires_at: at}} ->
-        Logger.info("GitHub token minted for #{grant.subject}: repo=#{repo} permissions=#{describe(perms)}")
+        Logger.info("GitHub token minted for #{grant.subject}: repo=#{inspect(repo)} permissions=#{describe(perms)}")
 
         conn
         |> put_resp_header("cache-control", "no-store")
@@ -71,11 +71,14 @@ defmodule OpsCenterWeb.Api.GitHubTokenController do
   defp error({:permission_not_allowed, _}), do: {400, "permission_not_allowed"}
   defp error({:bad_permission_level, _}), do: {400, "bad_permission_level"}
   defp error(:repo_not_in_installation), do: {403, "repo_not_in_installation"}
+  defp error(:repo_not_managed), do: {403, "repo_not_managed"}
   defp error(:not_app_mode), do: {409, "not_app_mode"}
   defp error(:installation_account_unknown), do: {409, "installation_account_unknown"}
   defp error(_), do: {502, "mint_failed"}
 
-  defp describe(perms) when is_map(perms), do: Enum.map_join(perms, ",", fn {k, v} -> "#{k}:#{v}" end)
+  # Caller-supplied: inspect, so a nested value can't crash the log line and
+  # a newline in a key can't forge one (B-54 review).
+  defp describe(perms) when is_map(perms), do: inspect(perms, limit: 10, printable_limit: 200)
 
   defp describe(_), do: "none"
 
