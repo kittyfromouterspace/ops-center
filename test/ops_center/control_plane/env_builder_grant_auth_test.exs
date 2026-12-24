@@ -471,6 +471,50 @@ defmodule OpsCenter.ControlPlane.EnvBuilderGrantAuthTest do
     end
   end
 
+  describe "B-54: OPS_CENTER_GITHUB_TOKEN_GRANT (GITHUB_TOKEN_MINT opt-in)" do
+    defp gh_project(server_name, config) do
+      Factory.create!(:project, %{
+        slug: "gh-#{System.unique_integer([:positive])}",
+        port: 4000,
+        network_id: nil,
+        target_servers: [server_name],
+        config: config
+      })
+    end
+
+    test "flag off: no token, no grant row", %{server_name: server_name} do
+      project = gh_project(server_name, %{})
+
+      refute Map.has_key?(
+               EnvBuilder.build_map(project, server_name),
+               "OPS_CENTER_GITHUB_TOKEN_GRANT"
+             )
+
+      assert CapabilityGrant
+             |> Ash.Query.filter(grant_type == :github_token_minter)
+             |> Ash.read!(authorize?: false) == []
+    end
+
+    test "flag on: a github_token_minter grant, stable across renders", %{
+      server_name: server_name
+    } do
+      project = gh_project(server_name, %{"GITHUB_TOKEN_MINT" => "enabled"})
+
+      token = EnvBuilder.build_map(project, server_name)["OPS_CENTER_GITHUB_TOKEN_GRANT"]
+      assert is_binary(token)
+
+      assert {:ok, grant} = CapabilityGrants.verify(token)
+      assert grant.grant_type == :github_token_minter
+      assert grant.slug == project.slug
+      assert grant.capabilities == [:mint_github_token]
+
+      assert EnvBuilder.build_map(project, server_name)["OPS_CENTER_GITHUB_TOKEN_GRANT"] == token
+
+      assert EnvBuilder.platform_env_map(project, server_name)["OPS_CENTER_GITHUB_TOKEN_GRANT"] ==
+               token
+    end
+  end
+
   describe "B-1452: OPS_CENTER_BUILD_TOKEN (BUILD_WORKER opt-in)" do
     defp bw_project(server_name, config) do
       Factory.create!(:project, %{

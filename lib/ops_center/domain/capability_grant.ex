@@ -14,6 +14,7 @@ defmodule OpsCenter.Domain.CapabilityGrant do
   | `:project_domains`  | one project (`slug`)                     | its own custom domains (B-1971)    |
   | `:gate_runner`      | the gate-running project (`slug`)        | gate step timings (B-2321)         |
   | `:ssh_cert_minter`  | the agent-hosting project (`slug`)       | mint ops-agent host-SSH certs (B-1452) |
+  | `:github_token_minter` | the Agents add-on's project (`slug`)  | narrow GitHub tokens from OpsCenter's App (B-54) |
 
   Only the SHA-256 hash of the bearer token is stored (`token_hash`);
   the plaintext is returned exactly once by
@@ -157,7 +158,8 @@ defmodule OpsCenter.Domain.CapabilityGrant do
                     :runtime_heartbeat,
                     :project_domains,
                     :gate_runner,
-                    :ssh_cert_minter
+                    :ssh_cert_minter,
+                    :github_token_minter
                   ]
 
       allow_nil? false

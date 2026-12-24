@@ -71,6 +71,7 @@ defmodule OpsCenterWeb.Plugs.GrantRouteScope do
   def policy({Api.ProjectDomainsController, _}), do: :self_checked
   def policy({Api.StepTimingsController, _}), do: :self_checked
   def policy({Api.InternalController, :ssh_cert}), do: :self_checked
+  def policy({Api.GitHubTokenController, :create}), do: :self_checked
   def policy({Api.BuildQueueController, _}), do: :self_checked
   def policy({Api.DependencyManifestController, _}), do: :self_checked
 
