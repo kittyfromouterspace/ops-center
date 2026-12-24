@@ -196,6 +196,8 @@ defmodule OpsCenterWeb.Router do
       live "/servers/:id", ServerLive
       live "/missions", MissionsLive
       live "/missions/:slug", MissionLive
+      # B-5261: go live / add a test environment / readiness.
+      live "/missions/:slug/environments", EnvironmentsLive
       live "/campaigns", CampaignsLive
       live "/campaigns/:slug", CampaignLive
       live "/vms", VmsLive

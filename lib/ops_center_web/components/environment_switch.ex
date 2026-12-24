@@ -18,12 +18,20 @@ defmodule OpsCenterWeb.Components.EnvironmentSwitch do
   @doc """
   The switch's data for `project`, or nil when it isn't part of a pair.
   `can_open?` decides, per project id, whether the viewer may open that page.
+  With `manage?` (a fleet operator, B-5261) a missing side links to the
+  go-live / add-test wizard.
   """
-  @spec build(map(), (String.t() -> boolean())) :: map() | nil
-  def build(project, can_open?) do
+  @spec build(map(), (String.t() -> boolean()), boolean()) :: map() | nil
+  def build(project, can_open?, manage? \\ false) do
     case Environments.pair(project.slug) do
       {:ok, %{single: nil, test: test, live: live}} ->
-        sides = %{test: side(test, project, can_open?), live: side(live, project, can_open?)}
+        setup = if manage?, do: setup_path(project)
+
+        sides = %{
+          test: side(test, project, can_open?, setup),
+          live: side(live, project, can_open?, setup)
+        }
+
         Map.put(sides, :live_behind?, behind?(sides))
 
       _ ->
@@ -31,7 +39,11 @@ defmodule OpsCenterWeb.Components.EnvironmentSwitch do
     end
   end
 
-  defp side(nil, _current, _can_open?), do: %{state: :missing}
+  @doc "The environments page (wizard or readiness) of a project."
+  def setup_path(project), do: "/missions/#{project.slug}/environments"
+
+  defp side(nil, _current, _can_open?, setup), do: %{state: :missing, setup: setup}
+  defp side(p, current, can_open?, _setup), do: side(p, current, can_open?)
 
   defp side(p, current, can_open?) do
     cond do
@@ -121,15 +133,28 @@ defmodule OpsCenterWeb.Components.EnvironmentSwitch do
     """
   end
 
+  defp env_side(%{side: %{state: :missing, setup: setup}} = assigns) when is_binary(setup) do
+    ~H"""
+    <.link
+      navigate={@side.setup}
+      data-env={@env}
+      data-env-missing
+      class="rounded border border-dashed border-base-content/30 px-3 py-1.5 text-base-content/70 hover:border-primary hover:text-primary"
+    >
+      {label(@env)}: {missing_label(@env)} →
+    </.link>
+    """
+  end
+
   defp env_side(%{side: %{state: :missing}} = assigns) do
     ~H"""
     <div
       data-env={@env}
       data-env-missing
-      title="Coming with the go-live wizard (B-5261)"
+      title="A fleet operator can set this up"
       class="rounded border border-dashed border-base-content/20 px-3 py-1.5 text-base-content/50"
     >
-      {label(@env)}: {missing_label(@env)} →
+      {label(@env)}: {missing_label(@env)}
     </div>
     """
   end

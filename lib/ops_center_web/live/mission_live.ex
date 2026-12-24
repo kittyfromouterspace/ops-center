@@ -106,10 +106,22 @@ defmodule OpsCenterWeb.MissionLive do
               |> assign(:page_title, project.name)
               |> assign(:project, project)
               # B-5260: the TEST | LIVE switch, nil unless part of a pair.
+              # B-5261: operators get links to the environments page.
               |> assign(
-                :env_switch,
-                EnvironmentSwitch.build(project, &can_open_project?(socket, &1))
+                :env_setup?,
+                OpsCenter.Access.fleet_operator?(socket.assigns.current_user)
               )
+              |> then(fn socket ->
+                assign(
+                  socket,
+                  :env_switch,
+                  EnvironmentSwitch.build(
+                    project,
+                    &can_open_project?(socket, &1),
+                    socket.assigns.env_setup?
+                  )
+                )
+              end)
               |> assign(:tabs, @tabs)
               |> assign(:active_tab, :overview)
               |> assign(:progress, nil)
@@ -1548,6 +1560,14 @@ defmodule OpsCenterWeb.MissionLive do
     </.page_header>
 
     <EnvironmentSwitch.environment_switch :if={@env_switch} switch={@env_switch} />
+    <.link
+      :if={is_nil(@env_switch) and @env_setup?}
+      navigate={EnvironmentSwitch.setup_path(@project)}
+      data-env-setup
+      class="mb-4 inline-block font-mono text-xs uppercase tracking-wider opacity-60 hover:opacity-100 hover:text-primary"
+    >
+      Environments: set up test / live →
+    </.link>
 
     <.tab_nav tabs={@tabs} active_tab={@active_tab} />
 

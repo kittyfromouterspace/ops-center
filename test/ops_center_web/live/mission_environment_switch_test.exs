@@ -74,6 +74,11 @@ defmodule OpsCenterWeb.MissionEnvironmentSwitchTest do
     t = project!(%{environment: :test})
     {:ok, view, _html} = live(conn, ~p"/missions/#{t.slug}")
     assert has_element?(view, "[data-env-switch] [data-env=live][data-env-missing]", "Go live")
+
+    assert has_element?(
+             view,
+             ~s{[data-env-switch] a[data-env=live][href="/missions/#{t.slug}/environments"]}
+           )
   end
 
   test "a live project without test offers Add test environment", %{conn: conn} do
@@ -87,10 +92,11 @@ defmodule OpsCenterWeb.MissionEnvironmentSwitchTest do
            )
   end
 
-  test "a project without an environment has no switch", %{conn: conn} do
+  test "a project without an environment has no switch, only the setup link", %{conn: conn} do
     p = project!()
     {:ok, view, _html} = live(conn, ~p"/missions/#{p.slug}")
     refute has_element?(view, "[data-env-switch]")
+    assert has_element?(view, ~s{a[data-env-setup][href="/missions/#{p.slug}/environments"]})
   end
 
   test "a member of one side only doesn't see the other side's details", %{conn: _conn} do
