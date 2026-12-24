@@ -33,6 +33,10 @@ defmodule OpsCenter.ReleaseChannel.TagSource do
     @moduledoc false
     @behaviour OpsCenter.ReleaseChannel.TagSource
 
+    alias OpsCenter.Monitoring.Rules.GithubTokenRejected
+
+    require Logger
+
     @api "https://api.github.com"
 
     @impl true
@@ -72,10 +76,33 @@ defmodule OpsCenter.ReleaseChannel.TagSource do
       end
     end
 
-    defp get(path) do
+    defp get(path), do: request(path, token(), &report_rejected/1)
+
+    @doc """
+    GET `path` from GitHub's API, with `token` when there is one.
+
+    B-41: a request with a token that GitHub refuses (401) is retried once
+    without it, since the platform repos are public, and `on_rejected` is called
+    with the status so an alert says the stored token needs reconnecting. A 401
+    without a token, and every other status, is returned as an error.
+    """
+    @spec request(String.t(), String.t() | nil, (pos_integer() -> any())) ::
+            {:ok, term()} | {:error, term()}
+    def request(path, token, on_rejected) do
+      case send_get(path, token) do
+        {:error, {:http, 401}} when is_binary(token) ->
+          on_rejected.(401)
+          send_get(path, nil)
+
+        result ->
+          result
+      end
+    end
+
+    defp send_get(path, token) do
       opts =
         Keyword.merge(
-          [url: @api <> path, headers: headers(), retry: false],
+          [url: @api <> path, headers: headers(token), retry: false],
           Application.get_env(:ops_center, :release_tag_req_options, [])
         )
 
@@ -86,13 +113,19 @@ defmodule OpsCenter.ReleaseChannel.TagSource do
       end
     end
 
-    defp headers do
+    defp report_rejected(status) do
+      Logger.warning("release channel: GitHub refused the stored token (#{status}); listing tags without it")
+
+      OpsCenter.Monitoring.AlertManager.submit_findings([GithubTokenRejected.finding(status)])
+    end
+
+    defp headers(token) do
       base = [
         {"accept", "application/vnd.github+json"},
         {"user-agent", "opscenter-release-channel"}
       ]
 
-      case token() do
+      case token do
         nil -> base
         token -> [{"authorization", "Bearer #{token}"} | base]
       end
