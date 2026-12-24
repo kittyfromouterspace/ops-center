@@ -78,7 +78,11 @@ redis_replication_password: "{{ vault_redis_replication_password }}"
 # false keeps `default` open (upgrade window: guests not yet re-provisioned
 # with REDIS_USERNAME still log in as default).
 redis_acl_enforce: true
-# Hard maxmemory ceiling for the instance (policy volatile-lru below).
+# Hard maxmemory ceiling for the instance.
 redis_maxmemory: "{{ '4gb' if inventory_hostname in groups['compute'] else '512mb' }}"
+# What Redis does at the ceiling (B-50). volatile-lru evicts keys with a TTL;
+# job queues (BullMQ and the like) need noeviction, where a full Redis refuses
+# writes instead of silently dropping queue keys. A change restarts Redis.
+redis_maxmemory_policy: "volatile-lru"
 redis_memory_high: "{{ '6G' if inventory_hostname in groups['compute'] else '768M' }}"
 redis_memory_max: "{{ '8G' if inventory_hostname in groups['compute'] else '1G' }}"
