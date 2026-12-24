@@ -301,7 +301,10 @@ defmodule OpsCenter.ControlPlane.EnvBuilder do
   defp profile_core(project, server_name, pb_ip) do
     base = %{
       "PORT" => to_string(project.port || profile_default_port(stack_of(project))),
-      "SERVER_NAME" => server_name
+      "SERVER_NAME" => server_name,
+      # B-26: "test" unless the project is marked live (or is a platform
+      # project); the runtime libraries show a TEST banner from it.
+      "OPS_CENTER_STAGE" => OpsCenter.Projects.Stage.of(project)
     }
 
     case stack_of(project) do

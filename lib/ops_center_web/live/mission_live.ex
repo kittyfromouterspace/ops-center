@@ -1603,6 +1603,20 @@ defmodule OpsCenterWeb.MissionLive do
       subtitle={"#{@project.domain || @project.slug} // #{@project.repo}"}
     >
       <:actions>
+        <%!-- B-26: the stage the app gets (OPS_CENTER_STAGE); unmarked counts as test. --%>
+        <span
+          id="project-stage"
+          class={[
+            "badge badge-sm font-mono tracking-wider",
+            if(OpsCenter.Projects.Stage.production?(@project),
+              do: "badge-outline",
+              else: "badge-warning"
+            )
+          ]}
+          title="Mark a real site live with set_project_environment; until then it gets the TEST banner and noindex."
+        >
+          {OpsCenter.Projects.Stage.label(@project)}
+        </span>
         <%!-- B-3314: header status arrives with the mission-data load; show a
         skeleton instead of a misleading "NO INTENT" while it is in flight. --%>
         <.tab_loading :if={!@mission_data_loaded} label="STATUS" />

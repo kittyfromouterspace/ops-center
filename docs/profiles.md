@@ -91,6 +91,24 @@ vars are stack-agnostic and always present):
 - **static**: `PORT`, `SERVER_NAME` only.
 - **custom**: generic baseline (`PORT`, `SERVER_NAME`, syslog/VL URLs).
 
+### OPS_CENTER_STAGE: test or production (B-26)
+
+Every stack gets `OPS_CENTER_STAGE`:
+
+| project | OPS_CENTER_STAGE |
+|---|---|
+| environment `live` | `production` |
+| platform project (`system`) | `production` |
+| environment `test` | `test` |
+| no environment | `test` |
+
+An unmarked project counts as a test site on purpose: a forgotten setting
+shows a banner on a real site, which someone notices, instead of a test site
+passing for the real one. Use it, not `APP_ENV`, to decide whether to show a
+TEST banner: `APP_ENV` stays `production` on unpaired projects. `Project.config`
+can't override it. The edge also answers `X-Robots-Tag: noindex, nofollow`
+for every project that isn't production (`haproxy_test_noindex`).
+
 ### APP_ENV and the project's environment (B-57)
 
 For **laravel** and **php_plain**, `APP_ENV` follows the project's

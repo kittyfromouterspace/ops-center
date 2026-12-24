@@ -146,10 +146,9 @@ defmodule OpsCenterWeb.MissionsLive do
     >
       <span class="min-w-0">
         <span class="text-sm font-bold text-primary tracking-wider truncate">{@s.project.name}</span>
-        <span
-          :if={env_badge(@s.project)}
-          class="badge badge-xs badge-outline font-mono tracking-wider ml-1"
-        >{env_badge(@s.project)}</span>
+        <span class="badge badge-xs badge-outline font-mono tracking-wider ml-1">{env_badge(
+          @s.project
+        )}</span>
         <span class="text-xs text-base-content/50 font-mono ml-2">
           {@s.replica_count} replica{if @s.replica_count != 1, do: "s"}
           <span :if={@s.intent && @s.intent.desired_version}>
@@ -173,9 +172,8 @@ defmodule OpsCenterWeb.MissionsLive do
   end
 
   defp env_badge(%{environment: :live, environment_of: of}) when is_binary(of), do: "LIVE + TEST"
-  defp env_badge(%{environment: :live}), do: "LIVE"
-  defp env_badge(%{environment: :test}), do: "TEST"
-  defp env_badge(_), do: nil
+  # B-26: an unmarked project is a test site (OPS_CENTER_STAGE, noindex); say so.
+  defp env_badge(project), do: OpsCenter.Projects.Stage.label(project)
 
   defp pill_class(:ok), do: "badge-success"
   defp pill_class(p) when p in [:drift, :down], do: "badge-error"

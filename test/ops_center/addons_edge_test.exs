@@ -193,15 +193,23 @@ defmodule OpsCenter.AddonsEdgeTest do
       serve()
       :ok = Addons.refresh()
 
-      assert [{"/etc/haproxy/paths.map", paths}, {"/etc/haproxy/cron-deny.map", []}] =
-               HAProxyConfigSync.desired_maps()
+      # B-26: and the live-stage map (no project here is live).
+      assert [
+               {"/etc/haproxy/paths.map", paths},
+               {"/etc/haproxy/cron-deny.map", []},
+               {"/etc/haproxy/stage-live.map", []}
+             ] = HAProxyConfigSync.desired_maps()
 
       assert {"ops.example.test/agents/", "be_agents_addon"} in paths
     end
 
     test "mounts off, file-model edge: only the (empty) cron deny map" do
       Application.put_env(:ops_center, :addon_edge_mounts, false)
-      assert HAProxyConfigSync.desired_maps() == [{"/etc/haproxy/cron-deny.map", []}]
+
+      assert HAProxyConfigSync.desired_maps() == [
+               {"/etc/haproxy/cron-deny.map", []},
+               {"/etc/haproxy/stage-live.map", []}
+             ]
     end
 
     test "static edge without mounts: the domain maps and an empty paths.map" do

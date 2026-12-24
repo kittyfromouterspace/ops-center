@@ -201,6 +201,18 @@
   when: (haproxy_static_edge | default(false) | bool) or (haproxy_addon_mounts | default(false) | bool)
   notify: Reload haproxy
 
+- name: Deploy the live-stage map (B-26, runtime-populated by ops_center)
+  ansible.builtin.template:
+    src: stage-live.map.j2
+    dest: "{{ haproxy_stage_live_map }}"
+    owner: fusebox
+    group: fusebox
+    mode: "0644"
+    force: false  # never clobber the runtime-populated map on a re-run
+  # Both edge models: ft_https references the map whenever the rule is on.
+  when: haproxy_test_noindex | default(true) | bool
+  notify: Reload haproxy
+
 - name: Deploy the cron deny map (B-21, runtime-populated by ops_center)
   ansible.builtin.template:
     src: cron-deny.map.j2

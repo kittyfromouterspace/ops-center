@@ -193,6 +193,11 @@ haproxy_paths_map: /etc/haproxy/paths.map
 # needs. Turn off only to debug the rule.
 haproxy_cron_deny: true
 haproxy_cron_deny_map: /etc/haproxy/cron-deny.map
+# B-26: test sites answer with X-Robots-Tag: noindex. ops_center keeps the map
+# of live project backends (`be_<slug> live`) current over the stats socket;
+# every other project backend is a test site. Mark real sites live first.
+haproxy_test_noindex: true
+haproxy_stage_live_map: /etc/haproxy/stage-live.map
 # Core's session cookie. Removed from every request to a mount, so an add-on
 # never receives core's session; a mount's response that sets it is refused
 # with 502 (B-5064), so an add-on cannot replace the user's core session.
