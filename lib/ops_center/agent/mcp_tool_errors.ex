@@ -33,21 +33,36 @@ defmodule OpsCenter.Agent.McpToolErrors do
   bare word "unknown" — precisely the opaque output B-321 existed to fix. The
   class and the struct are different types, so the impl below neither
   conflicts with nor is superseded by it.
+
+  B-5308: the same struct also carries a tool action's own refusal
+  (`{:error, "Refused: …"}`). That renders as the refusal text alone; only a
+  wrapped exception gets the "internal error (unhandled)" prefix.
   """
 end
 
 defimpl AshAi.ToToolError, for: Ash.Error.Unknown.UnknownError do
-  # Render the wrapped cause (UnknownError.message/1 → the inner exception's
-  # message), bounded so a chatty error (e.g. a Jason encode dump of a large
-  # payload) can't flood the response. Input is redacted at the write path
-  # (Agent.Memory secret guard), so a crash message here is a failure detail,
-  # not secret-bearing; the length cap is the belt-and-suspenders.
-  def to_tool_error(error) do
-    detail =
-      error
-      |> Exception.message()
-      |> String.slice(0, 800)
+  # B-5308: Splode wraps two different things in UnknownError. A tool action
+  # that returns `{:error, "Refused: …"}` lands here with `error` set to that
+  # string: a deliberate refusal, rendered as is (no prefix, no bread crumbs).
+  # A raised exception lands here with `error` set to
+  # `Exception.format(:error, e)`, which starts with "** (": a crash, rendered
+  # with the B-321 prefix and its message.
+  #
+  # B-321: render the wrapped cause (UnknownError.message/1 → the inner
+  # exception's message), bounded so a chatty error (e.g. a Jason encode dump
+  # of a large payload) can't flood the response. Input is redacted at the
+  # write path (Agent.Memory secret guard), so a crash message here is a
+  # failure detail, not secret-bearing; the length cap is the
+  # belt-and-suspenders.
+  @cap 800
 
-    "internal error (unhandled): #{detail}"
+  def to_tool_error(%{error: error}) when is_binary(error) and error != "" do
+    if String.starts_with?(error, "** ("),
+      do: crash(error),
+      else: String.slice(error, 0, @cap)
   end
+
+  def to_tool_error(error), do: error |> Exception.message() |> crash()
+
+  defp crash(detail), do: "internal error (unhandled): " <> String.slice(detail, 0, @cap)
 end

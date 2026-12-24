@@ -34,3 +34,11 @@ One renderer, every tool; no action has to change its return values.
   its message.
 - End to end: `set_config_key` with a secret-named key, formatted for the
   tool reply, says "Refused" with no "internal error" and no "Bread Crumbs".
+
+## Decisions during the build
+
+- The renderer decides, not the actions: no FleetControl return value
+  changes, and every tool that refuses with a string gets the clean reply.
+- The test for a crash is the `** (` that Splode's `Exception.format/2`
+  always writes. A non-binary or empty `error` is treated as a crash.
+- A refusal is capped at 800 characters like a crash message.
