@@ -17,7 +17,9 @@ defmodule OpsCenter.Monitoring.Rules.LogShippingSilent do
     * **App logs** — a `service` (project) with at least #{100} lines on this
       host in 24 h and none in 30 min, **and** the project still has a live
       replica here (fresh heartbeat). A retired or moved replica is quiet by
-      design, so it is not a finding.
+      design, so it is not a finding. Only lines the app shipped itself
+      count: the boot console the host agent captures while a VM starts
+      (node `fusebox@…`) does not (B-49).
 
   "Was shipping, now is not" rather than "nothing in N minutes": a project
   that ships under another service name, or a host that is quiet by nature,
@@ -92,8 +94,10 @@ defmodule OpsCenter.Monitoring.Rules.LogShippingSilent do
   end
 
   # One stats query per window: lines per service and per syslog hostname.
+  # B-49: also by node, so the host agent's capture of a VM's boot console
+  # can be told apart from lines the app shipped itself.
   defp counts(server, window) do
-    query = "_time:#{window} * | stats by (service, hostname) count() lines"
+    query = "_time:#{window} * | stats by (service, hostname, node) count() lines"
 
     case Client.query_server(server, query, limit: 2_000, start: window) do
       {:ok, rows} -> {:ok, rows}
@@ -111,8 +115,8 @@ defmodule OpsCenter.Monitoring.Rules.LogShippingSilent do
   def silent_sources(server, day, recent, live) do
     day_hosts = tally(day, "hostname")
     recent_hosts = tally(recent, "hostname")
-    day_apps = tally(day, "service")
-    recent_apps = tally(recent, "service")
+    day_apps = day |> Enum.reject(&boot_console?/1) |> tally("service")
+    recent_apps = recent |> Enum.reject(&boot_console?/1) |> tally("service")
 
     host =
       case Map.get(day_hosts, server, 0) do
@@ -132,6 +136,14 @@ defmodule OpsCenter.Monitoring.Rules.LogShippingSilent do
 
     host ++ Enum.sort(apps)
   end
+
+  # B-49: while a VM starts, the host agent ships its boot console (~100
+  # lines of kernel and startup output) under the project's `service`, with
+  # its own node name. That is not the app shipping: a quiet app crossed the
+  # daily floor on one deploy and fired 30 min later. Apps count only their
+  # own lines, in both windows; host syslog counting is unaffected.
+  defp boot_console?(%{"node" => "fusebox@" <> _}), do: true
+  defp boot_console?(_), do: false
 
   # Syslog rows carry `app_name` but no `service`; the VL stats row then has no
   # `service` key, so a row only counts toward the field it actually has.

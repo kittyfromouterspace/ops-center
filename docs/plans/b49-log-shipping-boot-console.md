@@ -25,3 +25,11 @@ fires although the app never shipped anything itself and nothing broke.
 - Boot console in the last 30 min doesn't hide an app that stopped shipping
   its own lines.
 - Rows without `node` keep counting (unchanged behaviour).
+
+## Decisions during the build
+
+- The host agent's rows are recognised by the node prefix `fusebox@`, the
+  name its Erlang node always has (the cluster strategy uses the same).
+- Counting the app's syslog `app_name` lines toward the project is left
+  out: app_name doesn't map reliably to a project slug, and the rule's
+  "was shipping" baseline must stay the app's own shipper.
