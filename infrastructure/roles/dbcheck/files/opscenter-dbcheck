@@ -12,6 +12,16 @@ member that answers 200. Everything else is 503.
                   replicas to take writes (min-replicas-to-write).
   /health         the last facts of both, as JSON (always 200).
 
+B-47: a second listener on 127.0.0.1 serves the host agent (fusebox) for
+reboot waves. Only there:
+
+  GET  /redis/sentinel  the local Sentinel's master and SENTINEL CKQUORUM
+  POST /mysql/promote   make this member the primary (an ONLINE secondary
+                        with weight > 0 only)
+  POST /redis/failover  SENTINEL FAILOVER on the local Sentinel
+
+The mesh listener never takes an action: HAProxy only reads.
+
 A poller refreshes the facts every POLL_SECONDS; an answer older than
 STALE_SECONDS counts as unknown (503), so a hung poller can never keep a
 member UP. Configuration comes from /etc/opscenter-dbcheck/config.json
@@ -38,27 +48,31 @@ MYSQL_SQL = (
     " WHERE MEMBER_ID=@@server_uuid), ''),"
     " (SELECT COUNT(*) FROM performance_schema.replication_group_members WHERE MEMBER_STATE='ONLINE'),"
     " (SELECT COUNT(*) FROM performance_schema.replication_group_members),"
-    " @@super_read_only, @@offline_mode"
+    " @@super_read_only, @@offline_mode, @@group_replication_member_weight"
 )
 
 state = {"mysql": None, "redis": None}
 lock = threading.Lock()
 
 
-def mysql_facts(cfg):
+def mysql_query(cfg, sql, timeout=5):
     cmd = [
         "podman", "exec", cfg["container"], "sh", "-c",
         'MYSQL_PWD="$MYSQL_ROOT_PASSWORD" exec mysql -uroot --protocol=TCP'
         ' -h "$1" -P "$2" -N -B -e "$3"',
-        "_", cfg["host"], str(cfg["port"]), MYSQL_SQL,
+        "_", cfg["host"], str(cfg["port"]), sql,
     ]
-    out = subprocess.run(cmd, capture_output=True, text=True, timeout=5)
+    return subprocess.run(cmd, capture_output=True, text=True, timeout=timeout)
+
+
+def mysql_facts(cfg):
+    out = mysql_query(cfg, MYSQL_SQL)
     if out.returncode != 0:
         return {"ok": False, "error": "query_failed"}
     fields = out.stdout.strip().split("\t")
-    if len(fields) != 6:
+    if len(fields) != 7:
         return {"ok": False, "error": "unexpected_output"}
-    member_state, role, online, total, sro, offline = fields
+    member_state, role, online, total, sro, offline, weight = fields
     online, total = int(online), int(total)
     ok = (
         member_state == "ONLINE"
@@ -75,6 +89,7 @@ def mysql_facts(cfg):
         "members": total,
         "super_read_only": sro == "1",
         "offline_mode": offline == "1",
+        "member_weight": int(weight) if weight.isdigit() else 0,
     }
 
 
@@ -101,7 +116,20 @@ def read_reply(f):
             return None
         data = f.read(n + 2)
         return data[:-2].decode()
+    if kind == b"*":
+        n = int(rest)
+        return None if n < 0 else [read_reply(f) for _ in range(n)]
     raise RuntimeError("unexpected reply")
+
+
+def redis_call(host, port, auth, *command):
+    """One command after AUTH (`auth` is [password] or [user, password])."""
+    with socket.create_connection((host, port), timeout=3) as s:
+        f = s.makefile("rb")
+        s.sendall(resp("AUTH", *auth))
+        read_reply(f)
+        s.sendall(resp(*command))
+        return read_reply(f)
 
 
 def redis_facts(cfg):
@@ -128,6 +156,65 @@ def redis_facts(cfg):
     }
 
 
+# --- B-47: reads and actions for reboot waves (loopback listener only) ----
+
+
+def sentinel_facts(cfg):
+    """The local Sentinel's view: which master, and can it fail over."""
+    host, port, name = cfg["sentinel_host"], cfg["sentinel_port"], cfg["master_name"]
+    auth = [cfg["password"]]
+    addr = redis_call(host, port, auth, "SENTINEL", "get-master-addr-by-name", name)
+    try:
+        quorum = redis_call(host, port, auth, "SENTINEL", "CKQUORUM", name)
+        ckquorum_ok = True
+    except RuntimeError as exc:
+        quorum, ckquorum_ok = str(exc), False
+    master = "%s:%s" % (addr[0], addr[1]) if addr else None
+    return {"ok": bool(master) and ckquorum_ok, "master": master,
+            "ckquorum_ok": ckquorum_ok, "ckquorum": quorum}
+
+
+def redis_failover(cfg):
+    try:
+        redis_call(cfg["sentinel_host"], cfg["sentinel_port"], [cfg["password"]],
+                   "SENTINEL", "FAILOVER", cfg["master_name"])
+    except RuntimeError as exc:
+        return 409, {"error": "failover_refused", "detail": str(exc)}
+    return 200, {"result": "failover_started"}
+
+
+def mysql_promote(cfg):
+    """Make this member the primary: only an ONLINE secondary that may lead."""
+    facts = mysql_facts(cfg)
+    if facts.get("member_state") != "ONLINE":
+        return 409, {"error": "not_online", "facts": facts}
+    if facts.get("member_role") == "PRIMARY":
+        return 200, {"result": "unchanged"}
+    if facts.get("member_weight", 0) <= 0:
+        return 409, {"error": "weight_zero", "facts": facts}
+    out = mysql_query(cfg, "SELECT group_replication_set_as_primary(@@server_uuid)", timeout=60)
+    if out.returncode != 0:
+        return 409, {"error": "set_as_primary_failed", "detail": out.stderr.strip()[-300:]}
+    return 200, {"result": "promoted"}
+
+
+def route(method, path, loopback):
+    """What a request asks for. Actions and Sentinel reads: loopback only."""
+    if method in ("GET", "OPTIONS"):
+        if path in ("/mysql/primary", "/redis/primary"):
+            return ("primary", path.split("/")[1])
+        if path == "/health":
+            return ("health",)
+        if path == "/redis/sentinel" and loopback:
+            return ("sentinel",)
+    if method == "POST" and loopback:
+        if path == "/mysql/promote":
+            return ("promote",)
+        if path == "/redis/failover":
+            return ("failover",)
+    return ("not_found",)
+
+
 def poll(name, fn, cfg):
     while True:
         try:
@@ -148,17 +235,47 @@ def current(name):
     return facts["ok"], facts
 
 
-class Handler(BaseHTTPRequestHandler):
-    def do_GET(self):  # noqa: N802 - http.server API
-        if self.path in ("/mysql/primary", "/redis/primary"):
-            ok, facts = current(self.path.split("/")[1])
-            self.reply(200 if ok else 503, facts)
-        elif self.path == "/health":
-            self.reply(200, {k: current(k)[1] for k in state})
-        else:
-            self.reply(404, {"error": "not_found"})
+CONFIG = {}
 
-    do_OPTIONS = do_GET  # HAProxy's default check method
+
+def dispatch(what):
+    kind = what[0]
+    if kind == "primary":
+        ok, facts = current(what[1])
+        return (200 if ok else 503), facts
+    if kind == "health":
+        return 200, {k: current(k)[1] for k in state}
+    if kind in ("sentinel", "failover") and not CONFIG.get("redis"):
+        return 404, {"error": "no_redis"}
+    if kind == "promote" and not CONFIG.get("mysql"):
+        return 404, {"error": "no_mysql"}
+    try:
+        if kind == "sentinel":
+            return 200, sentinel_facts(CONFIG["redis"])
+        if kind == "failover":
+            return redis_failover(CONFIG["redis"])
+        if kind == "promote":
+            return mysql_promote(CONFIG["mysql"])
+    except Exception as exc:  # noqa: BLE001 - reported, never raised
+        return 502, {"error": type(exc).__name__}
+    return 404, {"error": "not_found"}
+
+
+class Handler(BaseHTTPRequestHandler):
+    loopback = False
+
+    def handle_any(self, method):
+        code, body = dispatch(route(method, self.path, self.loopback))
+        self.reply(code, body)
+
+    def do_GET(self):  # noqa: N802 - http.server API
+        self.handle_any("GET")
+
+    def do_OPTIONS(self):  # noqa: N802 - HAProxy's default check method
+        self.handle_any("OPTIONS")
+
+    def do_POST(self):  # noqa: N802
+        self.handle_any("POST")
 
     def reply(self, code, body):
         data = json.dumps(body).encode()
@@ -172,17 +289,33 @@ class Handler(BaseHTTPRequestHandler):
         pass
 
 
+class LoopbackHandler(Handler):
+    loopback = True
+
+
+def serve(address, port, handler):
+    server = ThreadingHTTPServer((address, port), handler)
+    server.daemon_threads = True
+    return server
+
+
 def main():
     with open(CONFIG_PATH) as fh:
         cfg = json.load(fh)
+    CONFIG.update(cfg)
     for name, fn in (("mysql", mysql_facts), ("redis", redis_facts)):
         if cfg.get(name):
             threading.Thread(target=poll, args=(name, fn, cfg[name]), daemon=True).start()
         else:
             state.pop(name)
-    server = ThreadingHTTPServer((cfg["listen"], int(cfg["port"])), Handler)
-    server.daemon_threads = True
-    server.serve_forever()
+    port = int(cfg["port"])
+    # B-47: the host agent's listener; the mesh one stays read-only.
+    local = serve("127.0.0.1", port, LoopbackHandler)
+    threading.Thread(target=local.serve_forever, daemon=True).start()
+    if cfg["listen"] != "127.0.0.1":
+        serve(cfg["listen"], port, Handler).serve_forever()
+    else:
+        threading.Event().wait()
 
 
 if __name__ == "__main__":
