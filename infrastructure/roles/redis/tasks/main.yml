@@ -125,6 +125,11 @@
     state: started
     enabled: true
 
+# Before the restart below: see sentinel.yml.
+- name: Set up the Sentinel
+  ansible.builtin.include_tasks: sentinel.yml
+  when: redis_sentinel | bool
+
 - name: Apply a changed config before the ACL bootstrap
   ansible.builtin.meta: flush_handlers
 
@@ -159,8 +164,8 @@
     msg: "redis ACL bootstrap failed: {{ redis_acl_bootstrap.stdout }} {{ redis_acl_bootstrap.stderr }}"
   when: redis_acl_bootstrap.rc != 0
 
-- name: Set up the Sentinel
-  ansible.builtin.include_tasks: sentinel.yml
+- name: Follow the Sentinels' master
+  ansible.builtin.include_tasks: follow.yml
   when: redis_sentinel | bool
 
 - name: Create HAProxy redis config directory

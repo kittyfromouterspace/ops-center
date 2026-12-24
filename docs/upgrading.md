@@ -68,19 +68,19 @@ release.
      hosts, and on the db voter also 3307 and 6380. Guests cannot reach
      them.
   3. Plan a quiet few minutes. MySQL writes stop between the old primary's
-     restart and the group's creation. Redis writes are refused
-     (`NOREPLICAS`, and `opscenter-dbcheck` answers 503) whenever the
-     master has no replica connected: briefly while the old primary
-     restarts, and for up to about a minute while the second compute host
-     restarts (only one Sentinel runs then, so its Redis waits 30 s for a
-     quorum, starts on its own data and is re-pointed by the play). That is
-     the fencing working, not a fault; sessions and queues see errors
-     meanwhile. Once the db voter has joined, a single restart no longer
-     pauses writes.
-  4. If you ever failed Redis over by hand, nothing to do: the first
-     Sentinel is seeded with whichever instance is a master with a replica
-     connected, never from the inventory. The play stops if it finds none
-     or more than one.
+     restart and the group's creation. Redis is unavailable for about 40 s
+     while the old primary restarts (its start wrapper waits 30 s for a
+     Sentinel quorum that cannot exist yet, then starts on its own data),
+     and refuses writes (`NOREPLICAS`, `opscenter-dbcheck` 503) for about
+     10 s while the second compute host restarts and resyncs (lab
+     rehearsal: 37 s and 9 s). Each host's Sentinel is set up before its
+     Redis restarts, so from the second host on the instances find a
+     quorum at once. Sessions and queues see errors meanwhile.
+  4. If you ever failed Redis over by hand, nothing to do: a new Sentinel
+     is seeded with what a quorum of Sentinels says, else with the one
+     instance that is a master with a replica connected, else (a fleet
+     with no data) the first compute host; never from the inventory. In
+     any other case the play stops before changing anything.
 
   Then run `site.yml --tags mariadb,redis` **without `--limit`** (the group
   play needs every member). It installs Podman on the db voter, converts the
