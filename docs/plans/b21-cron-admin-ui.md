@@ -29,9 +29,11 @@ over MCP, and choose per cron whether skipped slots raise an alert.
   `set_cron` field, and a delete button with a confirm.
 - Every write goes through `OpsCenter.Domain.CronControl` (admin policy and
   audited `OperatorAction` rows), never straight to the Ash resources.
-  `set_cron`'s warnings (missing `secret_env`, missing or inactive binding)
-  show as a warning flash; refusals (a path the edge can't refuse, an invalid
-  schedule) show as an error and keep the form open.
+  Results show in a status box inside the tab (the layout's flash does not
+  reliably carry a component's messages after a form submit): `set_cron`'s
+  warnings (missing `secret_env`, missing or inactive binding) in a warning
+  box; refusals (a path the edge can't refuse, an invalid schedule) as an
+  error that keeps the form open.
 - Non-admins see the table and the run history, no controls; a write event
   from a non-admin is refused by the CronControl policy.
 
@@ -57,6 +59,13 @@ over MCP, and choose per cron whether skipped slots raise an alert.
   `OperatorAction`); warnings and refusals surface as flashes; history shows
   runs without bodies; a non-admin sees no controls and a forged event is
   refused.
+
+## Found on the way
+
+`CronControl.attrs/2` filtered optional fields with `v = Map.get(args, f)`
+inside a comprehension, which also drops `false`. So `public: false`,
+`retry: false` and `paused: false` were ignored on update: a cron set public
+could not be made edge-refused again through `set_cron`. Fixed with a test.
 
 ## Out of scope
 
