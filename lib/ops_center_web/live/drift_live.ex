@@ -547,6 +547,49 @@ defmodule OpsCenterWeb.DriftLive do
       </div>
     </div>
 
+    <%!-- B-43: each app's .opscenter/cron.yml vs its file-managed crons --%>
+    <div class="mt-8" id="cron-file-drift">
+      <div class="flex items-center gap-2 mb-3">
+        <span class="text-primary/40 text-xs font-bold">//</span>
+        <h3 class="text-sm font-bold tracking-wider text-primary uppercase">
+          Crons: repository file vs DB
+        </h3>
+        <span class="flex-1 h-px bg-primary/10"></span>
+        <span :if={match?({:ok, _}, @cron_file_drift)} class="badge badge-sm font-mono">
+          {length(elem(@cron_file_drift, 1))}
+        </span>
+      </div>
+      <p class="text-xs text-base-content/60 mb-2">
+        Crons an app declares in .opscenter/cron.yml, as of its desired version, against the file-managed rows. Synced when the desired version changes; manual crons are not listed.
+      </p>
+      <div :if={@cron_file_drift == :error} class="alert alert-warning text-xs py-2">
+        The cron files could not be compared. Check the control plane log.
+      </div>
+      <div :if={@cron_file_drift == {:ok, []}} class="text-xs text-base-content/40">
+        Every cron file matches the DB.
+      </div>
+      <table :if={match?({:ok, [_ | _]}, @cron_file_drift)} class="table table-sm">
+        <thead>
+          <tr>
+            <th class="uppercase text-xs tracking-wider">Cron</th>
+            <th class="uppercase text-xs tracking-wider">Issue</th>
+            <th class="uppercase text-xs tracking-wider">Detail</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr :for={d <- elem(@cron_file_drift, 1)}>
+            <td class="font-mono text-xs">{d.project}/{d.cron}</td>
+            <td>
+              <span class={"badge badge-xs " <> if(d.issue == :refused, do: "badge-error", else: "badge-warning")}>
+                {d.issue}
+              </span>
+            </td>
+            <td class="text-xs">{d.detail}</td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+
     <%!-- Databases panel --%>
     <div :if={@databases != []} class="mt-8">
       <div class="flex items-center gap-2 mb-3">
@@ -1017,12 +1060,25 @@ defmodule OpsCenterWeb.DriftLive do
         cron_edge_rules: rules,
         cron_edge_undeniable: undeniable,
         cron_edge_unreadable: unreadable,
-        cron_edge_live: nil
+        cron_edge_live: nil,
+        cron_file_drift: load_cron_file_drift()
       )
 
     if connected?(socket),
       do: start_async(socket, :cron_edge_live, fn -> HAProxyConfigSync.cron_deny_edges() end),
       else: socket
+  end
+
+  # B-43: where each project's .opscenter/cron.yml (desired version) and its
+  # file-managed crons disagree. A read failure is shown, never hidden.
+  defp load_cron_file_drift do
+    {:ok, OpsCenter.Crons.FileSync.drift()}
+  rescue
+    e ->
+      require Logger
+
+      Logger.warning("drift: cron file read failed: #{Exception.message(e)}")
+      :error
   end
 
   @impl true

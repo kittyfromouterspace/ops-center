@@ -299,6 +299,13 @@ defmodule OpsCenterWeb.MissionLive.CronsComponent do
                   <span :if={!row.last} class="text-base-content/40">never run</span>
                 </td>
                 <td class="text-xs space-x-1">
+                  <span
+                    :if={row.cron.source == :file}
+                    class="badge badge-sm badge-info"
+                    title="Declared in the app's .opscenter/cron.yml: change it there"
+                  >
+                    file
+                  </span>
                   <span :if={row.cron.public} class="badge badge-sm">public</span>
                   <span :if={!row.cron.alert_on_skip} class="badge badge-sm badge-ghost">skips quiet</span>
                   <span :if={row.cron.retry} class="badge badge-sm badge-ghost">retry</span>
@@ -345,6 +352,7 @@ defmodule OpsCenterWeb.MissionLive.CronsComponent do
                       Resume
                     </button>
                     <button
+                      :if={row.cron.source != :file}
                       class="btn btn-xs"
                       phx-click="cron_edit"
                       phx-value-name={row.cron.name}
@@ -353,6 +361,7 @@ defmodule OpsCenterWeb.MissionLive.CronsComponent do
                       Edit
                     </button>
                     <button
+                      :if={row.cron.source != :file}
                       class="btn btn-xs btn-error btn-outline"
                       phx-click="cron_delete"
                       phx-value-name={row.cron.name}

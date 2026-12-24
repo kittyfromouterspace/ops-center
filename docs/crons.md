@@ -2,11 +2,11 @@
 
 The control plane runs project crons (B-21). A cron is a row in ops_center. On each slot, the leader runs it in one healthy replica of the project, either as one HTTP request (kind A) or as a declared command in that VM (kind B), and records the result. Nothing is scheduled inside a VM, so a stopped VM, a swap or a host reboot does not stop a project's crons. It works the same for every stack: the job is an ordinary route in the app (Laravel, Next.js, Phoenix or Python).
 
-Design: [plans/cron-design.md](plans/cron-design.md). This page covers kind A (HTTP, the control plane runs the job), kind B (commands in the VM, see [Commands in the VM](#commands-in-the-vm-kind-b)) and kind C (check-ins, the app runs the job and OpsCenter watches; see [Check-ins](#check-ins-kind-checkin)). A repository file (`.opscenter/cron.yml`) comes in a later phase.
+Design: [plans/cron-design.md](plans/cron-design.md). This page covers kind A (HTTP, the control plane runs the job), kind B (commands in the VM, see [Commands in the VM](#commands-in-the-vm-kind-b)) and kind C (check-ins, the app runs the job and OpsCenter watches; see [Check-ins](#check-ins-kind-checkin)). Crons are declared over MCP/UI, or HTTP crons in the app's repository file (`.opscenter/cron.yml`, B-43; see [The repository file](#the-repository-file-opscentercronyml)).
 
 ## Declaring a cron
 
-MCP or the UI is the source of truth. Use `set_cron` (admin only):
+A cron is declared in one of two places: over MCP or the UI (`source: manual`), or in the app's `.opscenter/cron.yml` (`source: file`, see [the repository file](#the-repository-file-opscentercronyml)). Over MCP, use `set_cron` (admin only):
 
 ```
 set_cron(project: "example_app", name: "cleanup-sessions",
@@ -25,6 +25,37 @@ set_cron(project: "example_app", name: "cleanup-sessions",
 - **`alert_on_skip`**: `true` (default) raises an alert when a slot is skipped: `CronMissed` for a `skipped_missed` slot, `CronOverrun` for a `skipped_overlap` one. Set it to `false` for a job where a skipped slot is expected, for example one that often outlasts its interval on purpose. A scheduler that stopped acting on due slots, or a run stuck past its timeout, still alerts.
 
 Optional fields keep their current value when `set_cron` updates a cron. `false` counts as a value: `public: false` turns a public cron back to edge-refused.
+
+## The repository file (`.opscenter/cron.yml`)
+
+An app can declare its crons next to its code. The cron change then ships, is reviewed and rolls back with the code.
+
+```yaml
+# .opscenter/cron.yml in example_app's repository
+timezone: Europe/Rome            # default for every job; Etc/UTC if absent
+jobs:
+  - name: cleanup-pending
+    schedule: "*/10 * * * *"     # five fields, or @hourly/@daily/@weekly/@monthly/@yearly
+    http: { path: /api/cron/cleanup-pending, method: POST }
+    timeout: 60s                 # seconds, or "<n>s", "<n>m", "<n>h" (max 1h)
+    secret_env: CRON_SECRET      # the project's binding with the trigger secret
+  - name: nightly-report
+    schedule: "0 3 * * *"
+    http: { path: /api/cron/report }
+    overlap: allow               # skip (default) | allow
+    catch_up: latest             # none (default) | latest
+    catch_up_window: 2h          # 60s .. 7d
+    retry: true                  # idempotent jobs only
+    public: false                # default: the public edge refuses the path
+    auth_header: x-cron-token    # default authorization (sends Bearer <secret>)
+```
+
+- **The build checks it.** The builder reads the file right after the checkout, before any of the app's own code runs, and validates it strictly: known keys only, cron expressions, names, paths, durations and the kinds this version runs. An invalid file fails the build with the job and the reason, so it never reaches a deploy. `paused` is not allowed in the file: pausing is an operator action.
+- **A deploy applies it.** When the project's desired version changes (a new build, a repin or a rollback), OpsCenter makes the project's file-managed crons match that version's file: it creates new entries, updates changed ones (keys left out go back to their defaults) and deletes file-managed crons the file no longer lists. A version without the file has no file-managed crons.
+- **Manual crons are never touched.** A file entry with the name of a manual cron is refused, not merged. Rename one, or delete the manual cron so the file can manage it.
+- **Refused entries fail closed.** An entry OpsCenter rejects (an unknown time zone, say), or a non-public path the edge could not refuse, is not applied, and an existing row of that name is kept.
+- **Operators keep their overrides.** `set_cron` and `delete_cron` refuse a file-managed cron and point at the file. `pause_cron`, `resume_cron` and `run_cron_now` still work, and a pause survives later deploys.
+- **/drift shows the difference.** The panel "Crons: repository file vs DB" lists refused entries and every cron where the desired version's file and the rows disagree (for example a sync that has not run yet).
 
 ## Running
 

@@ -84,6 +84,8 @@ config :ops_center, :cost_allocation, compute_pool: 260
 # B-21: cron changes push the edge deny map from a detached task; tests call
 # the sync functions directly instead (no sandbox owner in a detached task).
 config :ops_center, :cron_edge_sync_on_change, false
+# B-43: tests that exercise the intent -> cron file sync trigger turn it on.
+config :ops_center, :cron_file_sync_on_intent, false
 
 # The whole /api/v1 suite shares one IP bucket (127.0.0.1); a 60/min limit
 # measures test-file ordering, not the code. Throttle behaviour gets its own
