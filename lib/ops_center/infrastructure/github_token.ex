@@ -105,7 +105,6 @@ defmodule OpsCenter.Infrastructure.GitHubToken do
     end
   end
 
-  # ── app mode ───────────────────────────────────────────────────────────────
   @doc """
   B-54: a token for ONE repository (`"owner/name"`) with only `permissions`
   (`%{"statuses" => "write"}`), minted from OpsCenter's GitHub App for the
@@ -165,6 +164,8 @@ defmodule OpsCenter.Infrastructure.GitHubToken do
     input <> "." <> Base.url_encode64(:public_key.sign(input, :sha256, key), padding: false)
   end
 
+  # ── app mode ───────────────────────────────────────────────────────────────
+
   defp app_credentials do
     with {:ok, app_id} <- load("app_id"),
          {:ok, pem} <- load("app_private_key"),
@@ -183,7 +184,6 @@ defmodule OpsCenter.Infrastructure.GitHubToken do
       {^fingerprint, token, expires_at} when expires_at - now > @refresh_margin_s ->
         {:ok, token}
 
-      # ── scoped tokens (B-54) ───────────────────────────────────────────────────
       _ ->
         with {:ok, token, expires_at} <- mint(creds) do
           :persistent_term.put(@token_key, {fingerprint, token, expires_at})
@@ -217,6 +217,8 @@ defmodule OpsCenter.Infrastructure.GitHubToken do
     # a malformed private key; never include it in the reason
     e in [MatchError, ArgumentError, ErlangError] -> {:error, {:bad_private_key, e.__struct__}}
   end
+
+  # ── scoped tokens (B-54) ───────────────────────────────────────────────────
 
   defp parse_repo(repo) when is_binary(repo) do
     case String.split(repo, "/") do
@@ -309,14 +311,14 @@ defmodule OpsCenter.Infrastructure.GitHubToken do
     end
   end
 
+  # ── status ─────────────────────────────────────────────────────────────────
+
   defp check(:none), do: nil
 
   defp check(mode) do
     case get() do
       {:ok, token} ->
         path = if mode == :app, do: "/installation/repositories?per_page=1", else: "/user"
-
-        # ── helpers ────────────────────────────────────────────────────────────────
 
         case Req.get([url: @api <> path, headers: headers(token)] ++ http_opts()) do
           {:ok, %{status: 200}} ->
@@ -334,6 +336,8 @@ defmodule OpsCenter.Infrastructure.GitHubToken do
         false
     end
   end
+
+  # ── helpers ────────────────────────────────────────────────────────────────
 
   defp oauth_or(fallback) do
     case load("access_token") do
