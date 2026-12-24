@@ -24,6 +24,18 @@ env follow it, so apps use their framework's own switch.
    `nil` and `:live` projects stay byte-identical: the same env map and
    `desired_config_hash`. No config override of `APP_ENV`: every derived key
    stays non-overridable.
+   **Custom name (owner decision 2026-12-24):** an optional Project attribute
+   `app_environment_name` (string, nil = default). It is validated against
+   `[a-z][a-z0-9_-]{0,31}` and only allowed while `environment` is `:test`.
+   On a test project it replaces "staging", because some apps key Horizon
+   or supervisor config and environment-specific providers on their own
+   name (e.g. "stage"). With the wrong name, no queue workers start.
+   - **Refused on live and unset projects** (a validation error): those
+     always render "production".
+   - **Cleared automatically** by `set_project_environment` when a project
+     leaves test; the reply says so.
+   - Setting it changes the env, so it is part of the config hash like
+     `environment`.
 2. **No change for other profiles:**
    - `NODE_ENV` (nextjs) stays `production` in every environment. Next.js
      expects production builds; other values are non-standard and change
@@ -31,8 +43,10 @@ env follow it, so apps use their framework's own switch.
    - `MIX_ENV` for phoenix/otp is fixed when the release is built, not at
      runtime, so it is left alone.
    - flask and static have no equivalent.
-3. **MCP `set_project_environment(project, environment)`:** admin-only, in
-   FleetControl. `environment` is `"test" | "live" | null`. It marks an
+3. **MCP `set_project_environment(project, environment, name)`:** admin-only,
+   in FleetControl. `environment` is `"test" | "live" | null`; `name` is the
+   optional test environment name. `add_project` also accepts
+   `app_environment_name` with `environment: "test"`. It marks an
    existing lone project as test (today only `add_project` or
    `link_environments` can set it, and linking needs a live project). It
    reuses the `EnvironmentLink` validation:
@@ -48,11 +62,15 @@ env follow it, so apps use their framework's own switch.
    rolls the new value out. No new rollout path.
 5. **get_env** adds a line with the effective `APP_ENV` (laravel and
    php_plain) or `NODE_ENV` (nextjs) and its source:
-   `APP_ENV=staging (environment: test)`, or `production (default)`.
+   `APP_ENV=staging (environment test, default)`,
+   `APP_ENV=stage (environment test, custom name)` or
+   `APP_ENV=production (default)`.
 6. **Docs:**
    - `docs/profiles.md` (Laravel): APP_ENV follows the environment;
      `->environments(['production'])` keeps production-only scheduled jobs
-     off test.
+     off test. Warning: Laravel config keyed on the environment name (Horizon
+     `environments`, environment-specific providers) must include the test
+     name, or no workers start.
    - `docs/upgrading.md` under Unreleased.
    - The touch-points table in the environments design doc lives on PR #122
      and is not edited here. It should gain a row: "EnvBuilder: APP_ENV
@@ -69,6 +87,12 @@ env follow it, so apps use their framework's own switch.
 - **Hash on change:** switching a project to `:test` changes
   `desired_config_hash`.
 - **nextjs:** `NODE_ENV` stays `production` for a test project.
+- **Custom name:**
+  - a test project with `app_environment_name: "stage"` renders
+    `APP_ENV=stage`;
+  - invalid names are refused;
+  - the name is refused on live and unset projects;
+  - leaving test clears it.
 - **`set_project_environment`:**
   - sets and clears the environment;
   - refuses an unknown value;
@@ -86,4 +110,7 @@ env follow it, so apps use their framework's own switch.
 - `nil` renders staging.
 - Config override honoured.
 - Validation bypassed (linked test moved off test).
+- Custom name ignored.
+- Custom name allowed on live.
+- Name regex dropped.
 - Audit row skipped.
