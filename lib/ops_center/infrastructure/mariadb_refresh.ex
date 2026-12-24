@@ -30,18 +30,30 @@ defmodule OpsCenter.Infrastructure.MariaDBRefresh do
   @impl true
   def source_server(live) do
     with {:ok, home} <- home_server(live) do
-      replica =
-        Enum.find(MariaDBAdmin.host_names() -- [home], fn host ->
-          match?(
-            {:ok, %{io_running: "Yes", sql_running: "Yes", seconds_behind: lag}}
-            when is_integer(lag) and lag < 60,
-            MariaDBAdmin.replication_status(host)
-          )
-        end)
+      statuses =
+        Map.new(MariaDBAdmin.host_names() -- [home], &{&1, MariaDBAdmin.replication_status(&1)})
 
-      {:ok, replica || home}
+      {:ok, pick_source(home, statuses, live.target_servers || [])}
     end
   end
+
+  @doc """
+  The dump source among `statuses` (host => `replication_status/1` result):
+  a running replica less than a minute behind, preferring one of live's own
+  servers over others (a small db voter in a group, B-31); else `home`.
+  """
+  @spec pick_source(String.t(), %{String.t() => term()}, [String.t()]) :: String.t()
+  def pick_source(home, statuses, preferred) do
+    statuses
+    |> Enum.filter(fn {host, status} -> host != home and caught_up?(status) end)
+    |> Enum.map(&elem(&1, 0))
+    |> Enum.sort_by(&{&1 not in preferred, &1})
+    |> List.first(home)
+  end
+
+  defp caught_up?({:ok, %{io_running: "Yes", sql_running: "Yes", seconds_behind: lag}}), do: is_integer(lag) and lag < 60
+
+  defp caught_up?(_), do: false
 
   @impl true
   def unsupported_objects(server, db) do
