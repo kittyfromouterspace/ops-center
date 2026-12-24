@@ -437,6 +437,8 @@ defmodule OpsCenter.Domain.Alert do
                     # fault: without this alert the fix would trade a
                     # VM-stopping storm for an invisible outage.
                     :recreate_suppressed,
+                    # B-8: an in-place restart failed in migrate/restart (app down)
+                    :apply_migrate_failed,
                     :loop_vs_shadow_divergence,
                     # Fusebox / cluster
                     :fusebox_peer_unreachable,

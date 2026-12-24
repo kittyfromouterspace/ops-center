@@ -57,3 +57,21 @@ short DB outage, a lock timeout) should heal within a minute.
 - Rule: a recent failed decision fires with the redacted tail; a later
   successful apply_config clears it; an old one doesn't fire; a swap
   failure doesn't fire.
+
+## Decisions during the build
+
+- The retry rides on the decision's `metadata` (`apply_retry: n`), which the
+  actuator ctx already carries, so no Decision field or schema change is
+  needed. Dispatch skips its B-2023 guard only for such a decision.
+- The retry memory is per node and in memory. A peer node's Loop doesn't
+  know about the failure and keeps the normal cadence, which is the safe
+  side; a node restart forgets it, which only means the old 300 s wait.
+- `ApplyMigrateFailed` pages (`:page`, severity critical): the placement is
+  down. It isn't shipped in shadow, since the ticket asks for the operator
+  to see it at once. Category `:deploy`, like RecreateSuppressed.
+- The rule masks URL passwords and `key/token/secret/password: value`
+  pairs before the error reaches an alert, and keeps the last 600
+  characters. `reconciler_decisions.actuator_error` itself is unchanged.
+- The rule's test was written together with the rule (the module didn't
+  exist yet); the alert-type coverage guard was the red check for the
+  wiring.

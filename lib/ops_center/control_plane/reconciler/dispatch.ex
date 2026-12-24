@@ -55,7 +55,7 @@ defmodule OpsCenter.ControlPlane.Reconciler.Dispatch do
   def dispatch(action, ctx, opts \\ []) do
     via = Keyword.get(opts, :via, "dispatch")
 
-    if action == :apply_config and apply_in_flight?(ctx) do
+    if action == :apply_config and not apply_retry?(ctx) and apply_in_flight?(ctx) do
       # B-2023: this placement was applied moments ago and its app has not yet
       # heartbeated back (Loop.apply_unconfirmed?/2 — the B-1615 predicate). A
       # second dispatch now would restart a replica that is still booting: the
@@ -256,6 +256,12 @@ defmodule OpsCenter.ControlPlane.Reconciler.Dispatch do
   catch
     kind, reason -> {:error, {kind, reason}}
   end
+
+  # B-8: the Loop scheduled this apply_config as a retry after a failed
+  # migrate/restart. That failure stopped the start, so nothing is booting and
+  # the duplicate guard below would only hold a down app for 300 s.
+  defp apply_retry?(%{decision: %{metadata: %{apply_retry: n}}}) when is_integer(n), do: true
+  defp apply_retry?(_ctx), do: false
 
   # B-2023: the placement's replica row has an apply stamp whose app has not
   # heartbeated back yet. Reads the row fresh (a peer node may have stamped it);

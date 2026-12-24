@@ -603,18 +603,25 @@ defmodule OpsCenter.ControlPlane.Reconciler do
       not is_nil(intent.desired_config_hash) and
         not is_nil(replica.observed_config_hash) and
           replica.observed_config_hash != intent.desired_config_hash ->
-        if apply_config_in_flight?(replica) do
+        # B-8: a scheduled retry after a failed migrate/restart (the Loop's
+        # `apply_retry`) passes the in-flight hold: the app is down and will not
+        # heartbeat, so waiting out the 300 s window is pure downtime.
+        retry = ctx[:apply_retry]
+
+        if is_nil(retry) and apply_config_in_flight?(replica) do
           decide(
             ctx,
             :bare_metal_in_flight,
             "apply_config in flight (last attempt #{seconds_since(replica.last_apply_attempted_at)}s ago); awaiting heartbeat"
           )
         else
-          decide(
-            ctx,
+          ctx
+          |> decide(
             :apply_config,
-            "config drift: observed=#{short(replica.observed_config_hash)} != desired=#{short(intent.desired_config_hash)}"
+            "config drift: observed=#{short(replica.observed_config_hash)} != desired=#{short(intent.desired_config_hash)}" <>
+              if(retry, do: " (B-8: retry #{retry} after a failed restart)", else: "")
           )
+          |> with_apply_retry(retry)
         end
 
       # B-015: identity-divergence means the BEAM running in the VM has a
@@ -1434,6 +1441,11 @@ defmodule OpsCenter.ControlPlane.Reconciler do
   end
 
   defp apply_config_in_flight?(_), do: false
+
+  defp with_apply_retry(decision, nil), do: decision
+
+  defp with_apply_retry(%Decision{} = decision, retry),
+    do: %{decision | metadata: Map.put(decision.metadata || %{}, :apply_retry, retry)}
 
   defp heartbeat_stale?(%{last_heartbeat_at: %DateTime{} = ts}),
     do: DateTime.diff(DateTime.utc_now(), ts, :second) > @stale_heartbeat_seconds
