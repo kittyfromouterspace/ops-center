@@ -34,8 +34,8 @@ check("loopback promote", dbc.route("POST", "/mysql/promote", True) == ("promote
 check("loopback failover", dbc.route("POST", "/redis/failover", True) == ("failover",))
 
 # --- RESP arrays (SENTINEL get-master-addr-by-name) -----------------------
-reply = dbc.read_reply(io.BytesIO(b"*2\r\n$9\r\n10.80.2.1\r\n$4\r\n6380\r\n"))
-check("array reply", reply == ["10.80.2.1", "6380"])
+reply = dbc.read_reply(io.BytesIO(b"*2\r\n$8\r\n10.0.0.2\r\n$4\r\n6380\r\n"))
+check("array reply", reply == ["10.0.0.2", "6380"])
 check("null array", dbc.read_reply(io.BytesIO(b"*-1\r\n")) is None)
 
 
@@ -78,13 +78,13 @@ def fake_redis(quorum_error=None, failover_error=None):
     def call(host, port, auth, *command):
         sent.append((host, port, auth, command))
         if command[:2] == ("SENTINEL", "get-master-addr-by-name"):
-            return ["10.80.1.1", "6380"]
+            return ["10.0.0.1", "6380"]
         if command[:2] == ("SENTINEL", "CKQUORUM"):
             if quorum_error:
                 raise RuntimeError(quorum_error)
             return "OK 3 usable Sentinels. Quorum and failover authorization can be reached"
         if command[:2] == ("SENTINEL", "replicas"):
-            return [["name", "10.80.2.1:6380"], ["name", "10.80.3.1:6380"]]
+            return [["name", "10.0.0.2:6380"], ["name", "10.0.0.3:6380"]]
         if command[:2] == ("SENTINEL", "FAILOVER"):
             if failover_error:
                 raise RuntimeError(failover_error)
@@ -93,13 +93,13 @@ def fake_redis(quorum_error=None, failover_error=None):
     return call
 
 
-rcfg = {"sentinel_host": "10.80.1.1", "sentinel_port": 26379, "master_name": "opscenter",
+rcfg = {"sentinel_host": "10.0.0.1", "sentinel_port": 26379, "master_name": "opscenter",
         "password": "pw"}
 dbc.redis_call = fake_redis()
 facts = dbc.sentinel_facts(rcfg)
-check("sentinel ok", facts["ok"] and facts["master"] == "10.80.1.1:6380" and facts["ckquorum_ok"])
+check("sentinel ok", facts["ok"] and facts["master"] == "10.0.0.1:6380" and facts["ckquorum_ok"])
 check("sentinel knows two replicas", facts["known_replicas"] == 2)
-check("sentinel auth is the password", sent[0][2] == ["pw"] and sent[0][0] == "10.80.1.1")
+check("sentinel auth is the password", sent[0][2] == ["pw"] and sent[0][0] == "10.0.0.1")
 
 dbc.redis_call = fake_redis(quorum_error="NOQUORUM 1 usable Sentinels")
 facts = dbc.sentinel_facts(rcfg)
