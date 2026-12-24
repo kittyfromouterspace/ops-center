@@ -82,3 +82,17 @@ path is held or disabled.
 - `boot-token-stuck.md` — secrets bootstrap wedged (B-324/B-339)
 - `health-signal-stale.md` — the /health pipeline (feeding /drift + SLI) froze
 - B-337 (self-heal) / B-299 (detection) / B-284 (the false-converge guard)
+
+## The app never reported (B-38)
+
+The finding can also name replicas whose app has never sent a heartbeat
+("app never reported, host probe reads no_ip" or "http_error"). The
+reconciler does not self-heal these, because it has no app clock to judge.
+`deployment_status` shows the same replicas with `app_reachable: false`.
+
+- `no_ip`: the VM has no address the host can reach. Check `list_vms` for the
+  replica's `observed_ip`, and the VM's boot console (`get_vm_logs`) for its
+  network setup. A recycle (`recycle_vm`, with the owner's go) gives it a
+  fresh boot.
+- `http_error`: the app answers but fails `/health`. Read the app logs
+  (`get_logs`) for the error.

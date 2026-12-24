@@ -24,6 +24,7 @@ defmodule OpsCenter.Domain.FleetStatus do
 
   alias OpsCenter.Access
   alias OpsCenter.Access.Checks.FleetOperator
+  alias OpsCenter.Domain.AppReachability
   alias OpsCenter.Domain.Server
   alias OpsCenter.Infrastructure.Patroni
   alias OpsCenter.Repo
@@ -122,7 +123,7 @@ defmodule OpsCenter.Domain.FleetStatus do
     end
 
     action :deploy_status, {:array, :map} do
-      description "Current deploy/convergence state per (project, server): desired_version vs observed_version, whether converged, paused, replica health. Answers 'what is deploying / diverged right now' from the reconciler source of truth (project_intents + replica_states). Replaces the legacy *deployments tools, which read the dead deployments table. `pending` names an update on its way even when the row reads converged (an open release step, a newer GitHub head, a reconciler hold with its end time); nil when nothing is."
+      description "Current deploy/convergence state per (project, server): desired_version vs observed_version, whether converged, paused, replica health (the VM process), and app_reachable (B-38: true/false/nil from the app heartbeat and the host probe; false means the app is not serving even when converged and health is ok). Answers 'what is deploying / diverged right now' from the reconciler source of truth (project_intents + replica_states). Replaces the legacy *deployments tools, which read the dead deployments table. `pending` names an update on its way even when the row reads converged (an open release step, a newer GitHub head, a reconciler hold with its end time); nil when nothing is."
 
       run fn _input, context -> {:ok, scope(deploy_status(), context)} end
     end
@@ -369,7 +370,8 @@ defmodule OpsCenter.Domain.FleetStatus do
            substring(COALESCE(pl.desired_version, pi.desired_version) for 12),
            substring(rs.observed_version for 12),
            pi.paused, COALESCE(pl.version_pinned, pi.version_pinned),
-           rs.health::text, rs.last_heartbeat_at
+           rs.health::text, rs.last_heartbeat_at,
+           rs.app_last_heartbeat_at, rs.app_probe_status, rs.app_probe_at
     FROM project_intents pi
     JOIN projects p ON p.id = pi.project_id
     LEFT JOIN replica_states rs ON rs.project_id = pi.project_id
@@ -385,7 +387,20 @@ defmodule OpsCenter.Domain.FleetStatus do
 
     |> Repo.query!()
     |> Map.get(:rows)
-    |> Enum.map(fn [slug, server, placement, desired, observed, paused, pinned, health, hb] ->
+    |> Enum.map(fn [
+                     slug,
+                     server,
+                     placement,
+                     desired,
+                     observed,
+                     paused,
+                     pinned,
+                     health,
+                     hb,
+                     app_hb,
+                     probe,
+                     probe_at
+                   ] ->
       %{
         # B-5112: what is on its way, so a converged row is not read as "done"
         # while a release waits or a hold lifts (nil when nothing is).
@@ -399,10 +414,24 @@ defmodule OpsCenter.Domain.FleetStatus do
         "paused" => paused,
         "pinned" => pinned,
         "health" => health,
-        "last_heartbeat_at" => ts(hb)
+        "last_heartbeat_at" => ts(hb),
+        # B-38: `health` is the VM process. These say whether the APP is reachable:
+        # a converged, health-ok replica whose app never reported and whose host
+        # probe reads no_ip served nothing for 10 minutes on 2026-12-23.
+        "app_last_heartbeat_at" => ts(app_hb),
+        "app_probe_status" => probe,
+        "app_reachable" =>
+          AppReachability.reachable(%{
+            app_last_heartbeat_at: utc(app_hb),
+            app_probe_status: probe,
+            app_probe_at: utc(probe_at)
+          })
       }
     end)
   end
+
+  defp utc(%NaiveDateTime{} = ndt), do: DateTime.from_naive!(ndt, "Etc/UTC")
+  defp utc(other), do: other
 
   # --- build pipeline ------------------------------------------------------
 

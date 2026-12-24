@@ -34,8 +34,10 @@ defmodule OpsCenter.Monitoring.Rules.AppHeartbeatStale do
   ## Quiet by design
 
     * **Pump-only replica** (`app_last_heartbeat_at` nil) — never posted in-VM, so
-      there is no app-liveness signal to judge; exempt (matches the reconciler's
-      B-284/B-337 nil-clock exemption).
+      there is no app clock to judge; exempt (matches the reconciler's
+      B-284/B-337 nil-clock exemption), UNLESS the host probe has a fresh
+      `no_ip` or `http_error` reading (B-38): then the app is not serving and
+      this fires, with no self-heal behind it.
     * **Paused project** — VMs intentionally stopped.
     * **Deploy in flight** — a swap open now or ended < #{div(300, 60)} min ago: a
       brief stale window during `start_app → migrate → health_check` is normal.
@@ -52,6 +54,7 @@ defmodule OpsCenter.Monitoring.Rules.AppHeartbeatStale do
 
   alias OpsCenter.ControlPlane.Placements
   alias OpsCenter.ControlPlane.ReplicaCpu
+  alias OpsCenter.Domain.AppReachability
   alias OpsCenter.Domain.Project
   alias OpsCenter.Domain.ProjectIntent
   alias OpsCenter.Domain.ReplicaState
@@ -77,6 +80,9 @@ defmodule OpsCenter.Monitoring.Rules.AppHeartbeatStale do
 
   # ...but no deploy exempts an app that has been dead this long (B-2334).
   @deploy_exempt_max_seconds 1800
+
+  # B-38: probe readings that prove an app which never reported is not serving.
+  @never_reported_dead_probes ~w(no_ip http_error)
 
   @impl true
   def runbook_path, do: "app-heartbeat-stale.md"
@@ -190,9 +196,25 @@ defmodule OpsCenter.Monitoring.Rules.AppHeartbeatStale do
     not is_nil(desired) and
       replica.health == :ok and
       replica.observed_version == desired and
-      match?(%DateTime{}, replica.app_last_heartbeat_at) and
+      (clock_dead?(replica, now, cpu_by_key) or never_reported_dead?(replica, now))
+  end
+
+  defp clock_dead?(replica, now, cpu_by_key) do
+    match?(%DateTime{}, replica.app_last_heartbeat_at) and
       DateTime.diff(now, replica.app_last_heartbeat_at, :second) > @stale_seconds and
       not verdict_exempt?(replica, Map.get(cpu_by_key, replica_key(replica)))
+  end
+
+  # B-38: a replica whose app has never posted a heartbeat used to be exempt
+  # outright ("no signal to judge"). The host probe IS a signal: a fresh
+  # `no_ip` or `http_error` reading means the app is not serving. On 2026-12-23
+  # such a replica read converged + health ok for 10 minutes and nothing fired.
+  # `unreachable` is left out on purpose: a worker with no HTTP listener reads
+  # that way and is healthy.
+  defp never_reported_dead?(replica, now) do
+    is_nil(replica.app_last_heartbeat_at) and
+      Map.get(replica, :app_probe_status) in @never_reported_dead_probes and
+      AppReachability.reachable(replica, now) == false
   end
 
   @doc false
@@ -250,12 +272,24 @@ defmodule OpsCenter.Monitoring.Rules.AppHeartbeatStale do
 
     servers = dead_replicas |> Enum.map(&server_label/1) |> Enum.sort()
 
+    {never, clocked} = Enum.split_with(dead_replicas, &is_nil(&1.app_last_heartbeat_at))
+
     oldest =
-      dead_replicas
+      clocked
       |> Enum.map(&DateTime.diff(now, &1.app_last_heartbeat_at, :second))
       |> Enum.max(fn -> 0 end)
 
     scope = if all_dead?, do: "ALL #{total}", else: "#{dead_count}/#{total}"
+
+    cause =
+      [
+        clocked != [] && "in-VM heartbeat stale up to #{oldest}s",
+        never != [] &&
+          "app never reported, host probe reads " <>
+            (never |> Enum.map(&Map.get(&1, :app_probe_status)) |> Enum.uniq() |> Enum.join("/"))
+      ]
+      |> Enum.filter(& &1)
+      |> Enum.join("; ")
 
     %Finding{
       rule_module: __MODULE__,
@@ -263,7 +297,7 @@ defmodule OpsCenter.Monitoring.Rules.AppHeartbeatStale do
       severity: severity,
       message:
         "#{project.slug}: #{scope} replica(s) kernel-up but app-dead " <>
-          "(in-VM heartbeat stale up to #{oldest}s) on #{Enum.join(servers, ", ")} — " <>
+          "(#{cause}) on #{Enum.join(servers, ", ")} — " <>
           "pump health masks a dead app; see app-heartbeat-stale.md",
       metadata: %{
         "project_slug" => project.slug,
@@ -272,6 +306,7 @@ defmodule OpsCenter.Monitoring.Rules.AppHeartbeatStale do
         "replica_count" => total,
         "all_replicas_dead" => all_dead?,
         "oldest_stale_seconds" => oldest,
+        "never_reported_servers" => never |> Enum.map(&server_label/1) |> Enum.sort(),
         "recommended_action" =>
           "Reconciler self-heals (B-337 recreate); if it persists the self-heal is held/failing — see runbook app-heartbeat-stale.md."
       }
@@ -297,6 +332,11 @@ defmodule OpsCenter.Monitoring.Rules.AppHeartbeatStale do
   # open or just ended, and a compute host's dead app stayed exempt for ~5 h. Past this
   # bound the app has been dead longer than any healthy deploy takes, so a swap
   # loop no longer hides it.
+  # B-38: an app that never reported has no clock to bound the exemption by,
+  # so a deploy in flight exempts it for as long as the deploy runs.
+  defp deploy_exempt?(%{app_last_heartbeat_at: nil} = replica, in_deploy_ids, _now),
+    do: MapSet.member?(in_deploy_ids, replica.project_id)
+
   defp deploy_exempt?(replica, in_deploy_ids, now) do
     MapSet.member?(in_deploy_ids, replica.project_id) and
       DateTime.diff(now, replica.app_last_heartbeat_at, :second) < @deploy_exempt_max_seconds

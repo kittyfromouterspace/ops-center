@@ -18,7 +18,7 @@ fired either. That was exactly this case.
 1. New `OpsCenter.Domain.AppReachability.reachable/2` (pure), taking a replica
    and `now`:
    - `true`: the app heartbeat is fresh (≤ 300 s), or the host probe read `ok`
-     and that reading is fresh (≤ 300 s);
+     and that reading is fresh (≤ 180 s, the reconciler's probe age);
    - `false`: no fresh app heartbeat, and a fresh probe read `no_ip`,
      `unreachable` or `http_error`;
    - `nil`: no fresh evidence either way (older fusebox, prober off, stale

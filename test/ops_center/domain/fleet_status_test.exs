@@ -118,5 +118,47 @@ defmodule OpsCenter.Domain.FleetStatusTest do
       assert row["pending"] == "release v9.9.4 awaiting approval"
       assert quiet_row["pending"] == nil
     end
+
+    test "B-38: a converged replica says whether its app is reachable" do
+      project = Factory.create!(:project)
+      server = Factory.create!(:server, %{name: "server8"})
+      other = Factory.create!(:server, %{name: "server9"})
+      now = DateTime.utc_now()
+
+      Ash.Seed.seed!(ProjectIntent, %{project_id: project.id, desired_version: "v1000000000aaaa"})
+
+      # The 2026-12-23 shape: VM up, version converged, app never reported, probe has no IP.
+      Ash.Seed.seed!(ReplicaState, %{
+        project_id: project.id,
+        server_id: server.id,
+        observed_version: "v1000000000aaaa",
+        health: :ok,
+        last_heartbeat_at: now,
+        app_probe_status: "no_ip",
+        app_probe_at: now
+      })
+
+      Ash.Seed.seed!(ReplicaState, %{
+        project_id: project.id,
+        server_id: other.id,
+        observed_version: "v1000000000aaaa",
+        health: :ok,
+        last_heartbeat_at: now,
+        app_last_heartbeat_at: now
+      })
+
+      assert {:ok, rows} = run(:deploy_status, Factory.create!(:admin))
+      rows = Enum.filter(rows, &(&1["project"] == project.slug))
+      dead = Enum.find(rows, &(&1["server"] == "server8"))
+      live = Enum.find(rows, &(&1["server"] == "server9"))
+
+      assert dead["converged"] == true
+      assert dead["app_reachable"] == false
+      assert dead["app_probe_status"] == "no_ip"
+      assert dead["app_last_heartbeat_at"] == nil
+
+      assert live["app_reachable"] == true
+      assert is_binary(live["app_last_heartbeat_at"])
+    end
   end
 end
