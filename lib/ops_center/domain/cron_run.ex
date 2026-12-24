@@ -46,6 +46,7 @@ defmodule OpsCenter.Domain.CronRun do
   code_interface do
     define :start, action: :start
     define :finish, action: :finish
+    define :checkin, action: :checkin
     define :for_cron, action: :for_cron, args: [:cron_id]
   end
 
@@ -63,6 +64,7 @@ defmodule OpsCenter.Domain.CronRun do
         :status,
         :started_at,
         :finished_at,
+        :duration_ms,
         :attempts,
         :error
       ]
@@ -81,6 +83,11 @@ defmodule OpsCenter.Domain.CronRun do
         :error,
         :attempts
       ]
+    end
+
+    # B-42: a check-in ping (re)opens or closes the slot's row.
+    update :checkin do
+      accept [:status, :started_at, :finished_at, :duration_ms, :error]
     end
 
     read :for_cron do
@@ -115,7 +122,7 @@ defmodule OpsCenter.Domain.CronRun do
       allow_nil? false
       public? true
       default :schedule
-      constraints one_of: [:schedule, :catch_up, :manual]
+      constraints one_of: [:schedule, :catch_up, :manual, :checkin]
     end
 
     attribute :status, :atom do

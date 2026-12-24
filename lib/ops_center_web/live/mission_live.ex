@@ -3793,7 +3793,10 @@ defmodule OpsCenterWeb.MissionLive do
           <tr :for={row <- @rows}>
             <td class="font-mono text-xs">{row.cron.name}</td>
             <td class="font-mono text-xs">
-              {row.cron.method |> to_string() |> String.upcase()} {row.cron.path}
+              <span :if={row.cron.kind == :checkin}>check-in (grace {row.cron.grace_s}s)</span>
+              <span :if={row.cron.kind != :checkin}>
+                {row.cron.method |> to_string() |> String.upcase()} {row.cron.path}
+              </span>
             </td>
             <td class="font-mono text-xs">{row.cron.schedule} {row.cron.timezone}</td>
             <td class="text-xs">{if row.cron.paused, do: "PAUSED", else: cron_time(row.next)}</td>
@@ -3812,6 +3815,7 @@ defmodule OpsCenterWeb.MissionLive do
             </td>
             <td :if={@admin?} class="whitespace-nowrap">
               <button
+                :if={row.cron.kind != :checkin}
                 class="btn btn-xs"
                 phx-click="cron_run_now"
                 phx-value-name={row.cron.name}

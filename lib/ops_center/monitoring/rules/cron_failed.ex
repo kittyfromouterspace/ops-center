@@ -39,6 +39,7 @@ defmodule OpsCenter.Monitoring.Rules.CronFailed do
 
   def findings(entries, now) do
     for %{cron: %{paused: false} = c} = e <- entries,
+        Health.run_by_control_plane?(c),
         need = if(Health.interval_s(c, now) >= 3600, do: 1, else: 3),
         streak =
           e.runs |> Health.finished() |> Enum.take_while(&(&1.status in [:failed, :timeout])),

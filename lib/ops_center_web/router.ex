@@ -393,6 +393,10 @@ defmodule OpsCenterWeb.Router do
     # identity comes from the grant, never from the payload.
     post "/analytics", AnalyticsIngestController, :create
 
+    # B-42: cron check-ins from apps that schedule their own jobs. Capability
+    # grants only; the project comes from the grant, never from the request.
+    post "/crons/:cron/checkin", CronCheckinController, :create
+
     # B-1007: ops_center's INTENDED fleet for a project — the quorum
     # denominator a project cannot derive about itself from inside a
     # partition. Read-only; intent (composition), never observation.

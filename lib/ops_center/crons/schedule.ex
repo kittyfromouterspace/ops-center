@@ -96,6 +96,13 @@ defmodule OpsCenter.Crons.Schedule do
     end
   end
 
+  @doc """
+  The newest slot at or before `now`, in UTC; nil for an invalid spec. Used
+  by check-ins (B-42) to place a ping and to find the slot due past grace.
+  """
+  @spec slot_at_or_before(map(), DateTime.t()) :: DateTime.t() | nil
+  def slot_at_or_before(cron, now), do: latest_slot(cron, now)
+
   # The newest slot at or before `now`. Expression.last_at/2 truncates its
   # argument to the minute and returns the newest match strictly before that,
   # so asking one minute ahead includes the current minute's slot.

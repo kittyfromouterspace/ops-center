@@ -48,6 +48,14 @@ defmodule OpsCenter.Crons.Health do
 
   def scope(%{project: p, cron: c}), do: "#{p}/#{c.name}"
 
+  @doc """
+  B-42: whether the control plane runs this cron. The runner-based rules
+  (failed, missed, overrun, no replica) skip check-in crons; those have their
+  own rule (`CronCheckinLate`), so one problem raises one alert.
+  """
+  def run_by_control_plane?(%{kind: :checkin}), do: false
+  def run_by_control_plane?(_cron), do: true
+
   defp behind?(%{paused: true}, _now), do: false
 
   # Asked as of five minutes ago: would the scheduler still have had a slot to

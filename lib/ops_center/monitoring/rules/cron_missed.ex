@@ -42,7 +42,10 @@ defmodule OpsCenter.Monitoring.Rules.CronMissed do
   def evaluate, do: findings(Health.snapshot())
 
   def findings(entries) do
-    for %{cron: %{paused: false} = c} = e <- entries, reason = reason(e), reason != nil do
+    for %{cron: %{paused: false} = c} = e <- entries,
+        Health.run_by_control_plane?(c),
+        reason = reason(e),
+        reason != nil do
       %Finding{
         rule_module: __MODULE__,
         scope_key: Health.scope(e),

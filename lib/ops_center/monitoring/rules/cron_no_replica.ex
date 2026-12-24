@@ -41,6 +41,7 @@ defmodule OpsCenter.Monitoring.Rules.CronNoReplica do
 
   def findings(entries) do
     for %{cron: %{paused: false} = c} = e <- entries,
+        Health.run_by_control_plane?(c),
         [%{status: :no_replica} = last | _] <- [Health.finished(e.runs)] do
       %Finding{
         rule_module: __MODULE__,

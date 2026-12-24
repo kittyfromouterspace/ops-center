@@ -90,9 +90,14 @@ defmodule OpsCenter.Jobs.CronRunner do
       cron = Ash.load!(cron, :project, authorize?: false)
       now = DateTime.utc_now()
 
-      case claim(cron, slot, trigger, attempt, now) do
-        {:run, run} -> execute(cron, run, attempt, now)
-        :done -> :ok
+      # B-42: the app runs a check-in cron; the control plane never does.
+      if cron.kind == :checkin do
+        :ok
+      else
+        case claim(cron, slot, trigger, attempt, now) do
+          {:run, run} -> execute(cron, run, attempt, now)
+          :done -> :ok
+        end
       end
     else
       _ -> :ok

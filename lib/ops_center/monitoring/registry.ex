@@ -134,6 +134,8 @@ defmodule OpsCenter.Monitoring.Registry do
     OpsCenter.Monitoring.Rules.CronMissed,
     OpsCenter.Monitoring.Rules.CronOverrun,
     OpsCenter.Monitoring.Rules.CronNoReplica,
+    # B-42: check-in crons (the app runs the job) that did not report success.
+    OpsCenter.Monitoring.Rules.CronCheckinLate,
     # B-591: host swap occupancy high. B-1044 REMOVED its `:climbing` arm, which
     # fired on deploy churn and called it "active memory pressure" — now only
     # swap ≥90% AND host RAM ≥90% (what parked zram cannot explain). Notify.

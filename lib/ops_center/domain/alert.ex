@@ -404,6 +404,7 @@ defmodule OpsCenter.Domain.Alert do
                     :cron_missed,
                     :cron_overrun,
                     :cron_no_replica,
+                    :cron_checkin_late,
                     # B-540: agent-room sprawl / ephemeral-MUC leak. The rule was
                     # registered without its alert_type, so every finding it made
                     # was silently DROPPED (caught by AlertTypeCoverageTest).

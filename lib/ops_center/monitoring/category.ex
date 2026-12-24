@@ -50,6 +50,7 @@ defmodule OpsCenter.Monitoring.Category do
     cron_missed: :availability,
     cron_overrun: :application,
     cron_no_replica: :availability,
+    cron_checkin_late: :availability,
 
     # --- deploy: getting the desired version/config onto running VMs
     stuck_deployment: :deploy,
