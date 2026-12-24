@@ -11,6 +11,7 @@ defmodule OpsCenter.Infrastructure.HAProxyConfigSync do
   within its project's fc-bridge pool, so rolling deploys never collide.
   """
 
+  alias OpsCenter.Ash.SafeRead
   alias OpsCenter.ControlPlane.Placements
   alias OpsCenter.Domain.Project
   alias OpsCenter.Domain.ReplicaState
@@ -103,6 +104,10 @@ defmodule OpsCenter.Infrastructure.HAProxyConfigSync do
   # with a key (both edge models). The control plane's cron runner reaches
   # replicas directly and never passes through the edge.
   @cron_deny_map_file "/etc/haproxy/cron-deny.map"
+  # B-26: `be_<slug> live` for every production project (OpsCenter.Projects.Stage).
+  # ft_https sends `X-Robots-Tag: noindex` for every other project backend, so
+  # a test site (and one nobody marked) stays out of search engines.
+  @stage_live_map_file "/etc/haproxy/stage-live.map"
   # What may reach the stats socket in a key: the socket command is a plain
   # line, so whitespace or a newline would inject a second command.
   @cron_deny_key ~r{\A[a-z0-9][a-z0-9.-]*/[a-z0-9._~!$&'()*+,;=:@%/-]*\z}
@@ -139,7 +144,26 @@ defmodule OpsCenter.Infrastructure.HAProxyConfigSync do
   # role).
   @spec desired_maps(keyword()) :: [{String.t(), [{String.t(), String.t()}]}]
   def desired_maps(opts \\ []) do
-    edge_maps() ++ cron_deny_maps(opts)
+    edge_maps() ++ cron_deny_maps(opts) ++ stage_live_maps()
+  end
+
+  # Both edge models. A failed read syncs nothing: an empty map would mark
+  # every live site noindex.
+  defp stage_live_maps do
+    case SafeRead.read(Project, authorize?: false) do
+      {:ok, projects} -> [{@stage_live_map_file, stage_live_pairs(projects)}]
+      {:error, _} -> []
+    end
+  end
+
+  @doc "The live-stage map's path on every edge (B-26)."
+  def stage_live_map_file, do: @stage_live_map_file
+
+  @doc false
+  # Pure: one `{be_<slug>, "live"}` per production project. Public for tests.
+  @spec stage_live_pairs([map()]) :: [{String.t(), String.t()}]
+  def stage_live_pairs(projects) do
+    for p <- projects, OpsCenter.Projects.Stage.production?(p), do: {"be_#{p.slug}", "live"}
   end
 
   defp edge_maps do
@@ -462,7 +486,7 @@ defmodule OpsCenter.Infrastructure.HAProxyConfigSync do
           wildcard: [{String.t(), String.t()}]
         }
   def global_map_pairs do
-    case OpsCenter.Ash.SafeRead.read(Project, authorize?: false) do
+    case SafeRead.read(Project, authorize?: false) do
       {:ok, projects} -> map_pairs(projects)
       {:error, _} -> %{exact: [], wildcard: []}
     end

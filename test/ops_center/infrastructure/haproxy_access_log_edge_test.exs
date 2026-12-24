@@ -59,7 +59,8 @@ defmodule OpsCenter.Infrastructure.HAProxyAccessLogEdgeTest do
           {"cloudflare-ips.lst", ""},
           {"domains-wildcard.map", ""},
           {"paths.map", ""},
-          {"cron-deny.map", ""}
+          {"cron-deny.map", ""},
+          {"stage-live.map", ""}
         ],
         do: File.write!(Path.join(dir, file), body)
 

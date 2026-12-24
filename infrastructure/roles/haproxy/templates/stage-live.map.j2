@@ -1,0 +1,7 @@
+# HAProxy live-stage map (B-26; runtime-owned by ops_center).
+#
+# Entries are `be_<project> live`, one per project marked live and per
+# platform project. ft_https adds `X-Robots-Tag: noindex, nofollow` to every
+# other project backend's responses, so test sites (and projects nobody
+# marked) stay out of search engines. ops_center keeps this current over the
+# stats socket; Ansible only guarantees the file exists.

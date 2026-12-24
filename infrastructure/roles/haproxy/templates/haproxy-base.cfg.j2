@@ -215,6 +215,17 @@ frontend ft_https
     http-response set-log-level silent if { var(txn.quiet) -m bool } { status 200:399 }
 {% endif %}
 
+{% if haproxy_test_noindex | default(true) | bool %}
+
+    # B-26: keep test sites out of search engines. Every project backend whose
+    # project is not marked live (or is not a platform project) answers with
+    # X-Robots-Tag: noindex. ops_center keeps the live map current over the
+    # stats socket (`be_<slug> live`), so an unmarked project counts as test.
+    # Mark a real site live (set_project_environment) BEFORE this reaches its
+    # edge, or it goes noindex.
+    http-response set-header X-Robots-Tag "noindex, nofollow" if { be_name -m beg be_ } !{ be_name,map({{ haproxy_stage_live_map }}) -m found }
+{% endif %}
+
     # Preserve WebSocket upgrade headers for Phoenix LiveView
     # HAProxy strips Connection (hop-by-hop) but backends need it for WebSocket handshake
     acl is_websocket hdr(Upgrade) -i websocket

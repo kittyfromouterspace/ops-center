@@ -15,6 +15,7 @@ defmodule OpsCenter.Infrastructure.HAProxyCronDenyEdgeTest do
   @image "docker.io/library/haproxy:2.8"
   @host "app.example.test"
   @other "other.example.test"
+  @test_host "test.example.test"
   @role Path.expand("../../../infrastructure/roles/haproxy", __DIR__)
 
   # Renders the role's template with its defaults plus `overrides` (JSON).
@@ -62,7 +63,15 @@ defmodule OpsCenter.Infrastructure.HAProxyCronDenyEdgeTest do
     core = start_stub("core")
     [http, https] = free_ports(2)
 
-    File.write!(Path.join(dir, "domains.map"), "#{@host} be_core\n#{@other} be_core\n")
+    test_site = start_stub("test_site")
+
+    File.write!(
+      Path.join(dir, "domains.map"),
+      "#{@host} be_core\n#{@other} be_core\n#{@test_host} be_test_site\n"
+    )
+
+    # B-26: be_core is live; be_test_site is not in the map, so it is a test site.
+    File.write!(Path.join(dir, "stage-live.map"), "be_core live\n")
     File.write!(Path.join(dir, "domains-wildcard.map"), "")
     File.write!(Path.join(dir, "paths.map"), "")
 
@@ -82,7 +91,9 @@ defmodule OpsCenter.Infrastructure.HAProxyCronDenyEdgeTest do
 
     File.write!(
       Path.join(dir, "haproxy.cfg"),
-      cfg <> "\nbackend be_core\n    server s1 127.0.0.1:#{core}\n"
+      cfg <>
+        "\nbackend be_core\n    server s1 127.0.0.1:#{core}\n" <>
+        "\nbackend be_test_site\n    server s1 127.0.0.1:#{test_site}\n"
     )
 
     run = fn args -> System.cmd("podman", args, stderr_to_stdout: true) end
@@ -187,6 +198,22 @@ defmodule OpsCenter.Infrastructure.HAProxyCronDenyEdgeTest do
       retry: false,
       decode_body: false
     ).status
+  end
+
+  defp robots(ctx, host) do
+    "https://127.0.0.1:#{ctx.https}/"
+    |> Req.get!(
+      headers: [{"host", host}],
+      connect_options: [transport_opts: [verify: :verify_none]],
+      retry: false,
+      decode_body: false
+    )
+    |> Req.Response.get_header("x-robots-tag")
+  end
+
+  test "B-26: a test site's responses carry noindex; a live site's don't", ctx do
+    assert robots(ctx, @test_host) == ["noindex, nofollow"]
+    assert robots(ctx, @host) == []
   end
 
   test "the declared path and everything below it is refused from outside", ctx do

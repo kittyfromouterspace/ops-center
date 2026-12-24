@@ -90,13 +90,16 @@ defmodule OpsCenter.ControlPlane.EnvBuilderEnvironmentTest do
     assert EnvBuilder.platform_env_map(p, "server4")["NODE_ENV"] == "production"
   end
 
-  describe "byte-identical for live and unset projects" do
-    test "a live project's env map equals the same project's without an environment" do
+  describe "live and unset projects" do
+    # B-26: they differ only in OPS_CENTER_STAGE (unset counts as test).
+    test "a live project's env map equals the same project's without an environment, but for the stage" do
       for stack <- [:laravel, :php_plain, :nextjs, :phoenix] do
         p = project!(stack)
+        live = EnvBuilder.platform_env_map(%{p | environment: :live}, "server4")
+        unset = EnvBuilder.platform_env_map(p, "server4")
 
-        assert EnvBuilder.platform_env_map(%{p | environment: :live}, "server4") ==
-                 EnvBuilder.platform_env_map(p, "server4")
+        assert {live["OPS_CENTER_STAGE"], unset["OPS_CENTER_STAGE"]} == {"production", "test"}
+        assert Map.delete(live, "OPS_CENTER_STAGE") == Map.delete(unset, "OPS_CENTER_STAGE")
       end
     end
 
@@ -110,14 +113,15 @@ defmodule OpsCenter.ControlPlane.EnvBuilderEnvironmentTest do
     end
 
     test "switching a project to test changes desired_config_hash; back to live restores it" do
-      p = project!(:laravel)
+      p = project!(:laravel, %{environment: :live})
       before = ConfigHash.compute(p)
 
-      as_live = ConfigHash.compute(%{p | environment: :live})
-      as_test = ConfigHash.compute(%{p | environment: :test})
+      test_p = %{p | environment: :test}
+      as_test = ConfigHash.compute(test_p)
+      back = ConfigHash.compute(%{test_p | environment: :live})
 
-      assert as_live == before
       refute as_test == before
+      assert back == before
     end
   end
 end

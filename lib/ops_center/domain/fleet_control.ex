@@ -1487,6 +1487,8 @@ defmodule OpsCenter.Domain.FleetControl do
           |> Ash.update()
           |> case do
             {:ok, p} ->
+              # B-26: the edge's noindex follows the stage at once, not at the next tick.
+              Task.start(fn -> OpsCenter.Infrastructure.HAProxyConfigSync.sync_domain_maps() end)
               {:ok, environment_message(p, clears?)}
 
             {:error, e} ->
