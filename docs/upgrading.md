@@ -123,9 +123,17 @@ becomes `text`).
   (default `volatile-lru`, unchanged). Fleets with job queues on Redis should
   set `noeviction`. Changing it restarts Redis, so roll it like any Redis
   change.
-- **Reconciler actuation leases (B-5299).** A host RPC no longer runs inside a
-  database transaction; a lease row in `actuation_leases` keeps two actuations
-  of one replica apart. Nothing to do.
+- **Rollouts no longer stall behind a slow config apply (B-5299).** Core: a
+  host RPC no longer runs inside a database transaction; a lease row in
+  `actuation_leases` keeps two actuations of one placement apart, and an RPC
+  timeout now backs off after its first occurrence, so other projects get
+  turns. Host: control-plane locks are no longer force-released at 120 s (they
+  hold up to 15 min), a config apply's restart is bounded at 240 s, and the
+  generic (non-Elixir) restart now runs `bin/migrate` with a 480 s limit, the
+  prestart hook with 240 s, and the daemon start with 60 s, with output in the
+  release's tmp dir. **A generic app whose migrations take longer than 8
+  minutes now fails the restart instead of hanging; run long migrations
+  separately.** Otherwise nothing to do.
 - **Config-only applies skip `bin/migrate` (B-51)** unless a database setting
   changed: a key starting with `DATABASE_`, `DB_`, `MYSQL_`, `MARIADB_`,
   `POSTGRES_` or `PG` that differs, appears or vanishes, or there's no readable
@@ -134,6 +142,11 @@ becomes `text`).
   database setting under another key name, its config changes won't migrate:
   add the prefix in core (`@db_env_prefixes`).
 - **Head poller skips platform projects pinned to a release tag (B-5301).**
+  The `GitHubHeadPoller: checked N project(s), 3 failed` warning every five
+  minutes on release-channel installs stops. Nothing to do.
+- **The builder reports an app's `.opscenter/anonymise.yml` with each build
+  (B-5263).** Core stores it from v1.1.39 on; until then nothing reads it, and
+  apps without the file are unaffected. Nothing to do.
 - **The Agents add-on can get narrow GitHub tokens from OpsCenter's GitHub
   App (B-54).** `POST /api/internal/github-token`, for one repo that some
   project uses, with contents, pull_requests or statuses at read/write and
