@@ -88,13 +88,12 @@ defmodule OpsCenter.MixProject do
       {:ecto_sql, "~> 3.14"},
       {:postgrex, ">= 0.0.0"},
       {:pgvector, "~> 0.3"},
-      # Pinned to a sha (S8.4/S8.5: sha or tag, never a branch). 721db61 = the
-      # 3357ba9 line + extraction quarantine / document summary tier / triplet
-      # search (c6ee0da), the phantom `tags` column and mipmap persist/retrieve
-      # fixes (1aa8ac7, 721db61). Recollect's own priv migrations never run in a
-      # host: bump the version + mirror any new upstream migration together
-      # (20261007150000 caught up everything missed since June).
-      # Drift check: mix recollect.migration_status (MEM-037).
+      # Recollect is ours (kittyfromouterspace/recollect), published on hex;
+      # mix.lock holds the exact version (1.0.3 since B-56). Its own priv
+      # migrations never run in a host: bump the version + mirror any new
+      # upstream migration together (docs/upgrading.md in the recollect repo
+      # lists them per release). Drift check: mix recollect.migration_status
+      # (MEM-037).
       {:recollect, "~> 1.0"},
       {:phoenix_html, "~> 4.1"},
       {:phoenix_live_reload, "~> 1.2", only: :dev},
