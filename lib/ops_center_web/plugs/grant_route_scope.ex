@@ -26,6 +26,8 @@ defmodule OpsCenterWeb.Plugs.GrantRouteScope do
     * `{:runtime_project, param}` — a `runtime_heartbeat` grant with
       `:heartbeat_write` whose project is the request's `param`, so a
       project can only read or report for itself.
+    * `{:host_server, param}` — B-39: a `host_observation` grant whose
+      server is the request's `param`, so a host reports only for itself.
   """
 
   @behaviour Plug
@@ -79,17 +81,30 @@ defmodule OpsCenterWeb.Plugs.GrantRouteScope do
 
   # build_agent authenticates every call with its build-worker grant once
   # BUILD_WORKER=enabled, including the deploy callbacks.
+  # B-39: fusebox posts deploy callbacks too, with its host grant.
   def policy({Api.InternalController, action}) when action in [:append_log, :update_status, :push_telemetry],
-    do: {:grant_types, [:build_worker]}
+    do: {:grant_types, [:build_worker, :host_observation]}
+
+  # B-39: a host reports for itself on the routes that name a server.
+  def policy({Api.HostFactsController, :host_facts}), do: {:host_server, "server_name"}
+  def policy({Api.WatchedUnitsController, :index}), do: {:host_server, "server_name"}
+  def policy({Api.InternalController, :network_pool}), do: {:host_server, "server_name"}
+  def policy({Api.ArtifactController, :inventory}), do: {:host_server, "host"}
+
+  # B-39: fleet-wide host reports take any host grant.
+  def policy({Api.InternalController, action})
+      when action in [:push_security_events, :push_probe_results, :push_generic_telemetry, :host_admins],
+      do: {:grant_types, [:host_observation]}
+
+  def policy({Api.BackupStatusController, :report}), do: {:grant_types, [:host_observation]}
 
   # A project reads its own fleet intent and reports its own project nodes
   # (app_a: Fleet.Intent, Ingestion.ProjectNodeReporter).
   def policy({Api.FleetIntentController, :show}), do: {:runtime_project, "slug"}
   def policy({Api.ProjectNodeStatusController, :report}), do: {:runtime_project, "project_slug"}
 
-  # Everything else (host facts, security events, telemetry, probe results,
-  # backup status, network pools, watched units, artifact inventory, the
-  # host-admin roster, anything added later): shared bearer only.
+  # Everything else (the operator's victorialogs lookup, anything added
+  # later): shared bearer only.
   def policy(_route), do: :deny
 
   defp check(:self_checked, _grant, _params), do: :ok
@@ -104,6 +119,19 @@ defmodule OpsCenterWeb.Plugs.GrantRouteScope do
       :heartbeat_write not in (grant.capabilities || []) -> {:error, :missing_capability}
       grant.slug != params[param] -> {:error, :project_mismatch}
       true -> :ok
+    end
+  end
+
+  defp check({:host_server, param}, grant, params) do
+    cond do
+      grant.grant_type != :host_observation ->
+        {:error, :grant_type_not_allowed}
+
+      not is_binary(grant.server_name) or grant.server_name != params[param] ->
+        {:error, :server_mismatch}
+
+      true ->
+        :ok
     end
   end
 

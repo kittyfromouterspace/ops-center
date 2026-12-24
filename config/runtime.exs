@@ -992,6 +992,12 @@ if config_env() == :prod do
   config :ops_center, :host_ssh_port, String.to_integer(System.get_env("HOST_SSH_PORT") || "22")
   config :ops_center, :host_storage_converger_mode, host_storage_converger_mode
 
+  # B-39: "refuse" turns the shared bearer away; only capability grants work.
+  # Default "allow". Set it once the "internal shared bearer used" log is quiet.
+  config :ops_center,
+         :internal_api_shared_bearer,
+         System.get_env("INTERNAL_API_SHARED_BEARER", "allow")
+
   # Shared secret for Build Agent -> OpsCenter internal API
   config :ops_center,
          :internal_api_token,

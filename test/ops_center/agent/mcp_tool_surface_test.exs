@@ -58,6 +58,8 @@ defmodule OpsCenter.Agent.McpToolSurfaceTest do
     promote_to_live: "deployment_status",
     # B-57: the APP_ENV line in get_env shows the effect.
     set_project_environment: "get_env",
+    # B-39: the seated grant is not readable over MCP; the host's next report shows it.
+    register_host_grant: "host_facts",
     refresh_test_from_live: "get_project_by_slug",
     provision_project: "get_project_by_slug",
     build_project: "active_builds",

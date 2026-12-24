@@ -1106,4 +1106,59 @@ defmodule OpsCenterWeb.Api.HeartbeatControllerTest do
       assert row.last_used_at
     end
   end
+
+  describe "B-39: a host grant" do
+    alias OpsCenter.ControlPlane.CapabilityGrants
+
+    defp host_token(server_name) do
+      token = Base.url_encode64(:crypto.strong_rand_bytes(32), padding: false)
+
+      {:ok, _} =
+        CapabilityGrants.register_host_observation(
+          server_name,
+          CapabilityGrants.hash_token(token)
+        )
+
+      token
+    end
+
+    defp with_token(conn, token) do
+      conn
+      |> put_req_header("authorization", "Bearer #{token}")
+      |> put_req_header("content-type", "application/json")
+    end
+
+    test "heartbeats any project on its own server", %{
+      conn: conn,
+      project: project,
+      server: server
+    } do
+      token = host_token(server.name)
+
+      body = %{
+        "project_slug" => project.slug,
+        "server_name" => server.name,
+        "vm_name" => "fusebox-pumped",
+        "health" => "ok"
+      }
+
+      assert %{"status" => "ok"} =
+               conn |> with_token(token) |> post(@path, body) |> json_response(200)
+    end
+
+    test "is refused for another server", %{conn: conn, project: project, server: server} do
+      other = Factory.create!(:server, %{name: "hb-other-#{System.unique_integer([:positive])}"})
+      token = host_token(other.name)
+
+      body = %{
+        "project_slug" => project.slug,
+        "server_name" => server.name,
+        "vm_name" => "fusebox-pumped",
+        "health" => "ok"
+      }
+
+      resp = conn |> with_token(token) |> post(@path, body)
+      assert resp.status in [401, 403]
+    end
+  end
 end
