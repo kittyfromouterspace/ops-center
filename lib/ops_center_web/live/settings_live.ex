@@ -6,6 +6,7 @@ defmodule OpsCenterWeb.SettingsLive do
   alias OpsCenter.Accounts.AuthEvent
   alias OpsCenter.Addons
   alias OpsCenter.Domain.Secret
+  alias OpsCenter.Infrastructure.GitHubApp
   alias OpsCenter.Infrastructure.GitHubClient
   alias OpsCenter.Infrastructure.GitHubProvisioner
   alias OpsCenter.Infrastructure.GitHubToken
@@ -28,6 +29,7 @@ defmodule OpsCenterWeb.SettingsLive do
          github_connected: GitHubProvisioner.github_connected?(),
          # B-5293: checked against GitHub (cached); only once connected
          github_status: if(connected?(socket), do: GitHubToken.status()),
+         github_app: GitHubApp.info(),
          github_username: GitHubProvisioner.github_username(),
          github_configured: github_oauth_configured?(),
          llm_save_flash: nil,
@@ -100,6 +102,30 @@ defmodule OpsCenterWeb.SettingsLive do
        github_status: GitHubToken.status()
      )
      |> put_flash(:info, "GitHub disconnected")}
+  end
+
+  # B-5294: an org owner who is not signed in to OpsCenter may have installed
+  # the app; GitHub's list of this app's installations is the authority.
+  def handle_event("check_github_installation", _params, socket) do
+    socket =
+      case GitHubApp.adopt_installation(nil) do
+        {:ok, %{account: account}} ->
+          put_flash(socket, :info, "GitHub App installed on #{account}")
+
+        {:error, reason} ->
+          put_flash(socket, :error, "No installation adopted: #{inspect(reason)}")
+      end
+
+    {:noreply, refresh_github(socket)}
+  end
+
+  def handle_event("remove_github_app", _params, socket) do
+    :ok = GitHubApp.remove()
+
+    {:noreply,
+     socket
+     |> refresh_github()
+     |> put_flash(:info, "GitHub App credentials removed. Delete the app on GitHub too.")}
   end
 
   def handle_event("save_addon", %{"addon" => params}, socket) do
@@ -230,6 +256,64 @@ defmodule OpsCenterWeb.SettingsLive do
                 Disconnect GitHub
               </button>
             </div>
+          </div>
+        </div>
+      </div>
+
+      <%!-- B-5294: OpsCenter's own GitHub App (installation tokens) --%>
+      <div class="mt-4">
+        <.dossier_card title="GitHub App" subtitle="org-owned access, no personal token">
+          <:field :if={@github_app} label="App">
+            {@github_app.slug}<span :if={@github_app.owner}> (owner {@github_app.owner})</span>
+          </:field>
+          <:field :if={@github_app} label="Installation">
+            <span :if={@github_app.installed?} class="text-success">
+              Installed on {@github_app.account}
+            </span>
+            <span :if={!@github_app.installed?} class="text-warning">not installed yet</span>
+          </:field>
+          <:field :if={!@github_app} label="Status">No GitHub App yet</:field>
+        </.dossier_card>
+        <div :if={is_admin?(@current_user)} class="px-1 py-3 space-y-2">
+          <form
+            :if={!@github_app}
+            action="/auth/github/app/new"
+            method="get"
+            class="flex flex-wrap gap-2 items-end"
+          >
+            <label class="text-xs">
+              Organisation login (empty: your account)
+              <input type="text" name="org" class="input input-bordered input-sm block" />
+            </label>
+            <label class="text-xs">
+              App name (unique on GitHub)
+              <input
+                type="text"
+                name="name"
+                maxlength="34"
+                class="input input-bordered input-sm block"
+              />
+            </label>
+            <button type="submit" class="btn btn-primary btn-sm">Create GitHub App</button>
+          </form>
+          <div :if={@github_app} class="flex gap-2">
+            <a
+              :if={!@github_app.installed?}
+              href={"https://github.com/apps/#{@github_app.slug}/installations/new"}
+              class="btn btn-primary btn-sm"
+            >
+              Install on GitHub
+            </a>
+            <button phx-click="check_github_installation" class="btn btn-outline btn-sm">
+              Check installation
+            </button>
+            <button
+              phx-click="remove_github_app"
+              data-confirm="Remove the GitHub App's credentials from OpsCenter? Delete the app on GitHub afterwards."
+              class="btn btn-outline btn-error btn-sm"
+            >
+              Remove GitHub App credentials
+            </button>
           </div>
         </div>
       </div>
@@ -685,6 +769,14 @@ defmodule OpsCenterWeb.SettingsLive do
 
   defp is_admin?(%{platform_role: :admin}), do: true
   defp is_admin?(_), do: false
+
+  defp refresh_github(socket) do
+    assign(socket,
+      github_app: GitHubApp.info(),
+      github_connected: GitHubProvisioner.github_connected?(),
+      github_status: GitHubToken.status()
+    )
+  end
 
   defp app_mode?(%{mode: :app}), do: true
   defp app_mode?(_), do: false

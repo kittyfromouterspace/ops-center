@@ -74,4 +74,46 @@ defmodule OpsCenterWeb.GitHubSettingsTest do
     assert html =~ "via GitHub App"
     refute html =~ "GitHub refuses the token"
   end
+
+  describe "GitHub App setup (B-5294)" do
+    test "without an app: the form to create one", %{conn: conn} do
+      html = github_tab(conn)
+      assert html =~ "Create GitHub App"
+      assert html =~ ~s(action="/auth/github/app/new")
+      assert html =~ ~s(name="org")
+    end
+
+    test "with an app: what it is, check installation, remove", %{conn: conn} do
+      key = :public_key.generate_key({:rsa, 2048, 65_537})
+      pem = :public_key.pem_encode([:public_key.pem_entry_encode(:RSAPrivateKey, key)])
+
+      for {k, v} <- [
+            {"app_id", "4242"},
+            {"app_private_key", pem},
+            {"app_slug", "opscenter-test"},
+            {"app_owner", "acme-corp"}
+          ],
+          do: :ok = Secret.set_secret("github", k, v, "test", authorize?: false)
+
+      Req.Test.stub(
+        @stub,
+        &Req.Test.json(&1, [
+          %{"id" => 777, "app_id" => 4242, "account" => %{"login" => "acme-corp"}}
+        ])
+      )
+
+      {:ok, view, _} = conn |> log_in_user_confirmed(create_admin()) |> live("/settings")
+      html = view |> element("button", "GITHUB") |> render_click()
+
+      assert html =~ "opscenter-test"
+      assert html =~ "not installed yet"
+      refute html =~ "Create GitHub App"
+
+      html = view |> element("button", "Check installation") |> render_click()
+      assert html =~ "Installed on acme-corp"
+
+      view |> element("button", "Remove GitHub App credentials") |> render_click()
+      assert OpsCenter.Infrastructure.GitHubApp.info() == nil
+    end
+  end
 end
