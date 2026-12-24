@@ -2,7 +2,7 @@
 # Count matches straight from the stub (not through the role under test).
 - name: Count {{ filter }}
   ansible.builtin.uri:
-    url: "http://127.0.0.1:18766/select/logsql/query"
+    url: "http://{{ victorialogs_store_listen }}/select/logsql/query"
     method: POST
     body_format: form-urlencoded
     body: {query: "{{ filter }} | stats count() n"}
