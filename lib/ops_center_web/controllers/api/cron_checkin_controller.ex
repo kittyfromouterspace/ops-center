@@ -81,11 +81,13 @@ defmodule OpsCenterWeb.Api.CronCheckinController do
   end
 
   defp find_cron(slug, name) when is_binary(name) do
+    # authz: caller holds this project's runtime_heartbeat grant with :heartbeat_write (checked above); slug comes from the grant, never from the request
     with {:ok, %Project{id: pid}} <-
            Project |> Ash.Query.filter(slug == ^slug) |> Ash.read_one(authorize?: false),
          {:ok, %Cron{kind: :checkin} = cron} <-
            Cron
            |> Ash.Query.filter(project_id == ^pid and name == ^name)
+           # authz: caller holds this project's runtime_heartbeat grant with :heartbeat_write (checked above); slug comes from the grant, never from the request
            |> Ash.read_one(authorize?: false) do
       {:ok, cron}
     else
