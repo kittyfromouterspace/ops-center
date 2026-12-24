@@ -37,15 +37,22 @@ defmodule OpsCenterWeb.MissionLive.ProcessesComponent do
 
     message =
       ProcessControl
-      |> Ash.ActionInput.for_action(action, %{project: socket.assigns.project.slug, process: name},
+      |> Ash.ActionInput.for_action(
+        action,
+        %{project: socket.assigns.project.slug, process: name},
         actor: socket.assigns.current_user,
         authorize?: true
       )
       |> Ash.run_action()
       |> case do
-        {:ok, msg} -> {:info, msg}
-        {:error, %Ash.Error.Forbidden{}} -> {:error, "Only admins can change background processes."}
-        {:error, err} -> {:error, Exception.message(err)}
+        {:ok, msg} ->
+          {:info, msg}
+
+        {:error, %Ash.Error.Forbidden{}} ->
+          {:error, "Only admins can change background processes."}
+
+        {:error, err} ->
+          {:error, Exception.message(err)}
       end
 
     {:noreply, assign(socket, message: message, rows: load_rows(socket.assigns.project))}
@@ -106,8 +113,7 @@ defmodule OpsCenterWeb.MissionLive.ProcessesComponent do
               <td class="font-mono text-xs">{row.process.name}</td>
               <td class="font-mono text-xs break-all">{Enum.join(row.process.argv, " ")}</td>
               <td class="text-xs">
-                {row.process.processes}x
-                {if row.process.replicas == :one,
+                {row.process.processes}x {if row.process.replicas == :one,
                   do: "on one replica (#{row.process.assigned_server || "unplaced"})",
                   else: "per replica"}
                 <span :if={row.process.paused} class="badge badge-sm">PAUSED</span>
