@@ -67,8 +67,20 @@ release.
      It opens 33061 (Group Replication), 26379 (Sentinel) and 8011 between
      hosts, and on the db voter also 3307 and 6380. Guests cannot reach
      them.
-  3. Plan a quiet minute: MySQL writes stop between the old primary's
-     restart and the group's creation, and Redis restarts once per host.
+  3. Plan a quiet few minutes. MySQL writes stop between the old primary's
+     restart and the group's creation. Redis writes are refused
+     (`NOREPLICAS`, and `opscenter-dbcheck` answers 503) whenever the
+     master has no replica connected: briefly while the old primary
+     restarts, and for up to about a minute while the second compute host
+     restarts (only one Sentinel runs then, so its Redis waits 30 s for a
+     quorum, starts on its own data and is re-pointed by the play). That is
+     the fencing working, not a fault; sessions and queues see errors
+     meanwhile. Once the db voter has joined, a single restart no longer
+     pauses writes.
+  4. If you ever failed Redis over by hand, nothing to do: the first
+     Sentinel is seeded with whichever instance is a master with a replica
+     connected, never from the inventory. The play stops if it finds none
+     or more than one.
 
   Then run `site.yml --tags mariadb,redis` **without `--limit`** (the group
   play needs every member). It installs Podman on the db voter, converts the

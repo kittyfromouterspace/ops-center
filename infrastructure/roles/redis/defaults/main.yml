@@ -58,9 +58,6 @@ redis_sentinel_failover_timeout_ms: 60000
 # Sentinels that must agree, for a failover and for the start wrapper to
 # follow a master: a majority of the members.
 redis_sentinel_quorum: "{{ ((redis_members | length) // 2) + 1 }}"
-# The master named in a NEW Sentinel's config when no Sentinel quorum
-# answers yet (the first rollout). Never used once the Sentinels run.
-redis_bootstrap_host: "{{ groups['compute'] | first }}"
 # Never promote a member that is not a compute host.
 redis_replica_priority: "{{ 100 if inventory_hostname in groups['compute'] else 0 }}"
 # Fencing: a master with fewer good replicas than this refuses writes, so a

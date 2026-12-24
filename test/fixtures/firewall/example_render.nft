@@ -203,6 +203,12 @@ table inet filter {
         ip saddr { 10.80.0.0/16, 127.0.0.1, 172.20.1.0/24 } tcp dport 3307 accept
         ip saddr { 10.80.0.0/16, 127.0.0.1, 172.20.1.0/24 } tcp dport 6379 accept
         ip saddr { 10.80.0.0/16, 127.0.0.1, 172.20.1.0/24 } tcp dport 6380 accept
+
+        # B-31 failover plumbing, between hosts only: MySQL Group Replication
+        # (XCom), Redis Sentinel, and opscenter-dbcheck (HAProxy's primary
+        # check). Guests never reach these (see the forward chain).
+        # Fleet hosts only (like Patroni's raft and REST ports).
+        ip saddr { 10.80.1.1, 10.80.2.1, 10.80.3.1, 127.0.0.1 } tcp dport { 33061, 26379, 8011 } accept
     }
 
     chain forward {
@@ -259,6 +265,12 @@ table inet filter {
         # traffic (172.20.N.x) is untouched.
         iifname "fc-bridge" oifname "wg0" ip daddr 10.80.0.0/16 tcp dport { 4369, 9200-9210 } meta mark & 0x00001000 == 0x00001000 counter accept comment "b2714-rpc-guest-mesh"
         iifname "fc-bridge" oifname "wg0" ip daddr 10.80.0.0/16 tcp dport { 4369, 9200-9210 } counter drop comment "b2714-other-guest-mesh"
+        # B-31: a guest leaving via wg0 is masqueraded as this host, which the
+        # peers' input chains trust; keep guests off the failover ports.
+        iifname "fc-bridge" oifname "wg0" ip daddr 10.80.0.0/16 tcp dport { 33061, 26379, 8011 } counter drop comment "b31-guest-failover-ports"
+        # The db voter's MySQL and Redis are group members only; guests use
+        # their own host's HAProxy frontends.
+        iifname "fc-bridge" oifname "wg0" ip daddr { 10.80.3.1 } tcp dport { 3307, 6380 } counter drop comment "b31-guest-voter-db"
 
         # Allow WireGuard ↔ fc-bridge (cross-server VM traffic)
         iifname "wg0" oifname "fc-bridge" accept
