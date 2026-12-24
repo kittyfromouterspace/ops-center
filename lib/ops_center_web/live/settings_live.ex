@@ -632,14 +632,15 @@ defmodule OpsCenterWeb.SettingsLive do
       addons: Addons.all(),
       addon_status: Addons.status(),
       # B-14: the edge project is picked, not typed (a typo mounted a 503).
-      project_slugs: project_slugs(),
+      project_slugs: project_slugs(socket.assigns[:current_user]),
       addon_form: socket.assigns[:addon_form] || to_form(%{}, as: :addon)
     )
   end
 
-  defp project_slugs do
+  # Read as the admin on the page: the select offers what they may see.
+  defp project_slugs(actor) do
     OpsCenter.Domain.Project
-    |> Ash.read!(authorize?: false)
+    |> Ash.read!(actor: actor)
     |> Enum.map(& &1.slug)
     |> Enum.sort()
   rescue
