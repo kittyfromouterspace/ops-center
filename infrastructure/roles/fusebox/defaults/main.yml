@@ -98,3 +98,9 @@ fusebox_outbound_allowlist: []
 # Internal ranges skipped by the check (mesh + guest bridges). Empty = agent
 # default (guest bridge /16 only).
 fusebox_outbound_internal_cidrs: []
+
+# B-39: this host's own internal-API credential, from the operator's secret
+# store keyed by host (vault_host_grants: {server1: "...", ...}). Empty = keep
+# using the shared bearer. Register its SHA-256 in OpsCenter first
+# (register_host_grant MCP tool), then run this role.
+fusebox_host_grant: "{{ (vault_host_grants | default({}))[inventory_hostname] | default('') }}"
