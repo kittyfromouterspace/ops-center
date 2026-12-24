@@ -428,8 +428,8 @@ defmodule OpsCenter.Domain.FleetControl do
           "Remove OpsCenter deploy keys other than the current one (after a rotation, once a build has used the new key)."
 
       argument :webhook, :boolean,
-        default: true,
-        description: "Also ensure the push webhook (builds start on pushes to the project's branch)."
+        description:
+          "Also ensure a per-repo push webhook (builds start on pushes to the project's branch). Default: yes, unless the GitHub App's webhook delivers pushes (B-5295)."
 
       run fn input, _context -> setup_github(input.arguments) end
     end
@@ -882,11 +882,12 @@ defmodule OpsCenter.Domain.FleetControl do
 
   defp setup_github(args) do
     with {:ok, project} <- fetch_project(args.project) do
-      opts = [
-        rotate_key: Map.get(args, :rotate_key, false),
-        prune_previous: Map.get(args, :prune_previous, false),
-        webhook: Map.get(args, :webhook, true)
-      ]
+      # B-5295: no explicit choice leaves it to setup/2 (app webhook or not)
+      opts =
+        then(
+          [rotate_key: Map.get(args, :rotate_key, false), prune_previous: Map.get(args, :prune_previous, false)],
+          &if(is_nil(Map.get(args, :webhook)), do: &1, else: &1 ++ [webhook: args.webhook])
+        )
 
       case OpsCenter.Infrastructure.GitHubProvisioner.setup(project, opts) do
         {:ok, result} ->
@@ -934,6 +935,7 @@ defmodule OpsCenter.Domain.FleetControl do
 
   defp verb_id({verb, id}), do: "#{verb} (#{id})"
   defp verb_id(:skipped), do: "skipped"
+  defp verb_id(:app), do: "delivered by the GitHub App (no per-repo hook)"
 
   defp binding_line(:ok), do: nil
 

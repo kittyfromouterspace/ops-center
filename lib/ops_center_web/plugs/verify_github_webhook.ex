@@ -10,9 +10,15 @@ defmodule OpsCenterWeb.Plugs.VerifyGitHubWebhook do
   2. If that fails, parses the payload to find the repository, looks up the
      project, and tries the project's stored webhook secret
   3. On success, assigns :webhook_project if verified via a project secret
+
+  B-5295: between 1 and 2, the GitHub App's webhook secret
+  (`github/app_webhook_secret`, stored by the manifest flow) is tried; a
+  delivery it verifies is marked `:github_app_delivery`.
   """
 
   import Plug.Conn
+
+  alias OpsCenter.Domain.Secret
 
   require Logger
 
@@ -24,11 +30,17 @@ defmodule OpsCenterWeb.Plugs.VerifyGitHubWebhook do
     case get_req_header(conn, "x-hub-signature-256") do
       [signature] ->
         # Try global secret first
-        if Enum.any?(global_secrets(), &verify_with_secret(raw_body, signature, &1)) do
-          conn
-        else
-          # Try per-project secret
-          verify_per_project(conn, raw_body, signature)
+        cond do
+          Enum.any?(global_secrets(), &verify_with_secret(raw_body, signature, &1)) ->
+            conn
+
+          # B-5295: the GitHub App's webhook covers every repo it is installed on
+          verify_with_secret(raw_body, signature, app_webhook_secret()) ->
+            assign(conn, :github_app_delivery, true)
+
+          true ->
+            # Try per-project secret
+            verify_per_project(conn, raw_body, signature)
         end
 
       [] ->
@@ -98,6 +110,25 @@ defmodule OpsCenterWeb.Plugs.VerifyGitHubWebhook do
 
   def global_secrets(_), do: []
 
+  defp app_webhook_secret do
+    case Secret.get_by_service_and_key("github", "app_webhook_secret",
+           # authz: HMAC verification itself; runs before any actor exists
+           authorize?: false,
+           not_found_error?: false
+         ) do
+      {:ok, %{encrypted_value: encrypted, is_active: true}} when not is_nil(encrypted) ->
+        case OpsCenter.Vault.decrypt(encrypted) do
+          {:ok, value} when is_binary(value) -> value
+          _ -> nil
+        end
+
+      _ ->
+        nil
+    end
+  rescue
+    _ -> nil
+  end
+
   # B-24: shared with the controller; matches git@ and https repo URLs too.
   defp find_project_by_repo(repo_full_name) do
     case OpsCenter.Infrastructure.GitHubProvisioner.project_for_repo(repo_full_name) do
@@ -107,7 +138,7 @@ defmodule OpsCenterWeb.Plugs.VerifyGitHubWebhook do
   end
 
   defp load_project_webhook_secret(project_slug) do
-    case OpsCenter.Domain.Secret.get_by_service_and_key(
+    case Secret.get_by_service_and_key(
            project_slug,
            "github_webhook_secret",
            # authz: HMAC verification itself; runs before any actor exists
