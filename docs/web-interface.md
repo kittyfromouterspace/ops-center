@@ -186,7 +186,7 @@ Alert visibility (B-2316): `admin` and `user` see every alert; a `mission_user` 
 
 **Settings** (`/settings`) — System configuration:
 - Add-ons: register, enable/disable, check and remove add-ons, and see their health (see [addons.md](addons.md))
-- GitHub OAuth integration
+- GitHub: the GitHub App (create it from a manifest, check its installation, remove it; see [github-app.md](github-app.md)) or an OAuth connection, and whether GitHub still accepts the credential
 - Consul/Prometheus/Ansible connection settings
 - Notification preferences
 
@@ -209,7 +209,7 @@ Alert visibility (B-2316): `admin` and `user` see every alert; a `mission_user` 
 
 | Method | Path | Purpose | Auth |
 |--------|------|---------|------|
-| POST | `/api/webhooks/github` | GitHub push events | HMAC-SHA256 signature |
+| POST | `/api/webhooks/github` | GitHub push and GitHub App installation events | HMAC-SHA256 signature (global, GitHub App or per-project secret) |
 | POST | `/api/webhooks/deploy` | Generic deploy trigger | Bearer token (admin) |
 
 ### Internal API (`/api/internal/*`)
