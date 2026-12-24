@@ -25,3 +25,14 @@ on a branch that happens to look like a version is still polled.
 - a system project on `v1.2.3` is not polled, and the log reports 0 failed;
 - a project on `main` is still polled;
 - a non-system project whose branch looks like `v1.2.3` is still polled.
+
+## Decisions during the build
+
+- The signal is `system: true` plus the channel's own tag form
+  (`Versions.parse/1`), filtered after the read in `release_pinned?/1`
+  rather than as an Ash filter, so the tag definition stays in one module.
+  The project row has no separate "pinned by the channel" flag;
+  `:adopt_as_system` (the action the pin uses) is what sets `system`.
+- The log line's count now leaves the skipped projects out ("checked 1
+  project(s)"), so a clean run on a release-channel install reads
+  `0 failed` and logs at info.
