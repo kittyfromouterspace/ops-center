@@ -44,6 +44,23 @@ No database migrations. The Elixir libraries stay at v1.1.0.
   It needs a builder from v1.1.10 or later: an older builder ignores
   `verify_tag`, and the channel refuses its builds as unverified.
 
+## Next release
+
+- **Hosts can have their own internal-API credential (B-39).** Nothing changes
+  until you act; the shared `INTERNAL_API_TOKEN` keeps working. To move a host
+  off it:
+  1. Generate a random token per host and keep it in your secret store (the
+     Ansible vault, keyed by host).
+  2. Register its SHA-256 (never the token) with the `register_host_grant`
+     MCP tool, or with
+     `bin/ops_center eval 'OpsCenter.Release.register_host_grant("<server>", "<sha256>")'`.
+  3. Once the host side ships, the host role delivers it.
+  4. Each remaining shared-bearer caller is logged once an hour per route
+     and address as `internal shared bearer used route=… ip=…`. When that
+     log is quiet, set `INTERNAL_API_SHARED_BEARER=refuse`.
+  A host grant only works for its own server on the routes that name one
+  (host facts, watched units, network pools, artifact inventory).
+
 ## v1.1.39
 
 Upgrade core, ops-center-host and ops-center-builder together (the release
@@ -98,21 +115,6 @@ channel does this).
   facts, watched units, security events, the artifact inventory and
   telemetry try local ops_center VMs, then peers over the mesh, then the
   configured public URLs (the heartbeat pump's order). No config change.
-
-- **Hosts can have their own internal-API credential (B-39).** Nothing changes
-  until you act; the shared `INTERNAL_API_TOKEN` keeps working. To move a host
-  off it:
-  1. Generate a random token per host and keep it in your secret store (the
-     Ansible vault, keyed by host).
-  2. Register its SHA-256 (never the token) with the `register_host_grant`
-     MCP tool, or with
-     `bin/ops_center eval 'OpsCenter.Release.register_host_grant("<server>", "<sha256>")'`.
-  3. Once the host side ships, the host role delivers it.
-  4. Each remaining shared-bearer caller is logged once an hour per route
-     and address as `internal shared bearer used route=… ip=…`. When that
-     log is quiet, set `INTERNAL_API_SHARED_BEARER=refuse`.
-  A host grant only works for its own server on the routes that name one
-  (host facts, watched units, network pools, artifact inventory).
 
 - **cron.yml declares command and check-in crons (B-55).** File entries may
   carry `command`, `grace_s` and `alert_on_skip`; a command entry without a
