@@ -136,6 +136,15 @@ check("mesh POST failover is 404", post(mesh, "/redis/failover") == 404)
 check("mesh POST did nothing", len(sent) == before)
 check("loopback POST failover is 200", post(local, "/redis/failover") == 200)
 
+# --- listeners: a wildcard listen keeps only the read-only one --------------
+l = dbc.listeners({"listen": "10.0.0.1", "port": 8011})
+check("mesh + loopback", [(a, h.loopback) for a, h in l] == [("127.0.0.1", True), ("10.0.0.1", False)])
+for wild in ("0.0.0.0", "::", ""):
+    l = dbc.listeners({"listen": wild, "port": 8011})
+    check("wildcard %r: one read-only listener" % wild, [(a, h.loopback) for a, h in l] == [(wild, False)])
+l = dbc.listeners({"listen": "127.0.0.1", "port": 8011})
+check("loopback only", [(a, h.loopback) for a, h in l] == [("127.0.0.1", True)])
+
 if failures:
     print("FAILED: " + "; ".join(failures))
     sys.exit(1)

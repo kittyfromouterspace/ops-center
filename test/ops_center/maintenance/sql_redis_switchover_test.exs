@@ -73,7 +73,7 @@ defmodule OpsCenter.Maintenance.SqlRedisSwitchoverTest do
     end
 
     test "a known group with no readable facts is refused, not skipped" do
-      facts = %{"server1" => {:error, :no_agent_support}, "server2" => {:error, :not_running}}
+      facts = %{"server1" => {:error, :timeout}, "server2" => {:error, :not_running}}
 
       assert {:refuse, "mysql_facts_unreadable", detail} =
                S.fence_decision(facts, true, @quorum, 3)
@@ -85,6 +85,21 @@ defmodule OpsCenter.Maintenance.SqlRedisSwitchoverTest do
       facts = Map.put(healthy(), "server4", {:error, :no_agent_support})
       assert {:refuse, "host_agent_outdated", detail} = S.fence_decision(facts, true, @quorum, 3)
       assert detail =~ "server4"
+    end
+
+    test "an outdated agent is named even where no host reports MySQL or Redis (Redis-only fleets mid-upgrade)" do
+      facts = %{
+        "server1" => {:error, :no_agent_support},
+        "server2" => {:error, :no_agent_support}
+      }
+
+      assert {:refuse, "host_agent_outdated", detail} =
+               S.fence_decision(facts, false, {:error, :no_redis}, 0)
+
+      assert detail =~ "server1, server2"
+
+      assert {:refuse, "host_agent_outdated", _} =
+               S.fence_decision(facts, true, {:error, :no_redis}, 0)
     end
 
     test "a Redis replica with its link down" do
@@ -127,6 +142,26 @@ defmodule OpsCenter.Maintenance.SqlRedisSwitchoverTest do
                S.fence_decision(healthy(), true, no_quorum, 3)
 
       assert detail =~ "NOQUORUM"
+    end
+  end
+
+  describe "guard_rpc/1" do
+    test "a remote exit is an error, never a crash of the wave" do
+      assert {:error, {:exit, _}} = S.guard_rpc(fn -> exit({:exception, :boom}) end)
+    end
+
+    test "a missing module on the host is :no_agent_support" do
+      assert {:error, :no_agent_support} =
+               S.guard_rpc(fn -> :erlang.error({:exception, :undef, []}) end)
+    end
+
+    test "a lost node is an error" do
+      assert {:error, {:erpc, :noconnection}} =
+               S.guard_rpc(fn -> :erlang.error({:erpc, :noconnection}) end)
+    end
+
+    test "an answer passes through" do
+      assert {:ok, %{}} = S.guard_rpc(fn -> {:ok, %{}} end)
     end
   end
 

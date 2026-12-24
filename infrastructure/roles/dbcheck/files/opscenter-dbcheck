@@ -307,6 +307,25 @@ def serve(address, port, handler):
     return server
 
 
+WILDCARDS = ("", "0.0.0.0", "::")
+
+
+def listeners(cfg):
+    """(address, handler) pairs to serve.
+
+    The loopback one takes actions; the mesh one only reads. A wildcard listen
+    already covers loopback, and binding 127.0.0.1 next to it fails, so it is
+    served alone and read-only: HAProxy keeps its checks, and reboot waves get
+    404 on the actions and refuse instead of acting (B-47).
+    """
+    listen = cfg["listen"]
+    if listen in WILDCARDS:
+        return [(listen, Handler)]
+    if listen == "127.0.0.1":
+        return [("127.0.0.1", LoopbackHandler)]
+    return [("127.0.0.1", LoopbackHandler), (listen, Handler)]
+
+
 def main():
     with open(CONFIG_PATH) as fh:
         cfg = json.load(fh)
@@ -317,13 +336,12 @@ def main():
         else:
             state.pop(name)
     port = int(cfg["port"])
-    # B-47: the host agent's listener; the mesh one stays read-only.
-    local = serve("127.0.0.1", port, LoopbackHandler)
-    threading.Thread(target=local.serve_forever, daemon=True).start()
-    if cfg["listen"] != "127.0.0.1":
-        serve(cfg["listen"], port, Handler).serve_forever()
-    else:
-        threading.Event().wait()
+    if cfg["listen"] in WILDCARDS:
+        print("opscenter-dbcheck: wildcard listen, actions disabled", file=sys.stderr)
+    servers = [serve(addr, port, handler) for addr, handler in listeners(cfg)]
+    for server in servers[1:]:
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+    servers[0].serve_forever()
 
 
 if __name__ == "__main__":

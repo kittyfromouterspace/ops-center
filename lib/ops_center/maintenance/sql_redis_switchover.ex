@@ -28,7 +28,6 @@ defmodule OpsCenter.Maintenance.SqlRedisSwitchover do
   alias OpsCenter.Infrastructure.MariaDBAdmin
 
   @verify_timeout_ms 30_000
-  # --- the wave's entry points --------------------------------------------------
   @poll_ms 1_000
   @rpc_timeout_ms 75_000
 
@@ -57,8 +56,6 @@ defmodule OpsCenter.Maintenance.SqlRedisSwitchover do
     end
   end
 
-  # --- pure decisions -------------------------------------------------------------
-
   @doc "After the reboot: `:ok` once every member is back, else `{:pending, detail}`."
   @spec rejoined?(String.t()) :: :ok | {:pending, String.t()}
   def rejoined?(server) do
@@ -82,8 +79,11 @@ defmodule OpsCenter.Maintenance.SqlRedisSwitchover do
     mysql = reporters(facts, "mysql")
     redis = reporters(facts, "redis")
 
-    with :ok <- mysql_readable(facts, mysql, group?),
-         :ok <- agents_current(facts, group? or redis != []),
+    # An outdated agent hides what its host runs, so it is named first, on any
+    # fleet: a Sentinel-only fleet whose agents all predate DbCheck reports no
+    # Redis at all and would otherwise pass.
+    with :ok <- agents_current(facts),
+         :ok <- mysql_readable(facts, mysql, group?),
          :ok <- mysql_whole(mysql, floor, "mysql_majority_at_risk"),
          :ok <- redis_whole(redis, max(floor, redis_expected(quorum)), :fence) do
       sentinel_quorum(redis, quorum)
@@ -101,7 +101,6 @@ defmodule OpsCenter.Maintenance.SqlRedisSwitchover do
     end)
     |> Enum.sort_by(fn {name, m} -> {-weight(m), name} end)
     |> case do
-      # --- MySQL -----------------------------------------------------------------------
       [{name, _} | _] ->
         {:ok, name}
 
@@ -125,9 +124,7 @@ defmodule OpsCenter.Maintenance.SqlRedisSwitchover do
 
   defp mysql_readable(_facts, _mysql, _group?), do: :ok
 
-  defp agents_current(_facts, false), do: :ok
-
-  defp agents_current(facts, true) do
+  defp agents_current(facts) do
     case for({name, {:error, :no_agent_support}} <- facts, do: name) do
       [] ->
         :ok
@@ -141,7 +138,6 @@ defmodule OpsCenter.Maintenance.SqlRedisSwitchover do
   defp mysql_whole([], _floor, _code), do: :ok
 
   defp mysql_whole(mysql, floor, code) do
-    # --- Redis -----------------------------------------------------------------------
     expected =
       mysql
       |> Enum.flat_map(fn {_, m} -> [int(m["members"]), int(m["configured_members"])] end)
@@ -191,7 +187,6 @@ defmodule OpsCenter.Maintenance.SqlRedisSwitchover do
           refusal_or_pending(mode_code(mode, "redis_replicas_at_risk"), detail)
         end
 
-      # --- the switches -----------------------------------------------------------------
       other ->
         names = Enum.map_join(other, ", ", &elem(&1, 0))
 
@@ -278,7 +273,6 @@ defmodule OpsCenter.Maintenance.SqlRedisSwitchover do
   defp do_await(done?, deadline, code, detail) do
     cond do
       done?.(facts_fun().()) ->
-        # --- facts ---------------------------------------------------------------------------
         :ok
 
       System.monotonic_time(:millisecond) >= deadline ->
@@ -363,14 +357,21 @@ defmodule OpsCenter.Maintenance.SqlRedisSwitchover do
     end
   end
 
-  defp rpc(node, action) do
-    :erpc.call(node, Fusebox.DbCheck, action, [], @rpc_timeout_ms)
+  defp rpc(node, action), do: guard_rpc(fn -> :erpc.call(node, Fusebox.DbCheck, action, [], @rpc_timeout_ms) end)
+
+  @doc false
+  # Every way an RPC can fail becomes `{:error, _}`: the wave aborts with a code
+  # instead of crashing mid-switch.
+  def guard_rpc(fun) do
+    fun.()
   rescue
     e in ErlangError ->
       case e.original do
         {:exception, :undef, _} -> {:error, :no_agent_support}
         other -> {:error, other}
       end
+  catch
+    :exit, reason -> {:error, {:exit, reason}}
   end
 
   @doc false
