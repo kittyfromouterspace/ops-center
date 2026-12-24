@@ -793,8 +793,8 @@ defmodule OpsCenter.ControlPlane.Reconciler.Loop do
   # deploy's reload churn, a lying swap gate); this bound would have contained all
   # three.
   #
-  # Nothing existing constrains it. `invoke_actuator/2`'s
-  # `pg_try_advisory_xact_lock` is keyed per (project, server, placement), so it
+  # Nothing existing constrains it. `invoke_actuator/2`'s actuation lease
+  # (B-5299; an advisory lock before) is keyed per (project, server, placement), so it
   # serialises ONE placement's dispatches and says nothing about a fan-out across
   # six different projects on one host — it is not a rate limit and was never
   # intended as one. The B-731 failure backoff is per-key too, and only engages on
@@ -1507,8 +1507,21 @@ defmodule OpsCenter.ControlPlane.Reconciler.Loop do
     end
   end
 
+  # B-5299: an actuator RPC timeout is the most expensive failure there is. The
+  # Loop is serial, so each one has already held every other project for the
+  # whole RPC budget (up to 300 s): three in a row kept fusebox's rollout waiting
+  # behind another project's slow apply_config on 2026-12-23 and 2026-12-24.
+  # Back it off after the first, so the next pass serves everyone else first.
+  # `rpc_call/5` turns `{:badrpc, :timeout}` into `{:error, :timeout}`, which
+  # SwapBook records as exactly ":timeout".
+  @timeout_error ":timeout"
+
   defp backoff_after(err) do
-    if self_resolving?(err), do: @self_resolving_backoff_after, else: @backoff_after
+    cond do
+      err == @timeout_error -> 1
+      self_resolving?(err) -> @self_resolving_backoff_after
+      true -> @backoff_after
+    end
   end
 
   defp self_resolving?(err) do
@@ -1680,8 +1693,8 @@ defmodule OpsCenter.ControlPlane.Reconciler.Loop do
 
   # B-1462 steps 1–2: dispatch through the shared Reconciler.Dispatch
   # boundary (verbatim extraction of this module's former
-  # invoke_actuator/2 — same placement-scoped pg_try_advisory_xact_lock
-  # fence, same ensure_attempt_open-before-fence ordering, same
+  # invoke_actuator/2 — same placement-scoped fence (a row lease since
+  # B-5299), same ensure_attempt_open-before-fence ordering, same
   # catch-everything branches). The fallback worker now contends on the
   # SAME fence instead of dispatching unlocked.
   defp invoke_actuator(action, ctx), do: dispatch_outcome(Dispatch.dispatch(action, ctx, via: "loop"))

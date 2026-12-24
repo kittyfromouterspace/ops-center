@@ -16,8 +16,8 @@ defmodule OpsCenter.Jobs.SwapReapWorker do
   deploy. Real, but not the headline.
 
   **The headline is that the reap was a blocking RPC inside the actuation
-  transaction.** `Reconciler.Loop.invoke_actuator/2` wraps every dispatch in
-  a `Repo.transaction` holding `pg_try_advisory_xact_lock` and a pooled
+  transaction.** `Reconciler.Loop.invoke_actuator/2` wrapped every dispatch in
+  a `Repo.transaction` holding `pg_try_advisory_xact_lock` (until B-5299) and a pooled
   connection, bounded at 180s, and `Actuators.Fusebox.swap_reap/2` is a
   30s-timeout `:rpc.call` inside it. Of those 292 dispatches **14 failed and
   50 were retried on a later tick** — a failure-prone, connection-holding
