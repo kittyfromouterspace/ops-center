@@ -23,7 +23,10 @@ defmodule OpsCenter.Domain.CronRun do
     :timeout,
     :no_replica,
     :skipped_overlap,
-    :skipped_missed
+    :skipped_missed,
+    # B-44: a command run stopped because its VM was stopped (a deploy). Final:
+    # never retried, never run again on another VM.
+    :interrupted
   ]
 
   def statuses, do: @statuses
@@ -78,6 +81,7 @@ defmodule OpsCenter.Domain.CronRun do
         :replica,
         :server_name,
         :http_status,
+        :exit_code,
         :error,
         :attempts
       ]
@@ -140,6 +144,11 @@ defmodule OpsCenter.Domain.CronRun do
 
     attribute :server_name, :string, public?: true
     attribute :http_status, :integer, public?: true
+
+    attribute :exit_code, :integer do
+      public? true
+      description "B-44: the command's exit code (command crons only)."
+    end
 
     attribute :error, :string do
       public? true

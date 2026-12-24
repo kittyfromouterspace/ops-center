@@ -235,7 +235,8 @@ defmodule OpsCenter.Infrastructure.HAProxyConfigSync do
 
   defp read_non_public_crons do
     OpsCenter.Domain.Cron
-    |> Ash.Query.filter(public == false)
+    # B-44: command crons have no path, so nothing to refuse at the edge.
+    |> Ash.Query.filter(public == false and kind == :http)
     |> Ash.Query.load(:project)
     |> Ash.read!(authorize?: false)
   end

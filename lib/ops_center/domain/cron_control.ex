@@ -30,6 +30,9 @@ defmodule OpsCenter.Domain.CronControl do
   require Ash.Query
 
   @optional [
+    :kind,
+    :path,
+    :command,
     :timezone,
     :method,
     :secret_env,
@@ -68,7 +71,7 @@ defmodule OpsCenter.Domain.CronControl do
     end
 
     action :set_cron, :string do
-      description "Create or update a project cron by name (kind http). Optional fields keep their current value on update."
+      description "Create or update a project cron by name. kind http (default) calls a path on the app; kind command runs a declared argv in one VM as the app's run user. Optional fields keep their current value on update."
       argument :project, :string, allow_nil?: false
       argument :name, :string, allow_nil?: false
 
@@ -76,9 +79,15 @@ defmodule OpsCenter.Domain.CronControl do
         allow_nil?: false,
         description: "Cron expression, e.g. */10 * * * *."
 
-      argument :path, :string,
-        allow_nil?: false,
-        description: "Path on the app, e.g. /api/cron/cleanup."
+      argument :kind, :string,
+        constraints: [match: ~r/\A(http|command)\z/],
+        description: "http (default) or command."
+
+      argument :path, :string, description: "Kind http: path on the app, e.g. /api/cron/cleanup."
+
+      argument :command, {:array, :string},
+        description:
+          ~s(Kind command: the argv, e.g. ["php", "artisan", "schedule:run"]. A list, never a shell string; runs in /opt/app as the app's run user, output discarded.)
 
       argument :timezone, :string, description: "IANA zone, default Etc/UTC."
       argument :method, :string, constraints: [match: ~r/\A(get|post)\z/i]
@@ -162,13 +171,10 @@ defmodule OpsCenter.Domain.CronControl do
     with {:ok, p} <- project(args.project),
          existing = find(p, args.name),
          attrs = attrs(args, existing),
-         :ok <- edge_deniable(args.path, Map.get(attrs, :public, false)) do
-      audited(p, :cron_set, "cron #{args.name}: #{args.schedule} #{args.path}", actor, fn ->
+         :ok <- edge_deniable(attrs) do
+      audited(p, :cron_set, "cron #{args.name}: #{args.schedule} #{target(attrs)}", actor, fn ->
         case Cron.upsert(
-               Map.merge(
-                 %{project_id: p.id, name: args.name, schedule: args.schedule, path: args.path},
-                 attrs
-               ),
+               Map.merge(%{project_id: p.id, name: args.name, schedule: args.schedule}, attrs),
                authorize?: false
              ) do
           {:ok, c} ->
@@ -185,9 +191,13 @@ defmodule OpsCenter.Domain.CronControl do
   # B-21 review: a non-public cron must have an edge deny key, or the public
   # edge would serve it with nothing saying so. Fail closed. The domain only
   # matters for wildcards (skipped by design), so a probe host checks the path.
-  defp edge_deniable(_path, true), do: :ok
+  # Command crons have no path: nothing for the edge to refuse (B-44).
+  defp edge_deniable(%{kind: :command}), do: :ok
+  defp edge_deniable(%{public: true}), do: :ok
 
-  defp edge_deniable(path, _public) do
+  defp edge_deniable(attrs) do
+    path = Map.get(attrs, :path)
+
     if is_binary(path) and HAProxyConfigSync.cron_deny_key("probe.invalid", path),
       do: :ok,
       else:
@@ -201,10 +211,35 @@ defmodule OpsCenter.Domain.CronControl do
       for f <- @optional, v = Map.get(args, f), not is_nil(v), into: %{}, do: {f, cast(f, v)}
 
     kept = if existing, do: Map.take(existing, @optional), else: %{}
-    Map.merge(kept, given)
+    merged = Map.merge(kept, given)
+
+    # B-44: switching kind drops the other kind's target; a new command cron
+    # gets the design's longer default timeout.
+    case Map.get(merged, :kind, :http) do
+      :command ->
+        merged
+        |> Map.put(:path, nil)
+        |> Map.put_new(
+          :timeout_s,
+          if(existing && existing.kind == :command, do: existing.timeout_s, else: 300)
+        )
+
+      _ ->
+        Map.put(merged, :command, nil)
+    end
   end
 
-  defp cast(f, v) when f in [:method, :overlap, :catch_up] and is_binary(v),
+  # What a cron runs, for messages: "POST /path" or "command php artisan …".
+  defp target(%{kind: :command, command: argv}) when is_list(argv), do: "command " <> Enum.join(argv, " ")
+
+  defp target(%{kind: :command}), do: "command"
+
+  defp target(c) do
+    method = c |> Map.get(:method, :post) |> to_string() |> String.upcase()
+    "#{method} #{Map.get(c, :path)}"
+  end
+
+  defp cast(f, v) when f in [:kind, :method, :overlap, :catch_up] and is_binary(v),
     do: v |> String.downcase() |> String.to_existing_atom()
 
   defp cast(_f, v), do: v
@@ -214,11 +249,8 @@ defmodule OpsCenter.Domain.CronControl do
     next = Schedule.next_at(c, DateTime.utc_now())
 
     [
-      "#{p.slug}: cron #{c.name} #{verb}: #{c.method |> to_string() |> String.upcase()} #{c.path} on \"#{c.schedule}\" (#{c.timezone}); next run #{fmt(next)}.",
-      if(c.public,
-        do: "public: true — the public edge serves this path.",
-        else: "The public edge refuses this path from outside (public: false)."
-      ),
+      "#{p.slug}: cron #{c.name} #{verb}: #{target(Map.from_struct(c))} on \"#{c.schedule}\" (#{c.timezone}); next run #{fmt(next)}.",
+      edge_note(c),
       binding_warning(p, c),
       secret_warning(c)
     ]
@@ -226,8 +258,16 @@ defmodule OpsCenter.Domain.CronControl do
     |> Enum.join(" ")
   end
 
+  defp edge_note(%{kind: :command} = c),
+    do: "Runs in one VM as the app's run user (timeout #{c.timeout_s}s, output discarded); no edge path."
+
+  defp edge_note(%{public: true}), do: "public: true — the public edge serves this path."
+  defp edge_note(_c), do: "The public edge refuses this path from outside (public: false)."
+
   # B-21 review: the edge does not normalise `..`, so its deny rule is defence
   # in depth; the trigger secret is the real control.
+  defp secret_warning(%{kind: :command}), do: nil
+
   defp secret_warning(%{public: false, secret_env: nil}),
     do:
       "WARNING: no secret_env: the app can't tell OpsCenter's calls from anyone else's. " <>
@@ -288,7 +328,7 @@ defmodule OpsCenter.Domain.CronControl do
               |> Enum.filter(& &1)
               |> Enum.join(", ")
 
-            "- #{c.name}: #{c.method |> to_string() |> String.upcase()} #{c.path} \"#{c.schedule} #{c.timezone}\"; " <>
+            "- #{c.name}: #{target(Map.from_struct(c))} \"#{c.schedule} #{c.timezone}\"; " <>
               "next #{if c.paused, do: "(paused)", else: fmt(Schedule.next_at(c, now))}; #{last}" <>
               if(flags == "", do: "", else: " [#{flags}]")
           end)
@@ -308,6 +348,7 @@ defmodule OpsCenter.Domain.CronControl do
             Enum.map(rows, fn r ->
               "- #{fmt(r.slot_at)} #{r.trigger} #{r.status}" <>
                 if(r.http_status, do: " http=#{r.http_status}", else: "") <>
+                if(r.exit_code, do: " exit=#{r.exit_code}", else: "") <>
                 if(r.replica, do: " replica=#{r.replica}", else: "") <>
                 if(r.duration_ms, do: " #{r.duration_ms}ms", else: "") <>
                 if(r.attempts > 1, do: " attempts=#{r.attempts}", else: "") <>

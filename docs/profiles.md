@@ -155,9 +155,13 @@ same integration as the Elixir one.
 - Background processes (queue workers, schedulers) are started by
   `daemon` and kept alive by the shim itself: Fusebox supervises only
   `/run/app.pid`. Every replica runs them, so work that must happen
-  once needs a lock in a shared store (Laravel: `onOneServer()` with
-  `CACHE_STORE=redis`). The Laravel reference shim shows Horizon and
-  `schedule:work` in restart loops.
+  once needs a lock in a shared store. The Laravel reference shim shows
+  Horizon in a restart loop. Its scheduler is not in the shim: declare one
+  command cron, `php artisan schedule:run` every minute (`timeout_s: 120`,
+  `overlap: allow`; see docs/crons.md), and the control plane runs it in
+  exactly one VM. `onOneServer()` is then unnecessary but harmless;
+  `withoutOverlapping()` still needs a shared cache (`CACHE_STORE=redis`),
+  because consecutive runs can land on different VMs.
 
 Reference shims live in
 `infrastructure/firecracker_image/files/shim-examples/`. Fusebox image

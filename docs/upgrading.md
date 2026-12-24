@@ -44,6 +44,24 @@ No database migrations. The Elixir libraries stay at v1.1.0.
   It needs a builder from v1.1.10 or later: an older builder ignores
   `verify_tag`, and the channel refuses its builds as unverified.
 
+## Unreleased
+
+- **Command crons (B-44).** A cron can now run a declared command in a VM
+  (`set_cron kind: "command"`, see docs/crons.md). One migration: `crons`
+  gains `command` and `path` becomes nullable; `cron_runs` gains
+  `exit_code`.
+  - Upgrade the control plane and the host agent together, then declare
+    command crons. A host agent without `run_cron_command` is recorded as
+    "not started: host_agent_too_old" on every replica, and nothing runs.
+  - A VM stop (deploy, recycle) now first sends SIGTERM to cron commands
+    running in it and waits up to `cron_drain_grace_ms` (host agent config,
+    default 30 s). Such a run is recorded as `interrupted` and is not run
+    again.
+  - Laravel apps: the reference shim no longer starts `schedule:work`.
+    Declare one `php artisan schedule:run` command cron (every minute,
+    `timeout_s: 120`, `overlap: allow`) and remove `schedule:work` from the
+    app's own shim in the same release, or both schedulers run.
+
 ## v1.1.36
 
 No migration. Builder and host should be updated together, as with every

@@ -1,8 +1,8 @@
 # Project crons
 
-The control plane runs project crons (B-21). A cron is a row in ops_center. On each slot, the leader sends one HTTP request to one healthy replica of the project and records the result. Nothing is scheduled inside a VM, so a stopped VM, a swap or a host reboot does not stop a project's crons. It works the same for every stack: the job is an ordinary route in the app (Laravel, Next.js, Phoenix or Python).
+The control plane runs project crons (B-21). A cron is a row in ops_center. On each slot, the leader runs it in one healthy replica of the project, either as one HTTP request (kind A) or as a declared command in that VM (kind B), and records the result. Nothing is scheduled inside a VM, so a stopped VM, a swap or a host reboot does not stop a project's crons. It works the same for every stack: the job is an ordinary route in the app (Laravel, Next.js, Phoenix or Python).
 
-Design: [plans/cron-design.md](plans/cron-design.md). This page is phase 1, kind A (HTTP). Check-ins (kind C), a repository file (`.opscenter/cron.yml`) and commands in the VM (kind B) come in later phases.
+Design: [plans/cron-design.md](plans/cron-design.md). Kind A (HTTP) and kind B (commands, see [Commands in the VM](#commands-in-the-vm-kind-b)) are described here.
 
 ## Declaring a cron
 
@@ -35,6 +35,35 @@ Optional fields keep their current value when `set_cron` updates a cron.
 - **Logs:** one log line per run, with VictoriaLogs fields `component: cron`, `project`, `cron`, `cron_status`, the HTTP status and the replica. The app's response body is never stored or logged, because an app may echo personal data in it; run rows keep only the status code and the error class.
 - **Retention:** run rows are kept for 30 days (`CronRunPruner`, daily).
 
+## Commands in the VM (kind B)
+
+A command cron runs a declared argv in one VM of the project, through that server's host agent (B-44):
+
+```
+set_cron(project: "example_app", name: "scheduler", schedule: "* * * * *",
+         kind: "command", command: ["php", "artisan", "schedule:run"],
+         timeout_s: 120, overlap: "allow")
+```
+
+- **`command`**: the argv, a list of 1 to 32 strings of at most 1024 bytes each. It is never a shell string: no pipes, `&&`, variables or globbing. Control characters and single quotes are refused. To run a pipeline, ship a script in the app and declare it.
+- **Where and as whom.** In `/opt/app`, with `/etc/app.env` in the environment, as the app's own run user (`APP_RUN_USER`, exactly like the daemon; root only when the app itself runs as root). The control plane can't choose the user. Bundle secrets are not in that environment: a framework runtime that fetches them itself (the PHP and Python runtimes do, at bootstrap) needs nothing else, otherwise wrap the command in the runtime's exec helper.
+- **`timeout_s`**: default 300 for a command, max 3600. The guest runs it under `timeout -s KILL`; a killed run is recorded as `timeout`.
+- **Output is discarded** in the VM. It is never sent to the control plane, stored or logged, because a command may print personal data. Run rows keep the exit code and an error class (`exit 3`, `timeout`, `interrupted`). Log from the job through the app's logger.
+- **Failover.** The same replica choice as HTTP crons. The runner moves to the next replica only when the command did not start: the host agent is not connected, is too old to know command crons, or refused (no such VM on that host, or SSH could not open a session). Once the command started, a lost connection, an RPC timeout, a non-zero exit or a timeout is final.
+- **Deploys.** A deploy replaces the VM. Before the host stops a VM, it sends SIGTERM to every cron command running in it (its whole process group) and waits up to 30 s (`cron_drain_grace_ms` in the host agent's config) for it to end. That run is recorded as `interrupted`: not a success, never retried, and never run again on the new VM for that slot. The next slot runs on the new code.
+- **The host checks too.** The host agent validates the argv and the timeout again, single-quotes every argument, and runs only in a VM of that project at the address the control plane chose. It does not trust the control plane's checks.
+- **The public edge** is not involved: a command cron has no path.
+
+### Laravel's scheduler as one command cron
+
+One `schedule:run` per minute for the whole project, instead of `schedule:work` in every replica:
+
+- **`timeout_s: 120`**, not 60. With sub-minute tasks (`everySecond()` to `everyThirtySeconds()`), `schedule:run` keeps running until the end of the minute instead of exiting.
+- **`overlap: "allow"`.** A sub-minute run ends at :59 while the next slot starts at :00. With `skip`, that slot would be recorded as `skipped_overlap` and raise a false `CronOverrun`. Laravel keeps its own tasks from overlapping (`withoutOverlapping()`). Once per-cron skip alerts can be turned off (`alert_on_skip`), the scheduler cron can also set that.
+- **`onOneServer()`** is no longer needed, since only one VM runs the scheduler, but it is harmless. **`withoutOverlapping()`** still needs a shared cache store (`CACHE_STORE=redis`), because consecutive runs can land on different VMs.
+- **Maintenance mode:** Laravel skips tasks itself while the app is down (unless a task has `evenInMaintenanceMode()`). The platform does nothing extra.
+- **Deploys:** Laravel recommends `schedule:interrupt` after a deploy so a running `schedule:run` does not keep using old code. Here the old VM is stopped and its `schedule:run` gets SIGTERM first (see Deploys above), so no extra step is needed.
+
 ## The public edge
 
 A cron path is not served through the public edge unless the cron is `public: true` (owner decision 2026-12-23). The control plane keeps `/etc/haproxy/cron-deny.map` current on every edge over the HAProxy stats socket. Keys are `<host><path>/` for every domain of the project, and values are `cron:<slug>/<name>`. `ft_https` answers 404 when the normalised host+path of a request starts with a key. This works on both edge models (static edge and file model). The runner calls replicas directly, so the rule never blocks it.
@@ -51,7 +80,7 @@ A cron path is not served through the public edge unless the cron is `public: tr
 | Tool | Does |
 |---|---|
 | `list_crons(project)` | Schedule, next run, last run, flags |
-| `cron_runs(project, cron, limit)` | Recent runs: status, HTTP status, replica, duration, error |
+| `cron_runs(project, cron, limit)` | Recent runs: status, HTTP status or exit code, replica, duration, error |
 | `set_cron(...)` | Create or update by name |
 | `delete_cron(project, cron)` | Delete the cron and its runs |
 | `run_cron_now(project, cron)` | Queue one manual run |

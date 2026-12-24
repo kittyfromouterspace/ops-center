@@ -58,10 +58,16 @@ defmodule OpsCenter.Infrastructure.LaravelShimTest do
   test "stop ends every loop the shim starts" do
     body = File.read!(@shim)
     started = ~r/keep_running (\/run\/[\w.-]+\.pid)/ |> Regex.scan(body) |> Enum.map(&List.last/1)
-    assert length(started) >= 4
+    assert length(started) >= 3
 
     [_, stop] = String.split(body, ~r/^  stop\)$/m, parts: 2)
     for pidfile <- started, do: assert(stop =~ pidfile, "stop does not end #{pidfile}")
+  end
+
+  test "the scheduler is a command cron, not a loop in every replica (B-44)" do
+    body = File.read!(@shim)
+    refute body =~ "schedule:work"
+    assert body =~ "schedule:run"
   end
 
   describe "reference nginx.conf (B-5175)" do
