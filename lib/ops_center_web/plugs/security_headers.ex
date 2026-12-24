@@ -19,7 +19,11 @@ defmodule OpsCenterWeb.Plugs.SecurityHeaders do
     |> put_resp_header("x-permitted-cross-domain-policies", "none")
   end
 
-  defp csp do
+  @doc """
+  The policy. `form_action` adds form targets beyond 'self' for one response:
+  only the GitHub App manifest page (B-5294) posts a form to github.com.
+  """
+  def csp(form_action \\ []) do
     Enum.join(
       [
         "default-src 'self'",
@@ -30,7 +34,7 @@ defmodule OpsCenterWeb.Plugs.SecurityHeaders do
         "connect-src 'self' wss: ws:",
         "frame-ancestors 'none'",
         "base-uri 'self'",
-        "form-action 'self'"
+        Enum.join(["form-action 'self'" | form_action], " ")
       ],
       "; "
     )

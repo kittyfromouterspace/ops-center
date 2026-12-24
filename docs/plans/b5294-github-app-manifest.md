@@ -56,3 +56,24 @@ installation can repeat it without touching a secret.
 ## Out of scope
 
 The webhook (B-5295), docs and rollout (B-5296).
+
+## Decisions during the build
+
+- The app webhook is the existing `/api/webhooks/github` endpoint, not a new
+  one: B-5295 teaches its signature plug the app's webhook secret, so a push
+  is handled by the same code whether it came from a per-repo hook or the app.
+- The manifest page is a plain controller response with a button, not an
+  auto-submitting script: the CSP stays `script-src 'self'`, and only that
+  response widens `form-action` to `https://github.com`
+  (`SecurityHeaders.csp/1`).
+- `installed` takes no state. GitHub's own list of this app's installations
+  (fetched with the app's JWT) decides what can be stored, so a forged
+  `installation_id` can only pick another installation of the same app. The
+  same lookup backs *Check installation* in Settings, for an org owner who
+  installs the app without being signed in to OpsCenter.
+- A new registration forgets the installation of an earlier app.
+- `remove/0` forgets the app credentials only; the OAuth token stays.
+- The app name defaults to `OpsCenter <host>` and is cut to GitHub's 34
+  characters; it must be unique on GitHub, so Settings lets the admin choose.
+- The secrets store trims a trailing newline from the private key; the key
+  still decodes.

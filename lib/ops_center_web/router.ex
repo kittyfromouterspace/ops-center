@@ -151,6 +151,12 @@ defmodule OpsCenterWeb.Router do
     pipe_through [:browser]
     get "/start", GitHubOAuthController, :start
     get "/callback", GitHubOAuthController, :callback
+
+    # B-5294: register OpsCenter's GitHub App from a manifest and adopt its
+    # installation (admin only; the session-bound state guards `created`).
+    get "/app/new", GitHubAppController, :new
+    get "/app/created", GitHubAppController, :created
+    get "/app/installed", GitHubAppController, :installed
   end
 
   scope "/", OpsCenterWeb do
