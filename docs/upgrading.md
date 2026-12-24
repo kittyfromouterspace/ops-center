@@ -46,6 +46,25 @@ No database migrations. The Elixir libraries stay at v1.1.0.
 
 ## Next release
 
+> **First, mark every real site live (B-26).** From this release a project
+> counts as a **test site** unless it is marked live: its app gets
+> `OPS_CENTER_STAGE=test` (the runtime libraries turn that into a TEST
+> banner as they add it) and, once the `haproxy` role from this release has
+> run, every response gets `X-Robots-Tag: noindex, nofollow`.
+>
+> 1. List your projects and decide which are real, public sites.
+> 2. Mark each one: `set_project_environment(project: "<slug>", environment: "live")`.
+>    Do it before the upgrade if your current release has the tool (B-57),
+>    otherwise right after it. Platform projects need nothing.
+> 3. Only then run `--tags haproxy` (one edge at a time, `--list-tasks` and a
+>    dry run first). Until the role runs, the edge ignores the stage.
+> 4. Check: `curl -sI https://<live domain>/ | grep -i x-robots-tag` prints
+>    nothing on a live site and `noindex, nofollow` on a test site.
+>
+> Every app also restarts in place once after the upgrade, because its env
+> gains `OPS_CENTER_STAGE`.
+
+
 - **Hosts can have their own internal-API credential (B-39).** Nothing changes
   until you act; the shared `INTERNAL_API_TOKEN` keeps working. To move a host
   off it:
@@ -60,6 +79,15 @@ No database migrations. The Elixir libraries stay at v1.1.0.
      log is quiet, set `INTERNAL_API_SHARED_BEARER=refuse`.
   A host grant only works for its own server on the routes that name one
   (host facts, watched units, network pools, artifact inventory).
+
+- **Stage: test unless marked live (B-26 part B).** `OPS_CENTER_STAGE` is
+  `production` for a live or platform project and `test` otherwise, on every
+  stack, and `Project.config` can't override it. The edge's
+  `/etc/haproxy/stage-live.map` lists the live backends (`be_<slug> live`);
+  `ft_https` sends `noindex` for every other project backend
+  (`haproxy_test_noindex: true`, the default). The project page and
+  /missions show the stage: LIVE, TEST, TEST · UNMARKED or PLATFORM. The
+  banner itself comes with the runtime libraries.
 
 ## v1.1.39
 
@@ -116,32 +144,6 @@ channel does this).
   telemetry try local ops_center VMs, then peers over the mesh, then the
   configured public URLs (the heartbeat pump's order). No config change.
 
-> **First, mark every real site live (B-26).** From this release a project
-> counts as a **test site** unless it is marked live: its app gets
-> `OPS_CENTER_STAGE=test` (the runtime libraries turn that into a TEST
-> banner as they add it) and, once the `haproxy` role from this release has
-> run, every response gets `X-Robots-Tag: noindex, nofollow`.
->
-> 1. List your projects and decide which are real, public sites.
-> 2. Mark each one: `set_project_environment(project: "<slug>", environment: "live")`.
->    Do it before the upgrade if your current release has the tool (B-57),
->    otherwise right after it. Platform projects need nothing.
-> 3. Only then run `--tags haproxy` (one edge at a time, `--list-tasks` and a
->    dry run first). Until the role runs, the edge ignores the stage.
-> 4. Check: `curl -sI https://<live domain>/ | grep -i x-robots-tag` prints
->    nothing on a live site and `noindex, nofollow` on a test site.
->
-> Every app also restarts in place once after the upgrade, because its env
-> gains `OPS_CENTER_STAGE`.
-
-- **Stage: test unless marked live (B-26 part B).** `OPS_CENTER_STAGE` is
-  `production` for a live or platform project and `test` otherwise, on every
-  stack, and `Project.config` can't override it. The edge's
-  `/etc/haproxy/stage-live.map` lists the live backends (`be_<slug> live`);
-  `ft_https` sends `noindex` for every other project backend
-  (`haproxy_test_noindex: true`, the default). The project page and
-  /missions show the stage: LIVE, TEST, TEST · UNMARKED or PLATFORM. The
-  banner itself comes with the runtime libraries.
 - **cron.yml declares command and check-in crons (B-55).** File entries may
   carry `command`, `grace_s` and `alert_on_skip`; a command entry without a
   timeout gets 300 s as with `set_cron`. The builder accepts the new blocks
