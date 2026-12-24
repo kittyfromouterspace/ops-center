@@ -104,6 +104,72 @@ defmodule OpsCenter.Crons.CronFileSyncTest do
       assert c.overlap == :skip
     end
 
+    test "B-55: a command entry syncs its argv, with set_cron's 300 s default timeout", %{
+      project: p
+    } do
+      cmd =
+        "scheduler"
+        |> job(%{
+          "kind" => "command",
+          "command" => ["php", "artisan", "schedule:run"],
+          "alert_on_skip" => false
+        })
+        |> Map.drop(["path", "method"])
+
+      assert {:ok, %{created: ["scheduler"], refused: []}} = deploy!(p, "v1", file([cmd]))
+
+      c = crons(p)["scheduler"]
+      assert c.kind == :command
+      assert c.command == ["php", "artisan", "schedule:run"]
+      assert c.path == nil
+      assert c.timeout_s == 300
+      assert c.alert_on_skip == false
+      assert c.source == :file
+    end
+
+    test "B-55: a check-in entry syncs its grace and needs no edge path", %{project: p} do
+      ci =
+        "export"
+        |> job(%{"kind" => "checkin", "grace_s" => 1800})
+        |> Map.drop(["path", "method"])
+
+      assert {:ok, %{created: ["export"], refused: []}} = deploy!(p, "v1", file([ci]))
+
+      c = crons(p)["export"]
+      assert c.kind == :checkin
+      assert c.grace_s == 1800
+      assert c.path == nil
+    end
+
+    test "B-55: switching an entry's kind in the file updates the row", %{project: p} do
+      {:ok, _} = deploy!(p, "v1", file([job("tick")]))
+
+      cmd =
+        "tick"
+        |> job(%{"kind" => "command", "command" => ["true"]})
+        |> Map.drop(["path", "method"])
+
+      assert {:ok, %{updated: ["tick"], refused: []}} = deploy!(p, "v2", file([cmd]))
+
+      c = crons(p)["tick"]
+      assert c.kind == :command
+      assert c.path == nil
+      assert c.command == ["true"]
+    end
+
+    test "B-55: a command entry with a bad argv is refused; the rest still syncs", %{project: p} do
+      bad =
+        "bad"
+        |> job(%{"kind" => "command", "command" => ["sh", "-c", "echo 'x'"]})
+        |> Map.drop(["path", "method"])
+
+      {:ok, report} = deploy!(p, "v1", file([bad, job("ok")]))
+
+      assert [{"bad", reason}] = report.refused
+      assert reason =~ "quote"
+      assert Map.keys(crons(p)) == ["ok"]
+    end
+
     test "an unchanged entry is not reported as updated", %{project: p} do
       {:ok, _} = deploy!(p, "v1", file([job("cleanup")]))
       {:ok, report} = deploy!(p, "v2", file([job("cleanup")]))

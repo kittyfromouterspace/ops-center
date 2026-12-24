@@ -46,6 +46,11 @@ No database migrations. The Elixir libraries stay at v1.1.0.
 
 ## Next release
 
+- **cron.yml declares command and check-in crons (B-55).** File entries may
+  carry `command`, `grace_s` and `alert_on_skip`; a command entry without a
+  timeout gets 300 s as with `set_cron`. The builder accepts the new blocks
+  from its matching release; build with a builder and OpsCenter that both
+  have B-55, since an older OpsCenter refuses the new keys (shown on /drift).
 - **Repo and branch are platform-admin fields (B-30).** A project owner or
   admin member who is not a platform admin can no longer change a project's
   `repo` or `branch`, in the browser or the API. Platform admins change them
@@ -54,7 +59,6 @@ No database migrations. The Elixir libraries stay at v1.1.0.
   needs its deploy key and webhook, and the old repo's should be removed. The
   change shows on the project's timeline (field names only). Agents still
   have no path to it.
-
 - **Add-on edge project is picked from existing projects (B-14).** Settings →
   Add-ons offers a select instead of free text, and `Addons.create` refuses a
   slug that isn't a project. An edge that can't take `paths.map` yet is
@@ -919,7 +923,6 @@ No migration. Builder and host agent carry only the version change.
 - **`release_ref` in dry runs:** the lookup runs in `--check` too (it used
   to see "no answer" and stop), and every run now prints which release it
   uses ("Platform release for this run: …").
-||||||| parent of 7841031 (feat(monitoring): watch the guest resolver; nxdomain_spike rule (B-5119))
 - **Multi-line secrets (B-5116):** the secret value field in Settings →
   Secrets is now a masked multi-line field, so a pasted SSH deploy key or TLS
   key keeps its line breaks. Before, they were stripped and builds failed to
