@@ -188,24 +188,32 @@ defmodule OpsCenter.ControlPlane.Reconciler.Dispatch do
 
   # --- the actuation lease (B-5299) --------------------------------------------
 
+  @acquire_lease_sql """
+  INSERT INTO actuation_leases (lock_key, holder, action, acquired_at, expires_at)
+  VALUES ($1, $2, $3, $4, $5)
+  ON CONFLICT (lock_key) DO UPDATE
+    SET holder = EXCLUDED.holder,
+        action = EXCLUDED.action,
+        acquired_at = EXCLUDED.acquired_at,
+        expires_at = EXCLUDED.expires_at
+    WHERE actuation_leases.expires_at < $4
+  RETURNING holder
+  """
+
+  @release_lease_sql "DELETE FROM actuation_leases WHERE lock_key = $1 AND holder = $2"
+
+  defp run_lease_query(:acquire, params), do: Repo.query(@acquire_lease_sql, params)
+  defp run_lease_query(:release, params), do: Repo.query(@release_lease_sql, params)
+
+  defp lease_sql(:acquire), do: @acquire_lease_sql
+  defp lease_sql(:release), do: @release_lease_sql
+
   # Atomic take-if-free-or-expired: the INSERT wins on an empty row, the UPDATE
   # only when the existing lease has expired. A row back means it is ours.
   defp acquire_lease(lock_key, holder, action) do
     now = DateTime.utc_now()
 
-    sql = """
-    INSERT INTO actuation_leases (lock_key, holder, action, acquired_at, expires_at)
-    VALUES ($1, $2, $3, $4, $5)
-    ON CONFLICT (lock_key) DO UPDATE
-      SET holder = EXCLUDED.holder,
-          action = EXCLUDED.action,
-          acquired_at = EXCLUDED.acquired_at,
-          expires_at = EXCLUDED.expires_at
-      WHERE actuation_leases.expires_at < $4
-    RETURNING holder
-    """
-
-    case lease_query(sql, [
+    case lease_query(:acquire, [
            lock_key,
            holder,
            to_string(action),
@@ -222,7 +230,7 @@ defmodule OpsCenter.ControlPlane.Reconciler.Dispatch do
   # instance took over after ours expired. Never raises: the actuation already
   # happened and its outcome must still be recorded.
   defp release_lease(lock_key, holder) do
-    case lease_query("DELETE FROM actuation_leases WHERE lock_key = $1 AND holder = $2", [
+    case lease_query(:release, [
            lock_key,
            holder
          ]) do
@@ -239,9 +247,12 @@ defmodule OpsCenter.ControlPlane.Reconciler.Dispatch do
     end
   end
 
-  defp lease_query(sql, params) do
-    fun = Application.get_env(:ops_center, :dispatch_lease_query) || (&Repo.query/2)
-    fun.(sql, params)
+  # Fixed statements only: the caller names one, it never passes SQL.
+  defp lease_query(op, params) do
+    case Application.get_env(:ops_center, :dispatch_lease_query) do
+      nil -> run_lease_query(op, params)
+      fun -> fun.(lease_sql(op), params)
+    end
   catch
     kind, reason -> {:error, {kind, reason}}
   end
