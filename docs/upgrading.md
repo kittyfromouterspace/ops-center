@@ -126,11 +126,22 @@ becomes `text`).
 - **Reconciler actuation leases (B-5299).** A host RPC no longer runs inside a
   database transaction; a lease row in `actuation_leases` keeps two actuations
   of one replica apart. Nothing to do.
-- **Config-only applies skip `bin/migrate` (B-51)** unless the database
-  settings changed. Nothing to do.
+- **Config-only applies skip `bin/migrate` (B-51)** unless a database setting
+  changed: a key starting with `DATABASE_`, `DB_`, `MYSQL_`, `MARIADB_`,
+  `POSTGRES_` or `PG` that differs, appears or vanishes, or there's no readable
+  previous env. Core sends the prefixes and the host agent decides, so both need
+  v1.1.38; an older host migrates as before. Nothing to do. If an app keeps its
+  database setting under another key name, its config changes won't migrate:
+  add the prefix in core (`@db_env_prefixes`).
 - **Head poller skips platform projects pinned to a release tag (B-5301).**
 - **The Agents add-on can get narrow GitHub tokens from OpsCenter's GitHub
-  App (B-54).** Off until an add-on project sets `GITHUB_TOKEN_MINT=enabled`.
+  App (B-54).** `POST /api/internal/github-token`, for one repo that some
+  project uses, with contents, pull_requests or statuses at read/write and
+  metadata at read. App mode only. Off until an add-on project sets
+  `GITHUB_TOKEN_MINT=enabled` (it then gets `OPS_CENTER_GITHUB_TOKEN_GRANT`).
+  The App doesn't request contents, pull_requests or statuses write yet, so a
+  write token is refused at GitHub (`mint_failed`) until a later release adds
+  those permissions.
 - **Probe errors longer than 255 characters are recorded (B-35).** They were
   dropped with "failed to record status"; now kept, cut at 1000 characters.
 - **Jira: the OpsCenter footer is stripped after a description is edited in
