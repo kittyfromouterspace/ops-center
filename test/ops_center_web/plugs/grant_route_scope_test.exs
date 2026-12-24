@@ -147,6 +147,7 @@ defmodule OpsCenterWeb.Plugs.GrantRouteScopeTest do
     "POST /api/internal/heartbeat" => :self_checked,
     "POST /api/internal/metrics" => :self_checked,
     "POST /api/internal/analytics" => :self_checked,
+    "POST /api/internal/crons/:cron/checkin" => :self_checked,
     "GET /api/internal/projects/:project_slug/domains" => :self_checked,
     "POST /api/internal/projects/:project_slug/domains" => :self_checked,
     "DELETE /api/internal/projects/:project_slug/domains/:domain" => :self_checked,
