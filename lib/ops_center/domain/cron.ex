@@ -2,11 +2,15 @@ defmodule OpsCenter.Domain.Cron do
   @moduledoc """
   B-21: one scheduled job of a project, run by the control plane.
 
-  Phase 1 has one kind, `:http`: on each slot of `schedule` (in `timezone`),
-  `OpsCenter.Jobs.CronTick` enqueues `OpsCenter.Jobs.CronRunner`, which sends
-  `method path` to one healthy, HTTP-serving replica of the project and fails
-  over to the next one when the request never reached the app. Every slot is
-  recorded as a `OpsCenter.Domain.CronRun`.
+  On each slot of `schedule` (in `timezone`), `OpsCenter.Jobs.CronTick`
+  enqueues `OpsCenter.Jobs.CronRunner`, which runs it in one healthy,
+  HTTP-serving replica of the project and fails over to the next one only
+  when the job provably did not start. Every slot is recorded as a
+  `OpsCenter.Domain.CronRun`. Two kinds:
+
+  - `:http` sends `method path` to the replica.
+  - `:command` (B-44) asks the replica's host agent to run the declared argv
+    in that VM, as the app's own run user (`Fusebox.CronCommand`).
 
   The trigger secret is a reference, never a value: `secret_env` names one of
   the project's own bindings (e.g. `CRON_SECRET`). The runner resolves it
@@ -29,6 +33,7 @@ defmodule OpsCenter.Domain.Cron do
     data_layer: AshPostgres.DataLayer,
     authorizers: [Ash.Policy.Authorizer]
 
+  alias OpsCenter.Domain.Validations.CronKind
   alias OpsCenter.Domain.Validations.CronSpec
 
   @spec_fields [
@@ -38,6 +43,7 @@ defmodule OpsCenter.Domain.Cron do
     :kind,
     :method,
     :path,
+    :command,
     :secret_env,
     :auth_header,
     :timeout_s,
@@ -112,6 +118,7 @@ defmodule OpsCenter.Domain.Cron do
   end
 
   validations do
+    validate {CronKind, []}
     validate {CronSpec, []}, where: [changing(:schedule)]
     validate {CronSpec, []}, where: [changing(:timezone)]
 
@@ -164,9 +171,9 @@ defmodule OpsCenter.Domain.Cron do
       allow_nil? false
       public? true
       default :http
-      constraints one_of: [:http, :checkin]
+      constraints one_of: [:http, :checkin, :command]
 
-      description ":http — the control plane calls `path` on a replica; :checkin — the app runs the job and reports each run (B-42)."
+      description ":http — the control plane calls `path` on a replica; :checkin — the app runs the job and reports each run (B-42); :command — the replica's host agent runs a declared argv in the VM (B-44)."
     end
 
     attribute :method, :atom do
@@ -180,7 +187,14 @@ defmodule OpsCenter.Domain.Cron do
       allow_nil? true
       public? true
 
-      description "Path on the app, e.g. /api/cron/cleanup. Required for :http, none for :checkin."
+      description "Path on the app, e.g. /api/cron/cleanup. Required for :http, none for :checkin or :command."
+    end
+
+    attribute :command, {:array, :string} do
+      allow_nil? true
+      public? true
+
+      description ~s(Kind :command: the argv to run in the VM, e.g. ["php", "artisan", "schedule:run"]. Never a shell string.)
     end
 
     attribute :secret_env, :string do

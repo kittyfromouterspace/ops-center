@@ -34,7 +34,7 @@ defmodule OpsCenter.Crons.Health do
   end
 
   @doc "Runs that finished with an answer about the job (not skipped, not in flight)."
-  def finished(runs), do: Enum.filter(runs, &(&1.status in [:succeeded, :failed, :timeout, :no_replica]))
+  def finished(runs), do: Enum.filter(runs, &(&1.status in [:succeeded, :failed, :timeout, :no_replica, :interrupted]))
 
   @doc "Seconds between two consecutive slots (approximate for irregular schedules)."
   def interval_s(cron, now) do

@@ -235,8 +235,9 @@ defmodule OpsCenter.Infrastructure.HAProxyConfigSync do
 
   defp read_non_public_crons do
     OpsCenter.Domain.Cron
-    # B-42: a check-in cron has no path; the app runs it.
-    |> Ash.Query.filter(public == false and kind != :checkin)
+    # Only http crons have a path: check-in (B-42) and command (B-44) crons
+    # have nothing to refuse at the edge.
+    |> Ash.Query.filter(public == false and kind == :http)
     |> Ash.Query.load(:project)
     |> Ash.read!(authorize?: false)
   end

@@ -1,6 +1,7 @@
 defmodule OpsCenter.Jobs.CronRunner do
   @moduledoc """
-  B-21: run one slot of a project cron over HTTP.
+  B-21: run one slot of a project cron: over HTTP (`:http`), or as a
+  declared command in a VM through its host agent (`:command`, B-44).
 
   1. **Claim the slot.** Insert a `CronRun` with identity (cron, slot,
      trigger). A row that already exists means another job had this slot (a
@@ -20,6 +21,13 @@ defmodule OpsCenter.Jobs.CronRunner do
      any other answer may mean the job ran, so it is final: running a job
      twice is worse than recording a failure.
 
+  6. **Commands (B-44).** Same targets. `OpsCenter.Crons.Command` calls the
+     target's host agent once. Fail over only when the command did not start
+     (host agent not connected or too old, the host refused). A lost result,
+     an RPC timeout, a non-zero exit or a timeout is final. A run whose VM was
+     stopped (a deploy) is `interrupted`: final, never retried, never run on
+     the new VM. The exit code is recorded; the output never leaves the VM.
+
   One log line per run (`component: "cron"`, `project`, `cron`,
   `cron_status`), which `OpsCenter.VictoriaLogs.Logger` ships as fields.
 
@@ -29,6 +37,7 @@ defmodule OpsCenter.Jobs.CronRunner do
 
   use Oban.Worker, queue: :crons, max_attempts: 3
 
+  alias OpsCenter.Crons.Command
   alias OpsCenter.Crons.Targets
   alias OpsCenter.Domain.ContainerSecretResolver
   alias OpsCenter.Domain.Cron
@@ -48,6 +57,8 @@ defmodule OpsCenter.Jobs.CronRunner do
   @failover_reasons [:econnrefused, :ehostunreach, :enetunreach, :nxdomain]
   @failover_statuses [502, 503]
   @error_max 500
+  # The host agent's own SSH call waits timeout + 15 s; the RPC a bit longer.
+  @command_rpc_slack_s 20
 
   @doc "The job for one slot; unique on (cron, slot, trigger) for two days."
   @spec job(String.t(), DateTime.t(), :schedule | :catch_up | :manual) :: Oban.Job.changeset()
@@ -77,6 +88,9 @@ defmodule OpsCenter.Jobs.CronRunner do
   @impl Oban.Worker
   def timeout(%Oban.Job{args: %{"cron_id" => id}}) do
     case Ash.get(Cron, id, authorize?: false) do
+      # A command's RPC waits timeout + @command_rpc_slack_s; the job must
+      # outlive it, or Oban would kill the job while the command still runs.
+      {:ok, %{kind: :command} = cron} -> (cron.timeout_s + @command_rpc_slack_s + 25) * 1000
       {:ok, cron} -> (cron.timeout_s + 30) * 1000
       _ -> 60_000
     end
@@ -198,6 +212,9 @@ defmodule OpsCenter.Jobs.CronRunner do
         [] ->
           %{status: :no_replica, error: "no fresh HTTP-serving replica"}
 
+        targets when cron.kind == :command ->
+          run_command(cron, targets)
+
         targets ->
           case auth_headers(cron) do
             {:ok, headers} -> send_to(cron, targets, headers)
@@ -216,6 +233,7 @@ defmodule OpsCenter.Jobs.CronRunner do
         replica: result[:replica],
         server_name: result[:server_name],
         http_status: result[:http_status],
+        exit_code: result[:exit_code],
         error: bound(result[:error]),
         attempts: attempt
       },
@@ -301,6 +319,55 @@ defmodule OpsCenter.Jobs.CronRunner do
         {:final, Map.merge(base, %{status: :failed, error: "transport: #{Exception.message(e)}"})}
     end
   end
+
+  # --- commands (B-44) ----------------------------------------------------------
+
+  defp run_command(cron, targets) do
+    spec = %{argv: cron.command, timeout_s: cron.timeout_s}
+    timeout_ms = (cron.timeout_s + @command_rpc_slack_s) * 1000
+    call = Application.get_env(:ops_center, :cron_command_call, &Command.call/4)
+
+    Enum.reduce_while(targets, nil, fn target, _acc ->
+      base = %{replica: target.ip, server_name: target.server_name}
+
+      case call.(target, cron.project.slug, spec, timeout_ms) do
+        {:not_started, reason} ->
+          {:cont,
+           Map.merge(base, %{
+             status: :failed,
+             error: "not started on any replica: #{short(reason)}"
+           })}
+
+        {:lost, reason} ->
+          {:halt,
+           Map.merge(base, %{
+             status: :failed,
+             error: "result lost after the start: #{short(reason)}"
+           })}
+
+        {:ran, ran} ->
+          {:halt, Map.merge(base, ran_result(cron, ran))}
+      end
+    end)
+  end
+
+  # Only the exit code and flags are read: anything else the host might send
+  # (output) is ignored, never stored or logged.
+  defp ran_result(_cron, %{interrupted: true} = ran),
+    do: %{status: :interrupted, exit_code: ran[:exit_code], error: "interrupted: the VM was stopped"}
+
+  defp ran_result(cron, %{timed_out: true} = ran),
+    do: %{status: :timeout, exit_code: ran[:exit_code], error: "killed after #{cron.timeout_s}s"}
+
+  defp ran_result(_cron, %{exit_code: 0}), do: %{status: :succeeded, exit_code: 0}
+
+  defp ran_result(_cron, %{exit_code: code}) when is_integer(code),
+    do: %{status: :failed, exit_code: code, error: "exit #{code}"}
+
+  defp ran_result(_cron, _), do: %{status: :failed, error: "no exit code"}
+
+  defp short(reason) when is_atom(reason), do: Atom.to_string(reason)
+  defp short(reason), do: reason |> inspect(limit: 5, printable_limit: 80) |> String.slice(0, 120)
 
   defp bound(nil), do: nil
   defp bound(msg), do: String.slice(msg, 0, @error_max)

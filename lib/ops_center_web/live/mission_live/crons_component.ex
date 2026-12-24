@@ -286,7 +286,8 @@ defmodule OpsCenterWeb.MissionLive.CronsComponent do
                 <td class="font-mono text-xs">{row.cron.name}</td>
                 <td class="font-mono text-xs">
                   <span :if={row.cron.kind == :checkin}>check-in (grace {row.cron.grace_s}s)</span>
-                  <span :if={row.cron.kind != :checkin}>{up(row.cron.method)} {row.cron.path}</span>
+                  <span :if={row.cron.kind == :command}>$ {Enum.join(row.cron.command || [], " ")}</span>
+                  <span :if={row.cron.kind == :http}>{up(row.cron.method)} {row.cron.path}</span>
                 </td>
                 <td class="font-mono text-xs">{row.cron.schedule} {row.cron.timezone}</td>
                 <td class="text-xs">{if row.cron.paused, do: "PAUSED", else: time(row.next)}</td>

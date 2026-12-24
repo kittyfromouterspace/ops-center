@@ -34,10 +34,13 @@
 # channel (UDP syslog to the host, which forwards to VictoriaLogs).
 #
 # Background work (delete what the app does not use): Fusebox supervises
-# only /run/app.pid, so the restart loops below keep workers alive. The
-# scheduler runs on EVERY replica: give tasks that must run once
-# `->onOneServer()` (needs CACHE_STORE=redis) and long ones
-# `->withoutOverlapping()`.
+# only /run/app.pid, so the restart loops below keep workers alive.
+#
+# The scheduler is not started here. Declare it as one command cron in
+# OpsCenter (docs/crons.md): `php artisan schedule:run` every minute,
+# timeout_s 120, overlap allow. The control plane then runs it in exactly
+# one VM, so `->onOneServer()` is unnecessary (harmless); long tasks still
+# want `->withoutOverlapping()`, which needs CACHE_STORE=redis.
 
 load_env() {
   set -a; [ -f /etc/app.env ] && . /etc/app.env; set +a
@@ -74,7 +77,6 @@ case "$1" in
     php-fpm --nodaemonize --fpm-config /opt/app/php-fpm.conf &
     echo $! > /run/app-fpm.pid
     keep_running /run/app-horizon.pid php artisan horizon
-    keep_running /run/app-schedule.pid php artisan schedule:work
     keep_running /run/app-heartbeat.pid php artisan opscenter:heartbeat --interval=60
     keep_running /run/app-metrics.pid php artisan opscenter:metrics --interval=60
     nginx -c /opt/app/nginx.conf -g 'daemon off;' &
@@ -85,11 +87,11 @@ case "$1" in
     [ -f /run/app.pid ] && kill $(cat /run/app.pid) 2>/dev/null
     # End the loops first so nothing restarts them; horizon:terminate then
     # lets Horizon finish its current jobs.
-    for f in /run/app-schedule.pid /run/app-horizon.pid /run/app-heartbeat.pid /run/app-metrics.pid; do
+    for f in /run/app-horizon.pid /run/app-heartbeat.pid /run/app-metrics.pid; do
       [ -f "$f" ] && kill $(cat "$f") 2>/dev/null
     done
     (cd /opt/app && timeout 60 php artisan horizon:terminate) 2>/dev/null
-    pkill -f 'artisan (schedule:work|opscenter:heartbeat|opscenter:metrics)' 2>/dev/null
+    pkill -f 'artisan (opscenter:heartbeat|opscenter:metrics)' 2>/dev/null
     sleep 2
     [ -f /run/app-fpm.pid ] && kill $(cat /run/app-fpm.pid) 2>/dev/null
     ;;
