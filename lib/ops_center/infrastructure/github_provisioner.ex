@@ -11,6 +11,7 @@ defmodule OpsCenter.Infrastructure.GitHubProvisioner do
   alias OpsCenter.Domain.Project
   alias OpsCenter.Domain.Secret
   alias OpsCenter.Infrastructure.GitHubClient
+  alias OpsCenter.Infrastructure.GitHubToken
 
   require Ash.Query
   require Logger
@@ -124,6 +125,7 @@ defmodule OpsCenter.Infrastructure.GitHubProvisioner do
       {:combo, true} -> {:error, :rotate_and_prune}
       {:token, _} -> {:error, :github_not_connected}
       {:repo, :error} -> {:error, {:not_github, project.repo}}
+      {:error, {_step, {401, _}}} -> token_rejected()
       {:error, _} = err -> err
     end
   end
@@ -440,14 +442,10 @@ defmodule OpsCenter.Infrastructure.GitHubProvisioner do
   end
 
   @doc """
-  Check if a GitHub OAuth token is stored and valid.
+  Whether a GitHub credential is stored (a GitHub App installation or an OAuth
+  token). Whether GitHub still accepts it is `GitHubToken.status/0` (B-5293).
   """
-  def github_connected? do
-    case load_github_token() do
-      {:ok, _} -> true
-      _ -> false
-    end
-  end
+  def github_connected?, do: GitHubToken.mode() != :none
 
   @doc "Get the connected GitHub username, if any."
   def github_username do
@@ -459,8 +457,12 @@ defmodule OpsCenter.Infrastructure.GitHubProvisioner do
 
   # ── Private ──────────────────────────────────────────────────────────
 
-  defp load_github_token do
-    load_secret("github", "access_token")
+  # B-5293: the installation token, or the stored OAuth token
+  defp load_github_token, do: GitHubToken.get()
+
+  defp token_rejected do
+    GitHubToken.rejected(:provisioner, 401)
+    {:error, :github_token_rejected}
   end
 
   defp load_secret(service, key) do

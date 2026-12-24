@@ -899,6 +899,9 @@ defmodule OpsCenter.Domain.FleetControl do
         {:error, :github_not_connected} ->
           {:error, "GitHub is not connected: connect an account under Settings → GitHub first"}
 
+        {:error, :github_token_rejected} ->
+          {:error, "GitHub refuses OpsCenter's GitHub credential: reconnect it under Settings → GitHub"}
+
         {:error, {:not_github, repo}} ->
           {:error, "#{project.slug}: repo #{repo} is not on github.com"}
 
