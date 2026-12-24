@@ -120,6 +120,18 @@
       "references": null,
       "scale": null,
       "size": null,
+      "source": "cron_file",
+      "type": "map"
+    },
+    {
+      "allow_nil?": true,
+      "default": "nil",
+      "generated?": false,
+      "precision": null,
+      "primary_key?": false,
+      "references": null,
+      "scale": null,
+      "size": null,
       "source": "tickets",
       "type": [
         "array",
@@ -301,7 +313,7 @@
   "custom_indexes": [],
   "custom_statements": [],
   "has_create_action": true,
-  "hash": "3C8B354F7580625246A5CEE5E829D129FAD8DA29DE63EF1ADF70C21A5DE00861",
+  "hash": "6C477C613D9EA3C8ADBF3A9D092FE8BF0F063DDB78EAD3F112513C3F1C75CEB2",
   "identities": [
     {
       "all_tenants?": false,
