@@ -44,7 +44,7 @@ or not on InnoDB, at write time.
 
 ## 3. The async tools refuse group members
 `MariaDBAdmin.promote_replica/1`, `configure_replica/5` and `seed_replica/3`
-return `{:error, :group_replication_member}` when the target is in a group
+return `{:error, {:group_replication_member, state}}` when the target is in a group
 (any MEMBER_STATE for itself in `replication_group_members`). The mix tasks
 print it. Promoting a GR secondary would lift `super_read_only` and fork its
 GTID history.
