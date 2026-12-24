@@ -14,6 +14,8 @@
 #                                     replica is converted in place, an empty
 #                                     member resets its own GTIDs first)
 #   opscenter-mysql-group set-primary make this member the primary
+#   opscenter-mysql-group unfit-tables the tables the group could not
+#                                     replicate (db.table:reason per line)
 #
 # Environment: MYSQL_CONTAINER, MYSQL_HOST, MYSQL_PORT, GR_RECOVERY_USER,
 # GR_PEERS (the other members, host:port, space-separated), FORCE_EMPTY.
@@ -62,12 +64,20 @@ peers_in_group() {
   return 0
 }
 
+# B-45: Group Replication refuses writes to a table that is not InnoDB or has
+# neither a primary key nor a unique key over NOT NULL columns. Same query as
+# MariaDBAdmin.unfit_tables/1 (the MysqlTablesNotGroupReady rule).
+UNFIT_SQL="SELECT CONCAT(t.TABLE_SCHEMA,'.',t.TABLE_NAME,':',IF(t.ENGINE<>'InnoDB',CONCAT('engine_',t.ENGINE),'no_primary_key')) FROM information_schema.TABLES t WHERE t.TABLE_TYPE='BASE TABLE' AND t.TABLE_SCHEMA NOT IN ('mysql','sys','information_schema','performance_schema') AND (t.ENGINE<>'InnoDB' OR NOT EXISTS (SELECT 1 FROM information_schema.STATISTICS s WHERE s.TABLE_SCHEMA=t.TABLE_SCHEMA AND s.TABLE_NAME=t.TABLE_NAME AND s.NON_UNIQUE=0 GROUP BY s.INDEX_NAME HAVING SUM(s.NULLABLE='YES')=0)) ORDER BY 1"
+
+unfit_tables() { printf '%s\n' "$UNFIT_SQL" | q; }
+
 state() {
-  local user_dbs async boot
+  local user_dbs async boot unfit
   user_dbs=$(one "SELECT COUNT(*) FROM information_schema.schemata WHERE schema_name NOT IN ('mysql','sys','information_schema','performance_schema')")
   async=$(one "SELECT COUNT(*) FROM performance_schema.replication_connection_configuration WHERE CHANNEL_NAME=''")
   boot=$(one "SELECT COUNT(*) FROM performance_schema.persisted_variables WHERE VARIABLE_NAME='group_replication_start_on_boot' AND VARIABLE_VALUE='ON'")
-  echo "member_state=$(member_state) member_role=$(member_role) user_dbs=$user_dbs async_replica=$async joined_before=$boot server_uuid=$(one 'SELECT @@server_uuid')"
+  unfit=$(unfit_tables | grep -c . || true)
+  echo "member_state=$(member_state) member_role=$(member_role) user_dbs=$user_dbs async_replica=$async joined_before=$boot unfit_tables=$unfit server_uuid=$(one 'SELECT @@server_uuid')"
 }
 
 wait_state() { # wanted states (regex), seconds
@@ -109,6 +119,10 @@ bootstrap() {
   [[ "$s" == *"async_replica=0"* ]] || { echo "error=async_replica_cannot_bootstrap"; exit 3; }
   if [[ "$s" == *"user_dbs=0"* && "${FORCE_EMPTY:-0}" != 1 ]]; then
     echo "error=no_data_refusing_bootstrap"; exit 3
+  fi
+  # B-45: a group would refuse every write to these, at write time.
+  if [[ "$s" != *"unfit_tables=0"* ]]; then
+    echo "error=tables_not_group_ready $(unfit_tables | tr '\n' ' ')"; exit 3
   fi
   local peers; peers=$(peers_in_group)
   if [[ -n "$peers" ]]; then
@@ -198,5 +212,6 @@ case "${1:-}" in
   bootstrap) bootstrap ;;
   join) join ;;
   set-primary) set_primary ;;
+  unfit-tables) unfit_tables ;;
   *) echo "usage: $0 state|bootstrap|join|set-primary" >&2; exit 2 ;;
 esac

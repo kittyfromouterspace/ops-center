@@ -356,6 +356,29 @@ defmodule OpsCenter.Infrastructure.MariaDBAdmin do
     end
   end
 
+  # B-45: tables Group Replication refuses writes to. The same query is in
+  # roles/mariadb/files/opscenter-mysql-group (UNFIT_SQL).
+  @unfit_sql "SELECT CONCAT(t.TABLE_SCHEMA,'.',t.TABLE_NAME,':'," <>
+               "IF(t.ENGINE<>'InnoDB',CONCAT('engine_',t.ENGINE),'no_primary_key')) AS entry " <>
+               "FROM information_schema.TABLES t WHERE t.TABLE_TYPE='BASE TABLE' " <>
+               "AND t.TABLE_SCHEMA NOT IN ('mysql','sys','information_schema','performance_schema') " <>
+               "AND (t.ENGINE<>'InnoDB' OR NOT EXISTS (SELECT 1 FROM information_schema.STATISTICS s " <>
+               "WHERE s.TABLE_SCHEMA=t.TABLE_SCHEMA AND s.TABLE_NAME=t.TABLE_NAME AND s.NON_UNIQUE=0 " <>
+               "GROUP BY s.INDEX_NAME HAVING SUM(s.NULLABLE='YES')=0)) ORDER BY 1"
+
+  @doc """
+  B-45: the tables a MySQL group cannot replicate, as `"db.table:reason"`
+  (`no_primary_key` or `engine_<ENGINE>`). Group Replication needs InnoDB and
+  a primary key or a unique key over NOT NULL columns.
+  """
+  @spec unfit_tables(String.t()) :: {:ok, [String.t()]} | {:error, term()}
+  def unfit_tables(server) do
+    with {:ok, cfg} <- host_config(server),
+         {:ok, rows} <- query(cfg, @unfit_sql) do
+      {:ok, Enum.map(rows, & &1["entry"])}
+    end
+  end
+
   @doc false
   @spec parse_group_members([map()]) :: [map()]
   def parse_group_members(rows) do

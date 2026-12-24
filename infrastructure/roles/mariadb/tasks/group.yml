@@ -58,6 +58,32 @@
     - mariadb_gr_ever_joined | bool
   run_once: true
 
+# B-45: Group Replication refuses writes to a table that is not InnoDB or has
+# no primary key (or NOT NULL unique key). Find them before the group exists,
+# while the data is still served without it.
+- name: List tables the group could not replicate
+  ansible.builtin.command: /usr/local/sbin/opscenter-mysql-group unfit-tables
+  environment:
+    MYSQL_CONTAINER: "{{ mariadb_container_name }}"
+    MYSQL_HOST: "{{ mariadb_local_ip }}"
+    MYSQL_PORT: "{{ mariadb_container_port }}"
+  register: mariadb_gr_unfit
+  changed_when: false
+  when: not (mariadb_gr_online | bool)
+
+- name: Refuse to form the group over tables it cannot replicate
+  ansible.builtin.assert:
+    that: >-
+      ansible_play_hosts | select('in', mariadb_members) | list
+      | map('extract', hostvars, ['mariadb_gr_unfit', 'stdout']) | select | list | length == 0
+    fail_msg: >-
+      Group Replication refuses writes to tables without a primary key (or a
+      NOT NULL unique key) or not on InnoDB. Fix these first (add a primary
+      key, ALTER TABLE ... ENGINE=InnoDB):
+      {% for h in ansible_play_hosts | select('in', mariadb_members) %}{{ h }}: {{ hostvars[h].mariadb_gr_unfit.stdout_lines | default([]) | join(', ') }}; {% endfor %}
+  run_once: true
+  when: not (mariadb_gr_online | bool)
+
 - name: Create the group on the member that holds the data
   ansible.builtin.command: /usr/local/sbin/opscenter-mysql-group bootstrap
   args:
