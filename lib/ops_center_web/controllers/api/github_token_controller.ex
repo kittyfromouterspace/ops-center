@@ -9,7 +9,8 @@ defmodule OpsCenterWeb.Api.GitHubTokenController do
 
   Auth: ONLY a `:github_token_minter` capability grant carrying
   `:mint_github_token` (`OPS_CENTER_GITHUB_TOKEN_GRANT`, delivered by
-  EnvBuilder to projects with `"GITHUB_TOKEN_MINT" => "enabled"`). The shared
+  EnvBuilder to projects with `"GITHUB_MINT" => "enabled"`; B-5306 renamed
+  it from `GITHUB_TOKEN_MINT`, which still works). The shared
   `INTERNAL_API_TOKEN` every VM holds is refused with 403.
 
   Errors: 400 for a malformed repo or a permission outside the allowlist, 403

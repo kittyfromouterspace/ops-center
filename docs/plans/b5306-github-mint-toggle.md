@@ -29,4 +29,13 @@ redacted.
 Over MCP every FleetControl refusal (`{:error, "…"}`) is rendered as
 "internal error (unhandled): …" by `McpToolErrors` (the UnknownError impl),
 although the text is a deliberate refusal. That affects every tool, so it gets
-its own ticket.
+its own ticket (B-5308).
+
+## Decisions during the build
+
+- `GITHUB_MINT`, not a SecretShape allow-list: the security rule keeps no
+  exception, and the name matches `SSH_CERT_MINT`.
+- Only the value `enabled` turns it on, under either name (a test pins that
+  `true` doesn't).
+- The released v1.1.38 entry in docs/upgrading.md stays as written; the
+  rename is noted under "Next release".

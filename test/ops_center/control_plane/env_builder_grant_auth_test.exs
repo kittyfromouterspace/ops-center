@@ -471,7 +471,7 @@ defmodule OpsCenter.ControlPlane.EnvBuilderGrantAuthTest do
     end
   end
 
-  describe "B-54: OPS_CENTER_GITHUB_TOKEN_GRANT (GITHUB_TOKEN_MINT opt-in)" do
+  describe "B-54: OPS_CENTER_GITHUB_TOKEN_GRANT (GITHUB_MINT opt-in, B-5306)" do
     defp gh_project(server_name, config) do
       Factory.create!(:project, %{
         slug: "gh-#{System.unique_integer([:positive])}",
@@ -498,7 +498,7 @@ defmodule OpsCenter.ControlPlane.EnvBuilderGrantAuthTest do
     test "flag on: a github_token_minter grant, stable across renders", %{
       server_name: server_name
     } do
-      project = gh_project(server_name, %{"GITHUB_TOKEN_MINT" => "enabled"})
+      project = gh_project(server_name, %{"GITHUB_MINT" => "enabled"})
 
       token = EnvBuilder.build_map(project, server_name)["OPS_CENTER_GITHUB_TOKEN_GRANT"]
       assert is_binary(token)
@@ -512,6 +512,23 @@ defmodule OpsCenter.ControlPlane.EnvBuilderGrantAuthTest do
 
       assert EnvBuilder.platform_env_map(project, server_name)["OPS_CENTER_GITHUB_TOKEN_GRANT"] ==
                token
+    end
+
+    test "B-5306: the v1.1.38 name GITHUB_TOKEN_MINT still turns the grant on", %{
+      server_name: server_name
+    } do
+      project = gh_project(server_name, %{"GITHUB_TOKEN_MINT" => "enabled"})
+
+      assert is_binary(EnvBuilder.build_map(project, server_name)["OPS_CENTER_GITHUB_TOKEN_GRANT"])
+    end
+
+    test "B-5306: any other value leaves it off", %{server_name: server_name} do
+      project = gh_project(server_name, %{"GITHUB_MINT" => "true"})
+
+      refute Map.has_key?(
+               EnvBuilder.build_map(project, server_name),
+               "OPS_CENTER_GITHUB_TOKEN_GRANT"
+             )
     end
   end
 

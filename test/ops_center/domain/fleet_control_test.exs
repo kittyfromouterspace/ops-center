@@ -404,6 +404,30 @@ defmodule OpsCenter.Domain.FleetControlTest do
       refute reload_project(project.id).config["DB_PASSWORD"]
     end
 
+    test "B-5306: the GitHub token toggle GITHUB_MINT is accepted and shown plainly", %{
+      admin: admin,
+      project: project
+    } do
+      assert {:ok, _} =
+               run(
+                 :set_config_key,
+                 %{project: project.slug, key: "GITHUB_MINT", value: "enabled"},
+                 admin
+               )
+
+      assert reload_project(project.id).config["GITHUB_MINT"] == "enabled"
+      assert {:ok, env} = run(:get_env, %{project: project.slug}, admin)
+      assert env =~ "GITHUB_MINT=enabled"
+
+      # the rule itself is unchanged: the old name still reads as a secret
+      assert {:error, _} =
+               run(
+                 :set_config_key,
+                 %{project: project.slug, key: "GITHUB_TOKEN_MINT", value: "enabled"},
+                 admin
+               )
+    end
+
     test "REFUSES a secret-shaped VALUE even with a benign key", %{admin: admin, project: project} do
       # high-entropy token, credentialed URL, PEM, JWT
       secrets = [

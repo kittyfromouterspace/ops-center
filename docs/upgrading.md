@@ -46,6 +46,12 @@ No database migrations. The Elixir libraries stay at v1.1.0.
 
 ## Next release
 
+- **The Agents add-on's GitHub token toggle is now `GITHUB_MINT` (B-5306).**
+  `GITHUB_TOKEN_MINT` (v1.1.38) is refused by `set_config_key` because its
+  name reads as a secret, so it could only be set in the UI. Set
+  `GITHUB_MINT=enabled` instead; the old name keeps working, so nothing to do
+  for a project that already has it.
+
 - **The GitHub App asks for what the Agents add-on needs (B-54).** With the
   Agents add-on enabled, the App's manifest adds contents, pull requests and
   commit statuses at write, and checks at read; without it, nothing changes. A new App gets them
