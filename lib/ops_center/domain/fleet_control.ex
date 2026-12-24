@@ -885,7 +885,10 @@ defmodule OpsCenter.Domain.FleetControl do
       # B-5295: no explicit choice leaves it to setup/2 (app webhook or not)
       opts =
         then(
-          [rotate_key: Map.get(args, :rotate_key, false), prune_previous: Map.get(args, :prune_previous, false)],
+          [
+            rotate_key: Map.get(args, :rotate_key, false),
+            prune_previous: Map.get(args, :prune_previous, false)
+          ],
           &if(is_nil(Map.get(args, :webhook)), do: &1, else: &1 ++ [webhook: args.webhook])
         )
 
