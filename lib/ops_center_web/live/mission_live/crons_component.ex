@@ -24,8 +24,8 @@ defmodule OpsCenterWeb.MissionLive.CronsComponent do
   @history_limit 20
 
   # Form field => how its string value becomes a set_cron argument.
-  @strings ~w(timezone method secret_env auth_header overlap catch_up)
-  @integers ~w(timeout_s catch_up_window_s)
+  @strings ~w(kind timezone method secret_env auth_header overlap catch_up)
+  @integers ~w(timeout_s catch_up_window_s grace_s)
   @booleans ~w(retry paused public alert_on_skip)
 
   @impl true
@@ -153,8 +153,28 @@ defmodule OpsCenterWeb.MissionLive.CronsComponent do
           into: %{},
           do: {String.to_existing_atom(key), v}
 
-    Map.merge(optional, base)
+    optional
+    |> Map.merge(base)
+    |> put_command(params)
   end
+
+  # B-44: the argv is one argument per line (never a shell string). Only a
+  # command cron sends it; blank lines and surrounding spaces are dropped.
+  defp put_command(args, %{"kind" => "command", "command" => text}) when is_binary(text) do
+    case text
+         |> String.split(["\r\n", "\n"])
+         |> Enum.map(&String.trim/1)
+         |> Enum.reject(&(&1 == "")) do
+      [] -> args
+      argv -> Map.put(args, :command, argv)
+    end
+  end
+
+  defp put_command(args, _params), do: args
+
+  defp argv_text(argv) when is_list(argv), do: Enum.join(argv, "\n")
+
+  defp argv_text(_), do: ""
 
   defp cast(key, value) when key in @strings do
     case String.trim(value || "") do
@@ -475,7 +495,45 @@ defmodule OpsCenterWeb.MissionLive.CronsComponent do
           />
         </label>
         <label class="form-control">
-          <span>Method</span>
+          <span>Kind</span>
+          <select name="cron[kind]" class="select select-sm select-bordered">
+            <option
+              :for={
+                {k, label} <- [
+                  {"http", "HTTP (OpsCenter calls a path)"},
+                  {"checkin", "Check-in (the app runs it and reports)"},
+                  {"command", "Command in the VM"}
+                ]
+              }
+              value={k}
+              selected={to_string(@values.kind) == k}
+            >
+              {label}
+            </option>
+          </select>
+        </label>
+        <label class="form-control">
+          <span>Check-in grace (s, check-in only)</span>
+          <input
+            type="number"
+            name="cron[grace_s]"
+            value={@values.grace_s}
+            min="60"
+            max="86400"
+            class="input input-sm input-bordered"
+          />
+        </label>
+        <label class="form-control md:col-span-3">
+          <span>Command (command only): one argument per line, never a shell string; runs in /opt/app as the app's run user</span>
+          <textarea
+            name="cron[command]"
+            rows="3"
+            class="textarea textarea-sm textarea-bordered font-mono"
+            placeholder={"php\nartisan\nschedule:run"}
+          >{argv_text(@values.command)}</textarea>
+        </label>
+        <label class="form-control">
+          <span>Method (HTTP only)</span>
           <select name="cron[method]" class="select select-sm select-bordered">
             <option :for={m <- ["post", "get"]} value={m} selected={to_string(@values.method) == m}>
               {String.upcase(m)}
@@ -483,7 +541,7 @@ defmodule OpsCenterWeb.MissionLive.CronsComponent do
           </select>
         </label>
         <label class="form-control md:col-span-2">
-          <span>Path on the app</span>
+          <span>Path on the app (HTTP only)</span>
           <input
             type="text"
             name="cron[path]"

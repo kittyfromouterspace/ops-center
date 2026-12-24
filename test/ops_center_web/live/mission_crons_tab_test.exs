@@ -235,6 +235,82 @@ defmodule OpsCenterWeb.MissionCronsTabTest do
     end
   end
 
+  describe "kinds and sources (cron batch: B-42, B-43, B-44)" do
+    setup %{conn: conn, project: p} do
+      cron!(p, %{name: "export", kind: :checkin, path: nil, grace_s: 600})
+
+      cron!(p, %{
+        name: "scheduler",
+        kind: :command,
+        path: nil,
+        command: ["php", "artisan", "schedule:run"]
+      })
+
+      cron!(p, %{name: "from-file", path: "/api/cron/file", source: :file})
+
+      {:ok, view, html} =
+        conn |> log_in_user(Factory.create!(:admin)) |> live(~p"/missions/#{p.slug}?tab=crons")
+
+      %{view: view, html: html}
+    end
+
+    test "each kind shows what it runs", %{html: html} do
+      assert html =~ "check-in (grace 600s)"
+      assert html =~ "$ php artisan schedule:run"
+      assert html =~ "/api/cron/file"
+    end
+
+    test "a check-in cron has no Run now; a command cron does", %{view: view} do
+      refute has_element?(view, "button[phx-click=cron_run_now][phx-value-name=export]")
+      assert has_element?(view, "button[phx-click=cron_run_now][phx-value-name=scheduler]")
+      assert has_element?(view, "button[phx-click=cron_pause][phx-value-name=export]")
+    end
+
+    test "a file-managed cron keeps run, pause and resume but not edit or delete", %{view: view} do
+      assert has_element?(view, "button[phx-click=cron_run_now][phx-value-name=from-file]")
+      assert has_element?(view, "button[phx-click=cron_pause][phx-value-name=from-file]")
+      refute has_element?(view, "button[phx-click=cron_edit][phx-value-name=from-file]")
+      refute has_element?(view, "button[phx-click=cron_delete][phx-value-name=from-file]")
+      assert render(view) =~ "cron.yml"
+    end
+
+    test "the form creates a check-in cron with its grace", %{view: view, project: p} do
+      view |> element("button[phx-click=cron_new]") |> render_click()
+
+      view
+      |> form("#cron-form",
+        cron: %{name: "backup", schedule: "0 2 * * *", kind: "checkin", path: "", grace_s: "1200"}
+      )
+      |> render_submit()
+
+      assert %{kind: :checkin, path: nil, grace_s: 1200, command: nil} = cron_named(p, "backup")
+    end
+
+    test "the form creates a command cron from one argument per line", %{view: view, project: p} do
+      view |> element("button[phx-click=cron_new]") |> render_click()
+
+      view
+      |> form("#cron-form",
+        cron: %{
+          name: "queue-prune",
+          schedule: "15 * * * *",
+          kind: "command",
+          path: "",
+          command: "php\nartisan\n  queue:prune-failed  \n\n"
+        }
+      )
+      |> render_submit()
+
+      assert %{kind: :command, path: nil, command: ["php", "artisan", "queue:prune-failed"]} =
+               cron_named(p, "queue-prune")
+    end
+
+    test "editing a command cron prefills its argv one per line", %{view: view} do
+      view |> element("button[phx-click=cron_edit][phx-value-name=scheduler]") |> render_click()
+      assert render(view) =~ "php\nartisan\nschedule:run"
+    end
+  end
+
   describe "a project member who is not an admin" do
     setup %{conn: conn, project: p} do
       user =
