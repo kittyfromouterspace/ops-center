@@ -13,6 +13,8 @@ defmodule OpsCenter.Agent.Policy do
     # B-21: project crons — the spec and its run history (pure reads).
     :list_crons,
     :cron_runs,
+    # B-46: declared background processes and their latest state (a read).
+    :list_processes,
     :get_project_by_slug,
     # B-320: real deploy/build/VM state (replica_states + project_intents +
     # build_queue + VictoriaLogs). Replaced the dead-table list_deployments/
@@ -144,6 +146,12 @@ defmodule OpsCenter.Agent.Policy do
     :run_cron_now,
     :pause_cron,
     :resume_cron,
+    # B-46: background processes (ProcessControl, admin-gated, OperatorAction audit).
+    :set_process,
+    :delete_process,
+    :restart_process,
+    :pause_process,
+    :resume_process,
     :repin_project,
     # B-4874: release channel settings and resume. Admin-gated by the
     # ReleaseChannel policy. The signers are deliberately NOT a tool: they come

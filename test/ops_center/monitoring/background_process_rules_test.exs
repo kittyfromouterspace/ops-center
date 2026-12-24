@@ -76,7 +76,14 @@ defmodule OpsCenter.Monitoring.BackgroundProcessRulesTest do
   end
 
   test "paused or not placed here (desired 0): never" do
-    e = entry(%{desired: 0, running: 0, degraded_since: DateTime.shift(@now, minute: -15), flapping: true})
+    e =
+      entry(%{
+        desired: 0,
+        running: 0,
+        degraded_since: DateTime.shift(@now, minute: -15),
+        flapping: true
+      })
+
     assert [] = BackgroundProcessDown.findings([e], @now)
     assert [] = BackgroundProcessFlapping.findings([e], @now)
   end

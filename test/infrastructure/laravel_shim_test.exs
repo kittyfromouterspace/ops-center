@@ -55,10 +55,19 @@ defmodule OpsCenter.Infrastructure.LaravelShimTest do
     refute File.read!(@shim) =~ ~r/^[^#]*config:cache/m
   end
 
+  test "app workers are declared background processes, not shim loops (B-46)" do
+    body = File.read!(@shim)
+    refute body =~ ~r/^[^#]*keep_running[^\n]*(horizon|queue:work|schedule:work)/m
+    refute body =~ ~r/^[^#]*horizon:terminate/m
+    assert body =~ "set_process"
+  end
+
   test "stop ends every loop the shim starts" do
     body = File.read!(@shim)
     started = ~r/keep_running (\/run\/[\w.-]+\.pid)/ |> Regex.scan(body) |> Enum.map(&List.last/1)
-    assert length(started) >= 3
+    # B-46: only the runtime loops (heartbeat, metrics) stay in the shim; app
+    # workers are declared background processes.
+    assert length(started) >= 2
 
     [_, stop] = String.split(body, ~r/^  stop\)$/m, parts: 2)
     for pidfile <- started, do: assert(stop =~ pidfile, "stop does not end #{pidfile}")
