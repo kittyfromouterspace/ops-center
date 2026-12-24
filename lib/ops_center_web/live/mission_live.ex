@@ -19,7 +19,6 @@ defmodule OpsCenterWeb.MissionLive do
 
   import OpsCenterWeb.TrafficComponents, only: [traffic_panel: 1]
 
-  alias Ash.Error.Forbidden
   alias OpsCenter.Accounts.User
   alias OpsCenter.Agent.ProjectWebhook
   alias OpsCenter.Ash.SafeRead
