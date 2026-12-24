@@ -62,7 +62,8 @@ defmodule OpsCenter.Domain.BuildArtifact do
         :status,
         :build_started_at,
         :build_finished_at,
-        :build_log_excerpt
+        :build_log_excerpt,
+        :cron_file
       ]
 
       change PromoteIntentOnReadyArtifact
@@ -73,6 +74,12 @@ defmodule OpsCenter.Domain.BuildArtifact do
     # built before, e.g. an rc and the final tag on one commit) records its tag.
     update :record_release_tag do
       accept [:release_tag, :release_tag_signer]
+    end
+
+    # B-43: a re-registration of an existing hash records the build's cron
+    # file (nil = the commit has none).
+    update :record_cron_file do
+      accept [:cron_file]
     end
 
     update :update do
@@ -246,6 +253,18 @@ defmodule OpsCenter.Domain.BuildArtifact do
     attribute :release_tag_signer, :string do
       public? true
       description "B-4874: SHA256 fingerprint of the key that signed `release_tag`."
+    end
+
+    attribute :cron_file, :map do
+      allow_nil? true
+      public? true
+
+      description """
+      B-43: the app's `.opscenter/cron.yml`, validated and normalised by the
+      builder (`%{"version" => 1, "jobs" => [...]}`; job keys as `set_cron`
+      takes them). nil = the commit has no file. Synced into the project's
+      file-managed crons when this artifact becomes the desired version.
+      """
     end
 
     attribute :tickets, {:array, :string} do

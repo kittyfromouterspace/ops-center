@@ -21,6 +21,7 @@ defmodule OpsCenter.Domain.ProjectIntent do
 
   alias OpsCenter.Access.Checks.FleetOperator
   alias OpsCenter.ControlPlane.Changes.BroadcastIntentChange
+  alias OpsCenter.ControlPlane.Changes.SyncCronFileOnVersion
 
   require Ash.Query
 
@@ -60,6 +61,7 @@ defmodule OpsCenter.Domain.ProjectIntent do
       ]
 
       change BroadcastIntentChange
+      change SyncCronFileOnVersion
     end
 
     update :update do
@@ -82,6 +84,7 @@ defmodule OpsCenter.Domain.ProjectIntent do
       validate __MODULE__.Validations.ControlPlaneAdoption
 
       change BroadcastIntentChange
+      change SyncCronFileOnVersion
     end
 
     create :upsert_for_project do
@@ -127,6 +130,7 @@ defmodule OpsCenter.Domain.ProjectIntent do
       ]
 
       change BroadcastIntentChange
+      change SyncCronFileOnVersion
     end
 
     read :for_project do

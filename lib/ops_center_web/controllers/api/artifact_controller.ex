@@ -46,6 +46,45 @@ defmodule OpsCenterWeb.Api.ArtifactController do
 
   defp maybe_record_release_tag(existing, _attrs), do: existing
 
+  defp maybe_cron_file(attrs, %{"cron_file" => file}) when is_map(file) or is_nil(file),
+    do: Map.put(attrs, :cron_file, file)
+
+  defp maybe_cron_file(attrs, _params), do: attrs
+
+  # B-43: a rebuild of the same commit re-registers the same hash; record the
+  # file this build read, and resync when that artifact is what should run.
+  defp maybe_record_cron_file(existing, %{cron_file: file}) when existing.cron_file != file do
+    existing
+    |> Ash.Changeset.for_update(:record_cron_file, %{cron_file: file})
+    # authz: internal API, caller is the build worker (RequireBuildWorker)
+    |> Ash.update(authorize?: false)
+    |> case do
+      {:ok, updated} ->
+        maybe_resync(updated)
+        updated
+
+      {:error, err} ->
+        Logger.warning("artifact cron_file record failed: #{Exception.message(err)}")
+        existing
+    end
+  end
+
+  defp maybe_record_cron_file(existing, _attrs), do: existing
+
+  defp maybe_resync(%BuildArtifact{project_id: project_id, artifact_hash: hash}) do
+    # authz: internal API, caller is the build worker (RequireBuildWorker)
+    case OpsCenter.Domain.ProjectIntent.for_project(project_id,
+           authorize?: false,
+           not_found_error?: false
+         ) do
+      {:ok, %{desired_version: ^hash}} ->
+        project_id |> OpsCenter.Jobs.CronFileSync.job() |> Oban.insert()
+
+      _ ->
+        :ok
+    end
+  end
+
   def create(conn, params) do
     with {:ok, project_slug} <- fetch_string(params, "project_slug"),
          {:ok, artifact_hash} <- fetch_string(params, "artifact_hash"),
@@ -72,6 +111,10 @@ defmodule OpsCenterWeb.Api.ArtifactController do
         build_log_excerpt: params["build_log_excerpt"]
       }
 
+      # B-43: the builder's normalised `.opscenter/cron.yml` (nil = no file).
+      # Only taken when the key is sent, so an older builder changes nothing.
+      attrs = maybe_cron_file(attrs, params)
+
       case BuildArtifact
            # authz: internal API, caller is the build worker (RequireBuildWorker) or a host inventory grant
            |> Ash.Changeset.for_create(:create, attrs, authorize?: false)
@@ -90,6 +133,7 @@ defmodule OpsCenterWeb.Api.ArtifactController do
               project.id
               |> fetch_existing(artifact_hash)
               |> maybe_record_release_tag(attrs)
+              |> maybe_record_cron_file(attrs)
 
             json(conn, %{
               status: "ok",

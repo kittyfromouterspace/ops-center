@@ -13,8 +13,11 @@ defmodule OpsCenter.Domain.Cron do
   server-side and sends it as `Authorization: Bearer <value>`, or raw in
   `auth_header` when that names another header.
 
-  The source of truth is MCP/UI (`set_cron`, owner decision 2026-12-23); a
-  repository file comes later (design phase 3, docs/plans/cron-design.md).
+  A cron's `source` is `:manual` (declared over MCP/UI with `set_cron`) or
+  `:file` (B-43: from the app's `.opscenter/cron.yml`, synced by
+  `OpsCenter.Crons.FileSync` when the project's desired version changes).
+  File-managed crons change only through the repository file; pause, resume
+  and run-now stay operator overrides.
   `last_slot_at` is the scheduler's cursor and is written only by the tick.
   """
 
@@ -67,7 +70,9 @@ defmodule OpsCenter.Domain.Cron do
 
     create :upsert do
       primary? true
-      accept [:project_id | @spec_fields]
+      # `source` is set on insert only (not an upsert field): an upsert never
+      # turns a manual cron into a file-managed one or back.
+      accept [:project_id, :source | @spec_fields]
       upsert? true
       upsert_identity :unique_project_name
       upsert_fields @spec_fields -- [:name]
@@ -233,6 +238,15 @@ defmodule OpsCenter.Domain.Cron do
       public? true
       default false
       description "false (default): the public edge refuses this path from outside."
+    end
+
+    attribute :source, :atom do
+      allow_nil? false
+      public? true
+      default :manual
+      constraints one_of: [:manual, :file]
+
+      description ":manual (MCP/UI) or :file (the app's .opscenter/cron.yml, B-43)."
     end
 
     attribute :last_slot_at, :utc_datetime_usec do

@@ -1,8 +1,9 @@
 defmodule OpsCenter.Domain.CronControl do
   @moduledoc """
   B-21: the operator surface for project crons (MCP tools and the project
-  page). MCP/UI is the source of truth for crons in phase 1 (owner decision
-  2026-12-23; a repository file is a later phase).
+  page). Manual crons are declared here; crons from an app's
+  `.opscenter/cron.yml` (B-43, `source: :file`) are refused by `set_cron` and
+  `delete_cron` and change only through that file.
 
   Admin only. Every change writes a typed `OperatorAction` row (`cron_set`,
   `cron_delete`, `cron_pause`, `cron_resume`, `cron_run_now`) with the actor,
@@ -107,7 +108,8 @@ defmodule OpsCenter.Domain.CronControl do
 
       run fn input, ctx ->
         with {:ok, p} <- project(input.arguments.project),
-             {:ok, c} <- cron(p, input.arguments.cron) do
+             {:ok, c} <- cron(p, input.arguments.cron),
+             :ok <- not_file_managed(c, "delete_cron") do
           audited(p, :cron_delete, "cron #{c.name}: delete", ctx.actor, fn ->
             Ash.destroy!(c, authorize?: false)
             sync_edge()
@@ -161,6 +163,7 @@ defmodule OpsCenter.Domain.CronControl do
   defp set_cron(args, actor) do
     with {:ok, p} <- project(args.project),
          existing = find(p, args.name),
+         :ok <- not_file_managed(existing, "set_cron"),
          attrs = attrs(args, existing),
          :ok <- edge_deniable(args.path, Map.get(attrs, :public, false)) do
       audited(p, :cron_set, "cron #{args.name}: #{args.schedule} #{args.path}", actor, fn ->
@@ -181,6 +184,16 @@ defmodule OpsCenter.Domain.CronControl do
       end)
     end
   end
+
+  # B-43: a file-managed cron changes only through the app's repository file;
+  # pause, resume and run-now stay operator overrides.
+  defp not_file_managed(%Cron{source: :file, name: name}, action),
+    do:
+      {:error,
+       "#{action} refused: cron #{name} is managed by the app's .opscenter/cron.yml. Change it there and deploy; " <>
+         "pause_cron, resume_cron and run_cron_now still work."}
+
+  defp not_file_managed(_cron, _action), do: :ok
 
   # B-21 review: a non-public cron must have an edge deny key, or the public
   # edge would serve it with nothing saying so. Fail closed. The domain only
@@ -281,6 +294,7 @@ defmodule OpsCenter.Domain.CronControl do
 
             flags =
               [
+                c.source == :file && "source: file (.opscenter/cron.yml)",
                 c.paused && "PAUSED",
                 c.public && "public",
                 c.secret_env && "secret #{c.secret_env}"
