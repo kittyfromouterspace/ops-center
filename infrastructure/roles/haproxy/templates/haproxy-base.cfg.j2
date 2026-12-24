@@ -56,11 +56,12 @@ defaults
 
 frontend ft_http
     bind *:80
-{# No log-format here: B-3225's `… %ST %tsc "%HM %HU" cf=…` line drops the
-   httplog byte count, so OpsCenter.Traffic.LogLine could not parse a single
-   port-80 line (traffic analytics and EdgeSignals would lose them). It was
-   never applied to an edge; B-3235's captures on ft_https carry the client IP.
-   Keep plain `option httplog` (from defaults) so every line parses. #}
+{# B-33: httplog with the request field as method, path WITHOUT query string,
+   version; same as ft_https. Everything before it is HAProxy's httplog format
+   unchanged, so OpsCenter.Traffic.LogLine and EdgeSignals keep parsing (an
+   earlier custom format, B-3225, dropped the byte count and broke them: keep
+   this one identical to httplog apart from the request). #}
+    log-format "%ci:%cp [%tr] %ft %b/%s %TR/%Tw/%Tc/%Tr/%Ta %ST %B %CC %CS %tsc %ac/%fc/%bc/%sc/%rc %sq/%bq %hr %hs \"%HM %HP %HV\""
 {% if haproxy_tls_mode | default('acme') == 'acme' %}
     acl is_acme path_beg /.well-known/acme-challenge/
 {% if haproxy_www_to_apex | default(true) %}
@@ -179,7 +180,9 @@ frontend ft_https
     http-request capture req.hdr(host) len 96
     http-request capture req.hdr(CF-Connecting-IP) len 46
     http-request capture req.hdr(CF-IPCountry) len 4
-    http-request capture req.hdr(Referer) len 192
+    # B-33: only the part before `?`, so a token in the previous page's URL
+    # is not logged as this request's Referer.
+    http-request capture req.hdr(Referer),field(1,?) len 192
     http-request capture req.hdr(User-Agent) len 192
 {% endif %}
 {% if haproxy_www_to_apex | default(true) %}
@@ -194,8 +197,14 @@ frontend ft_https
 {% endif %}
 {# B-3225 is served by the B-3235 capture above: the sanitised CF-Connecting-IP
    is the second captured field, and EdgeSignals keys on it via Traffic.LogLine.
-   A custom log-format here would override the capture block and break traffic
-   analytics, so deliberately no log-format directive. #}
+   B-33: the access log goes to VictoriaLogs, readable by anyone with log
+   access, so it must never hold a query string (Jira webhook `?token=`, reset
+   and OAuth links). The log-format below is HAProxy's built-in httplog format
+   character for character, `%hr` capture block included, with only the last
+   field changed from the raw request line (`%{+Q}r`) to `"%HM %HP %HV"`.
+   Checked against haproxy 2.8 and 3.2. `defaults` keeps `option httplog` for
+   the tcp-mode fragments appended to this file. #}
+    log-format "%ci:%cp [%tr] %ft %b/%s %TR/%Tw/%Tc/%Tr/%Ta %ST %B %CC %CS %tsc %ac/%fc/%bc/%sc/%rc %sq/%bq %hr %hs \"%HM %HP %HV\""
 {% if haproxy_quiet_internal | default(true) %}
 
     # B-1740: VM heartbeats, telemetry, host facts and health probes are ~80% of
