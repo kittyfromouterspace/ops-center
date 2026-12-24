@@ -1,0 +1,17 @@
+---
+# B-31: the address a quorum of the members' Sentinels names in
+# redis_sentinel_answers, or ''. Used by sentinel.yml and
+# tests/redis_sentinel_seed.yml.
+
+- name: Count the Sentinels' answers
+  ansible.builtin.set_fact:
+    redis_quorum_seed: >-
+      {%- set votes = {} -%}
+      {%- for r in redis_sentinel_answers.results | default([]) -%}
+      {%-   set a = (r.stdout_lines | default([]) | first | default('')) -%}
+      {%-   if a is match('^[0-9]+[.][0-9]+[.][0-9]+[.][0-9]+$') -%}
+      {%-     set _ = votes.update({a: votes.get(a, 0) + 1}) -%}
+      {%-   endif -%}
+      {%- endfor -%}
+      {{ votes | dict2items | selectattr('value', '>=', redis_sentinel_quorum | int)
+         | map(attribute='key') | first | default('') }}

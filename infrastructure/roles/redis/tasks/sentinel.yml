@@ -9,8 +9,8 @@
 #   1. what a quorum of the members' Sentinels says;
 #   2. else the one member whose Redis is a master with a replica connected
 #      (first rollout: the async-era primary, whatever the inventory says);
-#   3. else, when every answering instance is an empty master (a new fleet),
-#      the first compute host;
+#   3. else, when every member is an answering empty master or silent with
+#      no data on disk (a new fleet), the first compute host;
 #   4. else stop: never guess (a replica pointed at the wrong master throws
 #      its data away).
 # Commands run in the Redis container (it has redis-cli); the admin password
@@ -44,17 +44,7 @@
   when: not redis_sentinel_conf.stat.exists
 
 - name: Count the Sentinels' answers
-  ansible.builtin.set_fact:
-    redis_quorum_seed: >-
-      {%- set votes = {} -%}
-      {%- for r in redis_sentinel_answers.results | default([]) -%}
-      {%-   set a = (r.stdout_lines | default([]) | first | default('')) -%}
-      {%-   if a is match('^[0-9]+[.][0-9]+[.][0-9]+[.][0-9]+$') -%}
-      {%-     set _ = votes.update({a: votes.get(a, 0) + 1}) -%}
-      {%-   endif -%}
-      {%- endfor -%}
-      {{ votes | dict2items | selectattr('value', '>=', redis_sentinel_quorum | int)
-         | map(attribute='key') | first | default('') }}
+  ansible.builtin.include_tasks: seed_quorum.yml
   when: not redis_sentinel_conf.stat.exists
 
 # INFO as the admin user; a brand-new instance (empty ACL file) only knows
@@ -89,31 +79,23 @@
     - not redis_sentinel_conf.stat.exists
     - redis_quorum_seed | length == 0
 
-- name: Find the instance that holds the data
-  ansible.builtin.set_fact:
-    redis_data_masters: >-
-      {{ redis_member_info.results | selectattr('stdout', 'defined')
-         | selectattr('stdout', 'search', 'role:master')
-         | rejectattr('stdout', 'search', 'connected_slaves:0')
-         | map(attribute='item') | list }}
-    redis_answering: >-
-      {{ redis_member_info.results | selectattr('stdout', 'defined')
-         | selectattr('stdout', 'search', 'role:') | list }}
+# For the new-fleet rule: a member whose Redis does not answer may still
+# hold data on disk (stopped, crashed). Look on every member; a member that
+# cannot be reached fails the play here (never decide without it).
+- name: Look for Redis data on every member's disk
+  ansible.builtin.find:
+    paths: "{{ redis_data_dir }}"
+    patterns: ["dump.rdb", "appendonlydir"]
+    file_type: any
+  delegate_to: "{{ item }}"
+  loop: "{{ redis_members }}"
+  register: redis_member_disk
   when:
     - not redis_sentinel_conf.stat.exists
     - redis_quorum_seed | length == 0
 
 - name: Decide the first master
-  ansible.builtin.set_fact:
-    redis_seed_ip: >-
-      {%- if redis_quorum_seed | length > 0 -%}{{ redis_quorum_seed }}
-      {%- elif redis_data_masters | length == 1 -%}{{ hostvars[redis_data_masters | first].wireguard_ip }}
-      {%- elif redis_data_masters | length == 0 and redis_answering | length > 0
-             and (redis_answering | rejectattr('stdout', 'search', 'role:master') | list | length) == 0
-             and (redis_answering | selectattr('stdout', 'search', 'db[0-9]+:keys=') | list | length) == 0 -%}
-      {{- hostvars[groups['compute'] | first].wireguard_ip -}}
-      {%- else -%}unknown
-      {%- endif -%}
+  ansible.builtin.include_tasks: seed_decide.yml
   when: not redis_sentinel_conf.stat.exists
 
 - name: Never guess the master

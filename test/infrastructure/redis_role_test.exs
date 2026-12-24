@@ -36,4 +36,33 @@ defmodule OpsCenter.Infrastructure.RedisRoleTest do
     assert to_string(file["owner"]) == "999"
     assert file["group"] == "{{ redis_container_gid }}"
   end
+
+  @infra Path.expand("../../infrastructure", __DIR__)
+
+  # B-31: a new Sentinel's first master. Every case that could lose data
+  # (a data holder unreachable, two masters with data, split votes) must
+  # come out `unknown`, so the play stops instead of guessing.
+  @tag :tmp_dir
+  test "a new Sentinel never guesses its first master", %{tmp_dir: dir} do
+    vault = Path.join(dir, "no-vault.sh")
+    File.write!(vault, "#!/bin/sh\necho unused\n")
+    File.chmod!(vault, 0o700)
+
+    if System.find_executable("ansible-playbook") == nil do
+      IO.puts("ansible-playbook not installed: redis seed test skipped")
+    else
+      {out, code} =
+        System.cmd("ansible-playbook", ["-i", "localhost,", "tests/redis_sentinel_seed.yml"],
+          cd: @infra,
+          stderr_to_stdout: true,
+          env: [{"ANSIBLE_NOCOLOR", "1"}, {"ANSIBLE_VAULT_PASSWORD_FILE", vault}]
+        )
+
+      assert code == 0,
+             "redis seed cases failed:\n" <>
+               (out |> String.split("\n") |> Enum.take(-40) |> Enum.join("\n"))
+
+      assert out =~ "redis sentinel seed cases behaved as expected"
+    end
+  end
 end

@@ -1,0 +1,67 @@
+---
+# B-31: how a new Sentinel picks its first master (roles/redis/tasks/
+# seed_quorum.yml + seed_decide.yml), on fixed inputs: what each member's
+# Sentinel said, each member's INFO, and what is on each member's disk.
+# Never guessing is the point: every case that could lose data must give
+# `unknown`. Runs locally:
+#   ansible-playbook -i localhost, tests/redis_sentinel_seed.yml
+# Run by test/infrastructure/redis_role_test.exs.
+
+- name: Fake three members
+  hosts: localhost
+  connection: local
+  gather_facts: false
+  tasks:
+    - name: Add them
+      ansible.builtin.add_host:
+        name: "{{ item.name }}"
+        groups: "{{ item.groups }}"
+        ansible_connection: local
+        wireguard_ip: "{{ item.wg }}"
+      loop:
+        - {name: s1, groups: [compute], wg: 10.80.1.1}
+        - {name: s2, groups: [compute], wg: 10.80.2.1}
+        - {name: s3, groups: [db_voters], wg: 10.80.3.1}
+
+- name: Decide each case
+  hosts: localhost
+  connection: local
+  gather_facts: false
+  vars:
+    redis_sentinel_quorum: 2
+    redis_members: [s1, s2, s3]
+    cases:
+        - {name: first-rollout-host1, want: 10.80.1.1, sent: [],
+           info: [{item: s1, stdout: "role:master\r\nconnected_slaves:1\r\ndb0:keys=5"}, {item: s2, stdout: "role:slave\r\nconnected_slaves:0\r\ndb0:keys=5"}, {item: s3, rc: 1, stdout: ""}],
+           disk: [{item: s1, matched: 1}, {item: s2, matched: 1}, {item: s3, matched: 0}]}
+        - {name: first-rollout-host2-one-sentinel, want: 10.80.1.1, sent: [{stdout_lines: ["10.80.1.1", "6380"]}],
+           info: [{item: s1, stdout: "role:master\r\nconnected_slaves:1\r\ndb0:keys=5"}, {item: s2, stdout: "role:slave\r\nconnected_slaves:0"}]}
+        - {name: voter-with-quorum, want: 10.80.2.1, sent: [{stdout_lines: ["10.80.2.1", "6380"]}, {stdout_lines: ["10.80.2.1", "6380"]}], info: []}
+        - {name: hand-failover, want: 10.80.2.1, sent: [],
+           info: [{item: s1, stdout: "role:slave\r\nconnected_slaves:0"}, {item: s2, stdout: "role:master\r\nconnected_slaves:1\r\ndb0:keys=3"}]}
+        - {name: new-fleet-host1, want: 10.80.1.1, sent: [],
+           info: [{item: s1, stdout: "role:master\r\nconnected_slaves:0\r\n# Keyspace\r\n"}, {item: s2, rc: 125, stdout: ""}, {item: s3, rc: 125, stdout: ""}],
+           disk: [{item: s1, matched: 1}, {item: s2, matched: 0}, {item: s3, matched: 0}]}
+        - {name: data-holder-down-rest-empty, want: "", sent: [],
+           info: [{item: s1, rc: 125, stdout: ""}, {item: s2, stdout: "role:master\r\nconnected_slaves:0\r\n"}, {item: s3, stdout: "role:master\r\nconnected_slaves:0\r\n"}],
+           disk: [{item: s1, matched: 2}, {item: s2, matched: 1}, {item: s3, matched: 1}]}
+        - {name: member-disk-unknown, want: "", sent: [],
+           info: [{item: s1, stdout: "role:master\r\nconnected_slaves:0\r\n"}, {item: s2, rc: 125, stdout: ""}, {item: s3, stdout: "role:master\r\nconnected_slaves:0\r\n"}],
+           disk: [{item: s1, matched: 1}, {item: s3, matched: 1}]}
+        - {name: two-alone-with-data, want: "", sent: [],
+           info: [{item: s1, stdout: "role:master\r\nconnected_slaves:0\r\ndb0:keys=1"}, {item: s2, stdout: "role:master\r\nconnected_slaves:0\r\ndb0:keys=9"}, {item: s3, stdout: "role:slave\r\n"}],
+           disk: [{item: s1, matched: 1}, {item: s2, matched: 1}, {item: s3, matched: 1}]}
+        - {name: split-sentinel-votes, want: "", sent: [{stdout_lines: ["10.80.1.1","6380"]}, {stdout_lines: ["10.80.2.1","6380"]}],
+           info: [{item: s1, stdout: "role:master\r\nconnected_slaves:0\r\ndb0:keys=1"}, {item: s2, stdout: "role:master\r\nconnected_slaves:0\r\ndb0:keys=9"}],
+           disk: [{item: s1, matched: 1}, {item: s2, matched: 1}, {item: s3, matched: 0}]}
+  tasks:
+    - name: Run the role's decision on each case
+      ansible.builtin.include_tasks: redis_sentinel_seed_case.yml
+      loop: "{{ cases }}"
+      loop_control:
+        loop_var: c
+        label: "{{ c.name }}"
+
+    - name: Done
+      ansible.builtin.debug:
+        msg: "redis sentinel seed cases behaved as expected"

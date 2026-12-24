@@ -79,7 +79,9 @@ release.
   4. If you ever failed Redis over by hand, nothing to do: a new Sentinel
      is seeded with what a quorum of Sentinels says, else with the one
      instance that is a master with a replica connected, else (a fleet
-     with no data) the first compute host; never from the inventory. In
+     with no data: every member an empty master or with nothing on disk)
+     the first compute host; never from the inventory. Every member must
+     be reachable. In
      any other case the play stops before changing anything.
 
   Then run `site.yml --tags mariadb,redis` **without `--limit`** (the group

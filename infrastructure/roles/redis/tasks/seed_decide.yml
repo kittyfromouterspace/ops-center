@@ -1,0 +1,43 @@
+---
+# B-31: decide a new Sentinel's first master from what sentinel.yml read
+# (redis_quorum_seed from seed_quorum.yml, redis_member_info,
+# redis_member_disk). Separate so
+# tests/redis_sentinel_seed.yml can run the same decision on fixed inputs.
+# Sets redis_seed_ip: an address, or `unknown` (never guess).
+
+- name: Find the instance that holds the data
+  ansible.builtin.set_fact:
+    redis_data_masters: >-
+      {{ redis_member_info.results | selectattr('stdout', 'defined')
+         | selectattr('stdout', 'search', 'role:master')
+         | rejectattr('stdout', 'search', 'connected_slaves:0')
+         | map(attribute='item') | list }}
+    redis_answering: >-
+      {{ redis_member_info.results | selectattr('stdout', 'defined')
+         | selectattr('stdout', 'search', 'role:') | list }}
+    # New fleet: EVERY member is either an answering empty master or silent
+    # with nothing on disk (B-31 review: an unreachable data holder must
+    # never lose to an empty instance).
+    redis_all_empty: >-
+      {%- set ok = namespace(v=true) -%}
+      {%- for m in redis_members -%}
+      {%-   set i = redis_member_info.results | selectattr('item', 'equalto', m) | first | default({}) -%}
+      {%-   set d = redis_member_disk.results | selectattr('item', 'equalto', m) | first | default({}) -%}
+      {%-   set out = i.stdout | default('') -%}
+      {%-   if 'role:' in out -%}
+      {%-     if 'role:master' not in out or (out is search('db[0-9]+:keys=')) -%}{%- set ok.v = false -%}{%- endif -%}
+      {%-   elif (d.matched | default(1) | int) > 0 -%}{%- set ok.v = false -%}
+      {%-   endif -%}
+      {%- endfor -%}
+      {{ ok.v }}
+
+- name: Decide the first master
+  ansible.builtin.set_fact:
+    redis_seed_ip: >-
+      {%- if redis_quorum_seed | length > 0 -%}{{ redis_quorum_seed }}
+      {%- elif redis_data_masters | length == 1 -%}{{ hostvars[redis_data_masters | first].wireguard_ip }}
+      {%- elif redis_data_masters | length == 0 and redis_answering | length > 0
+             and (redis_all_empty | bool) -%}
+      {{- hostvars[groups['compute'] | first].wireguard_ip -}}
+      {%- else -%}unknown
+      {%- endif -%}
