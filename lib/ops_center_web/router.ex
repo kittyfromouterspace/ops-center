@@ -383,6 +383,10 @@ defmodule OpsCenterWeb.Router do
     # sessions (coding_agent mints per coder run).
     post "/ssh-cert", InternalController, :ssh_cert
 
+    # B-54: narrow GitHub tokens from OpsCenter's App for the Agents add-on
+    # (a :github_token_minter grant only).
+    post "/github-token", GitHubTokenController, :create
+
     post "/heartbeat", HeartbeatController, :heartbeat
 
     # B-3252: the private metrics channel. Capability grants only — the

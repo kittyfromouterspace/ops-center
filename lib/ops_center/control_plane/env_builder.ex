@@ -211,6 +211,7 @@ defmodule OpsCenter.ControlPlane.EnvBuilder do
     |> Map.merge(domains_map(project))
     |> Map.merge(step_timings_map(project))
     |> Map.merge(ssh_cert_map(project))
+    |> Map.merge(github_token_map(project))
     |> Map.merge(build_worker_map(project))
     |> Map.merge(meilisearch_map(project, pb_ip))
     # Server-aware platform URLs come LAST so they override any stale
@@ -468,6 +469,7 @@ defmodule OpsCenter.ControlPlane.EnvBuilder do
     |> Map.merge(domains_map(project))
     |> Map.merge(step_timings_map(project))
     |> Map.merge(ssh_cert_map(project))
+    |> Map.merge(github_token_map(project))
     |> Map.merge(build_worker_map(project))
     |> Map.merge(meilisearch_map(project, pb_ip))
     |> Map.merge(platform_urls_map(server_name, project.slug))
@@ -612,6 +614,23 @@ defmodule OpsCenter.ControlPlane.EnvBuilder do
         %{},
         "OPS_CENTER_SSH_CERT_TOKEN",
         CapabilityGrants.ssh_cert_env_token(project)
+      )
+    else
+      %{}
+    end
+  end
+
+  # B-54: `POST /api/internal/github-token` hands out narrow GitHub tokens from
+  # OpsCenter's App, so it accepts ONLY a `:github_token_minter` grant,
+  # delivered as OPS_CENTER_GITHUB_TOKEN_GRANT to projects that opt in
+  # (`"GITHUB_TOKEN_MINT" => "enabled"`, the Agents add-on). Every other
+  # project's map is byte-identical (B-815).
+  defp github_token_map(project) do
+    if Map.get(project.config || %{}, "GITHUB_TOKEN_MINT") == "enabled" do
+      maybe_put_value(
+        %{},
+        "OPS_CENTER_GITHUB_TOKEN_GRANT",
+        CapabilityGrants.github_token_env_token(project)
       )
     else
       %{}

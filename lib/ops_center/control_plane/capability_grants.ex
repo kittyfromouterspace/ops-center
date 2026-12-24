@@ -355,6 +355,31 @@ defmodule OpsCenter.ControlPlane.CapabilityGrants do
   end
 
   @doc """
+  EnvBuilder render-time helper (B-54): the plaintext of `project`'s
+  `:github_token_minter` grant, the only credential
+  `POST /api/internal/github-token` accepts. Issued idempotently, one seat per
+  project. Returns nil on any failure; the project then cannot mint until a
+  re-render succeeds (fail closed).
+  """
+  def github_token_env_token(project) do
+    subject = "#{project.slug}/github_token"
+
+    case issue_or_existing(:github_token_minter,
+           subject: subject,
+           slug: project.slug,
+           capabilities: [:mint_github_token]
+         ) do
+      {:ok, _grant, plaintext} ->
+        plaintext
+
+      {:error, error} ->
+        Logger.warning("CapabilityGrants.github_token_env_token failed for subject=#{subject}: #{inspect(error)}")
+
+        nil
+    end
+  end
+
+  @doc """
   EnvBuilder render-time helper (B-1452): the plaintext of `project`'s
   `:ssh_cert_minter` grant, the ONLY credential `POST /api/internal/ssh-cert`
   accepts. A minted cert is NOPASSWD-sudo `ops-agent` on every host, so the

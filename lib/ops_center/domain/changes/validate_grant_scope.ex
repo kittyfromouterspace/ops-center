@@ -20,6 +20,7 @@ defmodule OpsCenter.Domain.Changes.ValidateGrantScope do
         :project_domains -> [:slug]
         :gate_runner -> [:slug]
         :ssh_cert_minter -> [:slug]
+        :github_token_minter -> [:slug]
         :build_worker -> []
         _ -> []
       end

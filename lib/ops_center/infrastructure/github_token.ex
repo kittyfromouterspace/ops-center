@@ -29,6 +29,9 @@ defmodule OpsCenter.Infrastructure.GitHubToken do
   # re-mint this long before the token's own expiry
   @refresh_margin_s 300
   @status_ttl_ms to_timeout(minute: 5)
+  # B-54: what a narrow token for the Agents add-on may ask for
+  @scoped_permissions ~w(contents pull_requests statuses metadata)
+  @scoped_levels ~w(read write)
 
   @type mode :: :app | :oauth | :none
 
@@ -96,11 +99,44 @@ defmodule OpsCenter.Infrastructure.GitHubToken do
     end
   end
 
+  @doc """
+  B-54: a token for ONE repository (`"owner/name"`) with only `permissions`
+  (`%{"statuses" => "write"}`), minted from OpsCenter's GitHub App for the
+  Agents add-on. GitHub enforces the narrowing (`repositories` and
+  `permissions` on `access_tokens`), so the token can't do more even if it
+  leaks.
+
+  Refused before GitHub: a malformed repo (`:bad_repo`), an owner other than
+  the installation's account (`:repo_not_in_installation`), a permission
+  outside #{inspect(@scoped_permissions)} (`{:permission_not_allowed, p}`), a
+  level other than read/write (`{:bad_permission_level, p}`), none at all
+  (`:no_permissions`). OAuth mode can't narrow a token (`:not_app_mode`).
+
+  Cached per (repo, permissions) until five minutes before expiry. Never
+  logs the token.
+  """
+  @spec scoped(String.t(), map()) ::
+          {:ok, %{token: String.t(), expires_at: DateTime.t()}} | {:error, term()}
+  def scoped(repo, permissions) when is_map(permissions) do
+    with {:ok, owner, name} <- parse_repo(repo),
+         {:ok, perms} <- check_permissions(permissions),
+         {:ok, creds} <- scoped_credentials(),
+         :ok <- same_account(owner, creds.account) do
+      scoped_token(creds, name, perms)
+    end
+  end
+
+  def scoped(_repo, _permissions), do: {:error, :no_permissions}
+
   @doc false
-  # Tests and rejected/2: forget the cached token and status.
+  # Tests and rejected/2: forget the cached tokens and status.
   def reset_cache do
     :persistent_term.erase(@token_key)
     :persistent_term.erase(@status_key)
+
+    for {{__MODULE__, :scoped, _} = key, _} <- :persistent_term.get(),
+        do: :persistent_term.erase(key)
+
     :ok
   end
 
@@ -146,14 +182,14 @@ defmodule OpsCenter.Infrastructure.GitHubToken do
     end
   end
 
-  defp mint(creds) do
+  defp mint(creds, body \\ nil) do
     jwt = jwt(creds.app_id, creds.pem)
 
     case Req.post(
            [
              url: "#{@api}/app/installations/#{URI.encode(creds.installation_id)}/access_tokens",
              headers: headers(jwt)
-           ] ++ http_opts()
+           ] ++ if(body, do: [json: body], else: []) ++ http_opts()
          ) do
       {:ok, %{status: 201, body: %{"token" => token, "expires_at" => expires_at}}} ->
         case DateTime.from_iso8601(expires_at) do
@@ -170,6 +206,74 @@ defmodule OpsCenter.Infrastructure.GitHubToken do
   rescue
     # a malformed private key; never include it in the reason
     e in [MatchError, ArgumentError, ErlangError] -> {:error, {:bad_private_key, e.__struct__}}
+  end
+
+  # ── scoped tokens (B-54) ───────────────────────────────────────────────────
+
+  defp parse_repo(repo) when is_binary(repo) do
+    case String.split(repo, "/") do
+      [owner, name] ->
+        if Regex.match?(~r/\A[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})\z/, owner) and
+             Regex.match?(~r/\A[A-Za-z0-9._-]{1,100}\z/, name) and name not in [".", ".."],
+           do: {:ok, owner, name},
+           else: {:error, :bad_repo}
+
+      _ ->
+        {:error, :bad_repo}
+    end
+  end
+
+  defp parse_repo(_), do: {:error, :bad_repo}
+
+  defp check_permissions(perms) when map_size(perms) == 0, do: {:error, :no_permissions}
+
+  defp check_permissions(perms) do
+    Enum.reduce_while(perms, {:ok, %{}}, fn {k, v}, {:ok, acc} ->
+      k = to_string(k)
+
+      cond do
+        k not in @scoped_permissions -> {:halt, {:error, {:permission_not_allowed, k}}}
+        v not in @scoped_levels -> {:halt, {:error, {:bad_permission_level, k}}}
+        true -> {:cont, {:ok, Map.put(acc, k, v)}}
+      end
+    end)
+  end
+
+  defp scoped_credentials do
+    case app_credentials() do
+      {:ok, creds} ->
+        case load("app_account") do
+          {:ok, account} -> {:ok, Map.put(creds, :account, String.trim(account))}
+          :error -> {:error, :installation_account_unknown}
+        end
+
+      :error ->
+        {:error, :not_app_mode}
+    end
+  end
+
+  defp same_account(owner, account) do
+    if String.downcase(owner) == String.downcase(account),
+      do: :ok,
+      else: {:error, :repo_not_in_installation}
+  end
+
+  defp scoped_token(creds, name, perms) do
+    fingerprint = :crypto.hash(:sha256, [creds.app_id, 0, creds.installation_id, 0, creds.pem])
+    key = {__MODULE__, :scoped, {String.downcase(name), Enum.sort(perms)}}
+    now = System.system_time(:second)
+
+    case :persistent_term.get(key, nil) do
+      {^fingerprint, token, expires_at} when expires_at - now > @refresh_margin_s ->
+        {:ok, %{token: token, expires_at: DateTime.from_unix!(expires_at)}}
+
+      _ ->
+        with {:ok, token, expires_at} <-
+               mint(creds, %{"repositories" => [name], "permissions" => perms}) do
+          :persistent_term.put(key, {fingerprint, token, expires_at})
+          {:ok, %{token: token, expires_at: DateTime.from_unix!(expires_at)}}
+        end
+    end
   end
 
   # ── status ─────────────────────────────────────────────────────────────────
