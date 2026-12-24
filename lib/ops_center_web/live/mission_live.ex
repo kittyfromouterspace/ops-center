@@ -41,6 +41,7 @@ defmodule OpsCenterWeb.MissionLive do
   alias OpsCenter.MissionProgress
   alias OpsCenter.PubSub.Broadcaster
   alias OpsCenter.VictoriaLogs.Client, as: LogsClient
+  alias OpsCenterWeb.Components.EnvironmentSwitch
 
   require Ash.Query
   require Logger
@@ -104,6 +105,11 @@ defmodule OpsCenterWeb.MissionLive do
               socket
               |> assign(:page_title, project.name)
               |> assign(:project, project)
+              # B-5260: the TEST | LIVE switch, nil unless part of a pair.
+              |> assign(
+                :env_switch,
+                EnvironmentSwitch.build(project, &can_open_project?(socket, &1))
+              )
               |> assign(:tabs, @tabs)
               |> assign(:active_tab, :overview)
               |> assign(:progress, nil)
@@ -1120,6 +1126,12 @@ defmodule OpsCenterWeb.MissionLive do
     end
   end
 
+  # B-5260: may the viewer open this project's page (the other environment)?
+  defp can_open_project?(socket, project_id) do
+    OpsCenter.Access.fleet_operator?(socket.assigns.current_user) or
+      project_id in (socket.assigns[:member_project_ids] || [])
+  end
+
   defp load_project_by_slug(slug, _user) do
     # We do not authorize at the read layer here — `require_project_access/2`
     # in mount runs against the resolved project_id and is the authoritative
@@ -1534,6 +1546,8 @@ defmodule OpsCenterWeb.MissionLive do
         </button>
       </:actions>
     </.page_header>
+
+    <EnvironmentSwitch.environment_switch :if={@env_switch} switch={@env_switch} />
 
     <.tab_nav tabs={@tabs} active_tab={@active_tab} />
 

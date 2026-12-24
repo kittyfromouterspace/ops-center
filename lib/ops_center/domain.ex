@@ -64,6 +64,9 @@ defmodule OpsCenter.Domain do
     :domain,
     :domains,
     :mission_group,
+    # B-5260: test/live environment and the live project's test slug.
+    :environment,
+    :environment_of,
     :database_name,
     :memory_mb,
     :disk_size_mb,
@@ -194,7 +197,16 @@ defmodule OpsCenter.Domain do
     # forbidden, because they accept internal fields (vm_ip, release_cookie).
     tool :add_project, FleetControl, :add_project,
       description:
-        "Add a tenant project (admin): slug, name, repo (git URL), stack (phoenix|otp|laravel|php_plain|nextjs|flask|static), target_servers (registered names), optional branch (branch or tag, default main), port (default 4000), memory_mb, cpu_units, domain. Then provision_project inside a break-glass window, then build_project. Verify with get_project_by_slug."
+        "Add a tenant project (admin): slug, name, repo (git URL), stack (phoenix|otp|laravel|php_plain|nextjs|flask|static), target_servers (registered names), optional branch (branch or tag, default main), port (default 4000), memory_mb, cpu_units, domain, environment (test|live, B-5260). Then provision_project inside a break-glass window, then build_project. Verify with get_project_by_slug."
+
+    # B-5260: test/live environments of one product (B-5259 design).
+    tool :link_environments, FleetControl, :link_environments,
+      description:
+        "Link a test project and a live project of one product (admin, B-5260): one mission page for both; live runs test's builds (artifact_source_slug) with its version pinned, so it only moves on repin_project. Idempotent. Args: test, live (slugs). Verify with get_project_by_slug (environment, environment_of)."
+
+    tool :unlink_environments, FleetControl, :unlink_environments,
+      description:
+        "Remove the link between a live project and its test project (admin, B-5260). Both keep their environment; live stops using test's builds and keeps its version pin. Args: live (slug). Verify with get_project_by_slug."
 
     # B-5130: change VM resources without the forbidden raw update_project.
     tool :set_project_resources, FleetControl, :set_project_resources,
