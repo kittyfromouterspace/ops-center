@@ -176,6 +176,7 @@ defmodule OpsCenter.Monitoring.Category do
     log_shipping_silent: :platform,
     app_probe_stale: :platform,
     cloudflare_ranges_refresh: :platform,
+    github_token_rejected: :platform,
     rule_evaluate_timeout: :platform,
     monitoring_dispatch_stale: :platform,
     # Certificates are renewed by the edge, not by the project (decided 2026-10-27).

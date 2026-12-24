@@ -526,6 +526,9 @@ defmodule OpsCenter.Domain.Alert do
                     # Cloudflare's published ranges, or a refresh was refused or
                     # failed. Event-sourced (13 h TTL), raised by the job.
                     :cloudflare_ranges_refresh,
+                    # B-41: GitHub refused the stored GitHub token; the release
+                    # channel fell back to anonymous. Event-sourced (1 h TTL).
+                    :github_token_rejected,
                     # B-2213: a Meili host rejoined the search pool with its
                     # prewarm capped or failed. Event-sourced (6 h TTL).
                     :meili_warm_cold,
