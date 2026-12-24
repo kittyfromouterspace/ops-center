@@ -42,6 +42,28 @@ defmodule OpsCenter.Maintenance.RebootWaveTest do
     end
   end
 
+  # B-47: the MySQL/Redis side, scripted the same way.
+  defmodule FakeSqlRedis do
+    @moduledoc false
+    defp cfg, do: Application.get_env(:ops_center, :reboot_wave_fake_sql_redis, %{})
+    defp tell(msg), do: if(pid = cfg()[:pid], do: send(pid, msg))
+
+    def fence(server) do
+      tell({:sql_fence, server})
+      cfg()[:fence] || :ok
+    end
+
+    def switch(server) do
+      tell({:sql_switch, server})
+      cfg()[:switch] || {:ok, "MySQL primary not on #{server}; Redis master not on #{server}"}
+    end
+
+    def rejoined?(server) do
+      tell({:sql_rejoined?, server})
+      cfg()[:rejoined] || :ok
+    end
+  end
+
   setup do
     use_noop_recollect_embedding()
     on_exit(&drain_recollect_tasks/0)
@@ -64,6 +86,7 @@ defmodule OpsCenter.Maintenance.RebootWaveTest do
     end)
 
     Application.put_env(:ops_center, :reboot_wave_switchover_mod, FakeSwitchover)
+    Application.put_env(:ops_center, :reboot_wave_sql_redis_mod, FakeSqlRedis)
     # B-3044: quiet by default; tests that need work in flight script it.
     Application.put_env(:ops_center, :quiet_window, check_fun: fn _server, _opts -> quiet_answer() end)
 
@@ -86,6 +109,8 @@ defmodule OpsCenter.Maintenance.RebootWaveTest do
             :reboot_wave_dry_run_override,
             :reboot_wave_switchover_mod,
             :reboot_wave_fake_switchover,
+            :reboot_wave_sql_redis_mod,
+            :reboot_wave_fake_sql_redis,
             :reboot_wave_patroni_voters,
             :reboot_wave_dispatch_override,
             :quiet_window,
@@ -515,6 +540,115 @@ defmodule OpsCenter.Maintenance.RebootWaveTest do
       {:ok, %{"wave" => wave}} = RebootWave.start(dry_run: true, now: @t0)
       assert [%{"state" => "refused", "reason" => "raft_quorum_at_risk" <> _}] = wave["hosts"]
       assert_received {:quorum_fence, "server5"}
+    end
+
+    test "B-47: a host whose reboot would cost the MySQL or Redis majority is refused" do
+      fleet([plan("server6")])
+
+      Application.put_env(:ops_center, :reboot_wave_fake_sql_redis, %{
+        pid: self(),
+        fence: {:refuse, "mysql_majority_at_risk", "MySQL: 2 of 3 members ONLINE"}
+      })
+
+      {:ok, %{"wave" => wave}} = RebootWave.start(dry_run: true, now: @t0)
+      assert [%{"state" => "refused", "reason" => "mysql_majority_at_risk" <> _}] = wave["hosts"]
+      assert_received {:sql_fence, "server6"}
+      refute_received {:sql_switch, _}
+    end
+
+    test "B-47: an approved host has its MySQL primary and Redis master moved after Patroni, then dispatched" do
+      fleet([plan("server4", leader: true)])
+      me = self()
+      Application.put_env(:ops_center, :reboot_wave_fake_sql_redis, %{pid: me})
+
+      Application.put_env(:ops_center, :reboot_wave_dispatch_override, fn p, _ ->
+        send(me, :dispatched)
+        {:ok, %{p | status: :executed}}
+      end)
+
+      {:ok, %{"wave" => %{"hosts" => [%{"proposal_id" => pid}]}}} = start_real(@t0)
+      set_proposal_status(pid, :approved)
+      w = RebootWave.tick(@t0)
+
+      {:messages, msgs} = Process.info(self(), :messages)
+
+      relevant =
+        Enum.filter(
+          msgs,
+          &(&1 == :dispatched or match?({:switchover, _}, &1) or match?({:sql_switch, _}, &1))
+        )
+
+      assert relevant == [{:switchover, "server4"}, {:sql_switch, "server4"}, :dispatched]
+      assert Enum.at(w.hosts, 0)["state"] == "verifying"
+    end
+
+    test "B-47: a failed MySQL/Redis switch aborts the wave and never dispatches" do
+      fleet([plan("server6")])
+      me = self()
+
+      Application.put_env(:ops_center, :reboot_wave_dispatch_override, fn p, _ ->
+        send(me, :dispatched)
+        {:ok, %{p | status: :executed}}
+      end)
+
+      Application.put_env(:ops_center, :reboot_wave_fake_sql_redis, %{
+        pid: me,
+        switch: {:error, "mysql_switch_unverified", "server7 is not the primary within 30 s"}
+      })
+
+      {:ok, %{"wave" => %{"hosts" => [%{"proposal_id" => pid}]}}} = start_real(@t0)
+      set_proposal_status(pid, :approved)
+      w = RebootWave.tick(@t0)
+
+      assert w.status == :aborted
+      assert w.abort_reason =~ "server6: mysql_switch_unverified"
+      refute_received :dispatched
+    end
+
+    test "B-47: the MySQL/Redis fence is re-checked at dispatch" do
+      fleet([plan("server6")])
+      me = self()
+
+      Application.put_env(:ops_center, :reboot_wave_dispatch_override, fn p, _ ->
+        send(me, :dispatched)
+        {:ok, %{p | status: :executed}}
+      end)
+
+      {:ok, %{"wave" => %{"hosts" => [%{"proposal_id" => pid}]}}} = start_real(@t0)
+
+      Application.put_env(:ops_center, :reboot_wave_fake_sql_redis, %{
+        pid: me,
+        fence: {:refuse, "redis_replicas_at_risk", "Redis: master server7 has 1 of 2 replicas"}
+      })
+
+      set_proposal_status(pid, :approved)
+      w = RebootWave.tick(@t0)
+
+      assert w.status == :aborted
+      assert w.abort_reason =~ "server6: redis_replicas_at_risk"
+      refute_received {:sql_switch, _}
+      refute_received :dispatched
+    end
+
+    test "B-47: a rebooted host is done only once its MySQL and Redis members are back" do
+      fleet([plan("server6")])
+      {:ok, %{"wave" => %{"hosts" => [%{"proposal_id" => pid}]}}} = start_real(@t0)
+      set_proposal_status(pid, :executed)
+      RebootWave.tick(@t0)
+
+      Application.put_env(:ops_center, :reboot_wave_fake_sql_redis, %{
+        pid: self(),
+        rejoined: {:pending, "MySQL: 2 of 3 members ONLINE (server6 RECOVERING)"}
+      })
+
+      fleet([plan("server6", running: "7.0.0-44-generic")])
+      w = RebootWave.tick(DateTime.shift(@t0, minute: 10))
+      assert Enum.at(w.hosts, 0)["state"] == "verifying"
+      assert_received {:sql_rejoined?, "server6"}
+
+      Application.put_env(:ops_center, :reboot_wave_fake_sql_redis, %{})
+      w = RebootWave.tick(DateTime.shift(@t0, minute: 12))
+      assert Enum.at(w.hosts, 0)["state"] == "done"
     end
 
     test "B-3047: a non-Patroni host never asks the quorum fence" do
