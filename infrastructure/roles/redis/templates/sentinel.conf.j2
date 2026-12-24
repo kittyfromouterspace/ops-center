@@ -10,7 +10,7 @@ sentinel announce-ip {{ redis_mesh_ip }}
 sentinel announce-port {{ redis_sentinel_port }}
 requirepass {{ redis_admin_password }}
 sentinel sentinel-pass {{ redis_admin_password }}
-sentinel monitor {{ redis_sentinel_master_name }} {{ redis_initial_master_ip }} {{ redis_container_port }} {{ ((redis_members | length) // 2) + 1 }}
+sentinel monitor {{ redis_sentinel_master_name }} {{ redis_initial_master_ip }} {{ redis_container_port }} {{ redis_sentinel_quorum }}
 sentinel auth-user {{ redis_sentinel_master_name }} {{ redis_admin_user }}
 sentinel auth-pass {{ redis_sentinel_master_name }} {{ redis_admin_password }}
 sentinel down-after-milliseconds {{ redis_sentinel_master_name }} {{ redis_sentinel_down_after_ms }}

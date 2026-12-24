@@ -1,0 +1,113 @@
+---
+# B-31: three MySQL members (two compute hosts and a db voter) form a Group
+# Replication group; the voter never becomes primary and the compute hosts'
+# HAProxy follows the primary over opscenter-dbcheck. Runs locally:
+#   ansible-playbook -i localhost, tests/mariadb_group.yml
+# Run by test/infrastructure/mariadb_role_test.exs.
+
+- name: Fake a three-member group
+  hosts: localhost
+  connection: local
+  gather_facts: false
+  tasks:
+    - name: Add the members
+      ansible.builtin.add_host:
+        name: "{{ item.name }}"
+        groups: "{{ item.groups }}"
+        ansible_connection: local
+        mariadb_engine: mysql
+        wireguard_ip: "{{ item.wg }}"
+        fc_bridge_ip: "{{ item.fc | default(omit) }}"
+      loop:
+        - {name: gr1, groups: [compute, core], wg: 10.80.1.1, fc: 172.20.1.1}
+        - {name: gr2, groups: [compute, core], wg: 10.80.2.1, fc: 172.20.2.1}
+        - {name: gr3, groups: [db_voters, core], wg: 10.80.3.1}
+
+    - name: Make the output directory
+      ansible.builtin.tempfile:
+        state: directory
+        suffix: mariadb-group
+      register: out
+
+    - name: Share it
+      ansible.builtin.set_fact:
+        out_dir: "{{ out.path }}"
+
+- name: Render each member
+  hosts: compute:db_voters
+  connection: local
+  gather_facts: false
+  vars:
+    vault_mariadb_root_password: "TestRootPw123"
+    out_dir: "{{ hostvars['localhost'].out_dir }}"
+  tasks:
+    - name: Read the role defaults (as the role does)
+      ansible.builtin.include_role:
+        name: ../roles/mariadb
+        tasks_from: expose.yml
+        public: true
+
+    - name: Topology
+      ansible.builtin.assert:
+        that:
+          - mariadb_group_replication | bool
+          - mariadb_members == ['gr1', 'gr2', 'gr3']
+          - mariadb_gr_bootstrap_host == 'gr1'
+          - "(mariadb_server_id | int) == {'gr1': 1, 'gr2': 2, 'gr3': 3}[inventory_hostname]"
+        fail_msg: "{{ inventory_hostname }}: gr={{ mariadb_group_replication }} members={{ mariadb_members }} id={{ mariadb_server_id }}"
+
+    - name: Render the templates
+      ansible.builtin.template:
+        src: "../roles/mariadb/templates/{{ item }}"
+        dest: "{{ out_dir }}/{{ inventory_hostname }}-{{ item }}"
+        mode: "0600"
+      # The frontend is rendered on compute hosts only, as the role does.
+      loop: "{{ ['mariadb.container.j2'] + (['mariadb-haproxy.cfg.j2'] if inventory_hostname in groups['compute'] else []) }}"
+
+    - name: Read them back
+      ansible.builtin.set_fact:
+        c: "{{ lookup('file', out_dir ~ '/' ~ inventory_hostname ~ '-mariadb.container.j2') }}"
+        h: "{{ lookup('file', out_dir ~ '/' ~ inventory_hostname ~ '-mariadb-haproxy.cfg.j2', errors='ignore') | default('', true) }}"
+
+    - name: Every member runs Group Replication
+      ansible.builtin.assert:
+        that:
+          - "'Image=docker.io/library/mysql:8.4' in c"
+          - "'--plugin-load-add=group_replication.so' in c"
+          - "'--plugin-load-add=mysql_clone.so' in c"
+          - "'--loose-group-replication-single-primary-mode=ON' in c"
+          - "'--loose-group-replication-start-on-boot=OFF' in c"
+          - "'--loose-group-replication-exit-state-action=OFFLINE_MODE' in c"
+          - "'--loose-group-replication-autorejoin-tries=2016' in c"
+          - "'--report-host=' ~ wireguard_ip in c"
+          - "'10.80.1.1:33061' in c and '10.80.3.1:33061' in c"
+        fail_msg: "{{ inventory_hostname }}: {{ c }}"
+
+    - name: The voter never becomes primary
+      ansible.builtin.assert:
+        that:
+          - "('--loose-group-replication-member-weight=0' in c) == (inventory_hostname == 'gr3')"
+
+    - name: The frontend follows the primary over the health check
+      ansible.builtin.assert:
+        that:
+          - "'httpchk GET /mysql/primary' in h"
+          - "'on-marked-down shutdown-sessions' in h"
+          - "'10.80.1.1:3307 check port 8011' in h"
+          - "'10.80.3.1:3307 check port 8011' in h"
+        fail_msg: "{{ h }}"
+      when: inventory_hostname in groups['compute']
+
+- name: Clean up
+  hosts: localhost
+  connection: local
+  gather_facts: false
+  tasks:
+    - name: Remove the output directory
+      ansible.builtin.file:
+        path: "{{ out_dir }}"
+        state: absent
+
+    - name: Done
+      ansible.builtin.debug:
+        msg: "mariadb group cases behaved as expected"

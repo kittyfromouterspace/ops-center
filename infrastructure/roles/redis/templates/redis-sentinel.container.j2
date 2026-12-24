@@ -1,6 +1,8 @@
 [Unit]
 Description=Redis Sentinel (OpsCenter Redis failover, B-31)
-After=network.target {{ redis_container_name }}.service
+{# No ordering after Redis: after a reboot the instances wait for a Sentinel
+   quorum, so the Sentinels must not wait for them. #}
+After=network.target
 
 [Container]
 Image={{ redis_image }}

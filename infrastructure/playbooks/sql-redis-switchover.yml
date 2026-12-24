@@ -9,7 +9,7 @@
 # promotes the best replica; with two compute hosts that is the other one.
 # Run it for the host that should become primary. No-op when it already is.
 - name: Switch the MySQL primary and Redis master
-  hosts: "{{ target }}"
+  hosts: "{{ target | default('no_hosts') }}"
   become: true
   gather_facts: false
   pre_tasks:

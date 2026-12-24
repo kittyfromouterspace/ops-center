@@ -86,6 +86,10 @@ mariadb_gr_member_weight: "{{ 0 if inventory_hostname not in groups['compute'] e
 # leaves the group (writes block meanwhile, they never fork). It then goes
 # super_read_only and keeps trying to rejoin.
 mariadb_gr_unreachable_majority_timeout: 30
+# A member that left the group (lost the majority) retries joining every
+# five minutes this many times: 2016 is a week, the server maximum. After
+# that it stays out (super_read_only) until it is restarted.
+mariadb_gr_autorejoin_tries: 2016
 # Where the group is created the first time (the host that holds the data:
 # the old async primary). Never used again once a member has joined.
 mariadb_gr_bootstrap_host: "{{ groups['compute'] | first }}"

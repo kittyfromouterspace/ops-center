@@ -53,9 +53,16 @@ voter.
   (isolated, or back after an outage) refuses writes; with the voter's
   replica there is always one replica while two hosts are up.
 - redis.conf stays read-only and Ansible-owned. A small start wrapper asks the
-  Sentinels who the master is and starts the instance as its replica; with no
-  Sentinel answering it falls back to the bootstrap host. Sentinel's own state
-  file lives in its data dir.
+  Sentinels who the master is and starts the instance as its replica, but only
+  when a quorum agrees on the address (a replica throws its own data away).
+  Without a quorum within 30 s it starts on its own data, follows nobody and
+  takes no writes; the Sentinels re-point it. Sentinels do not wait for Redis
+  to start. Sentinel's own state file lives in its data dir. (Review: the
+  first version fell back to the bootstrap host, which after a failover and a
+  full reboot would have resynced the new master from the old one.)
+- `min-replicas-max-lag 3` stays below Sentinel's down-after (5 s), so an
+  isolated master refuses writes before another is promoted (lab: 4.6 s with
+  lag 4).
 
 **Routing: `opscenter-dbcheck`, the Patroni REST API for both.**
 

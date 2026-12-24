@@ -14,8 +14,8 @@ failover changes nothing.
 |---|---|---|
 | Votes | the group (Paxos majority) | the Sentinels (quorum 2 of 3) |
 | Never primary | the db voter (weight 0) unless it is the last member of a majority | the db voter (`replica-priority 0`) |
-| Fencing | a member that loses the majority blocks writes, leaves after 30 s, goes `super_read_only` | a master with no good replica refuses writes (`min-replicas-to-write 1`) |
-| Coming back | rejoins by itself (`start_on_boot`, persisted) as a secondary | the start wrapper asks the Sentinels and starts as a replica |
+| Fencing | a member that loses the majority blocks writes, leaves after 30 s, goes `super_read_only` | a master with no replica in sync for 3 s refuses writes (`min-replicas-to-write 1`), before the Sentinels (5 s) promote another |
+| Coming back | rejoins by itself (`start_on_boot`, persisted) as a secondary; after a network split it retries every 5 min for a week | the start wrapper follows the master a quorum of Sentinels names; without a quorum (30 s) it keeps its own data, takes no writes and lets the Sentinels re-point it |
 | Typical switch time | about 20 s | about 6 s |
 
 ## Look
@@ -46,12 +46,22 @@ down. It rejoins by itself when it starts. If it stays out:
 again. A MySQL member that was away longer than the binary-log retention
 (30 days) is refilled with the clone plugin automatically.
 
-**A MySQL member is in ERROR.** It lost the majority (network) and left the
-group; it retries every five minutes (three times). After the network is
-back: `systemctl restart mariadb` there to rejoin at once.
+**A MySQL member is in ERROR or OFFLINE.** It lost the majority (network)
+and left the group; it retries every five minutes for a week
+(`mariadb_gr_autorejoin_tries`), then stays out until restarted. After the
+network is back: `systemctl restart mariadb` there to rejoin at once.
 
 **A Redis replica's link is down.** `systemctl restart redis` on that host:
-the start wrapper asks the Sentinels for the master and follows it.
+the start wrapper asks the Sentinels for the master and follows it. It
+follows only an address a quorum (2) agrees on: starting as a replica throws
+the local data away, so it never guesses.
+
+**Every Redis instance is a master with no replicas, writes fail with
+NOREPLICAS.** They started while no Sentinel quorum answered (e.g. a reboot
+of every host). Each kept its own data and refuses writes. Start the
+Sentinels (`systemctl start redis-sentinel` on each member): they re-point
+the instances to the master they recorded. Never `REPLICAOF` by hand
+towards a guess: the instance you point loses its data.
 
 **Two Redis masters (critical).** Normally a returning old master for a few
 seconds, before the Sentinels demote it. If it persists, the Sentinels
@@ -81,7 +91,10 @@ few seconds of errors while the primary moves.
 Every MySQL member was down at the same time (all hosts rebooted at once).
 The group does not restart itself after that, by design: bootstrapping the
 wrong member would throw away the newest writes. The Ansible role refuses
-too and points here.
+too and points here. `opscenter-mysql-group bootstrap` also refuses when any
+other member is unreachable or still in a group, when this member joined a
+group before, or when it holds no data, so it cannot create a second group
+next to a running one.
 
 1. On every member, read `gtid_executed`:
    `sudo podman exec mariadb sh -c 'MYSQL_PWD="$MYSQL_ROOT_PASSWORD" mysql -uroot --protocol=TCP -h <member-ip> -P 3307 -N -e "SELECT @@gtid_executed"'`
@@ -97,8 +110,9 @@ too and points here.
 4. On each other member: `STOP GROUP_REPLICATION; SET GLOBAL offline_mode = OFF; START GROUP_REPLICATION;`
 5. Check with `opscenter-mysql-group state` on each.
 
-Redis needs nothing: the Sentinels keep their state on disk and pick the
-master again once two of them run.
+Redis needs nothing: the instances start on their own data without taking
+writes, and the Sentinels (state on disk) re-point them to the master they
+recorded once two of them run.
 
 ## Setup and first conversion
 
@@ -107,4 +121,5 @@ the first run converts in place: the old primary creates the group (its
 data stays), the old replica joins with an incremental catch-up, the db
 voter joins empty and copies the data. Writes to MySQL stop for the minute
 between the old primary's restart and the group's creation; plan for it.
-Run it without `--limit`: the group play needs every member.
+Run it without `--limit`: the group play needs every member and fails
+before deciding anything when one is missing or unreachable.

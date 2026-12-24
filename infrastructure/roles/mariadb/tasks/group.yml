@@ -9,6 +9,18 @@
 # ONLINE now, every member was down at once: the run stops and points at the
 # runbook, because bootstrapping the wrong member loses the newest writes.
 
+# B-31 review: decide only with every member in view. A member missing from
+# the play (--limit, unreachable) could be running the group; creating one
+# without it would split the data.
+- name: Refuse to decide without every member
+  ansible.builtin.assert:
+    that: mariadb_members | difference(ansible_play_hosts) | length == 0
+    fail_msg: >-
+      The group play needs every member: missing
+      {{ mariadb_members | difference(ansible_play_hosts) }} (--limit or
+      unreachable). Run without --limit once they are reachable.
+  run_once: true
+
 - name: Read each member's group state
   ansible.builtin.command: /usr/local/sbin/opscenter-mysql-group state
   environment:
@@ -25,6 +37,10 @@
       {{ ansible_play_hosts | select('in', mariadb_members) | list
          | map('extract', hostvars, ['mariadb_gr_state', 'stdout'])
          | select('search', 'member_state=(ONLINE|RECOVERING)') | list | length > 0 }}
+    mariadb_gr_fleet_empty: >-
+      {{ ansible_play_hosts | select('in', mariadb_members) | list
+         | map('extract', hostvars, ['mariadb_gr_state', 'stdout'])
+         | select('search', 'user_dbs=[1-9]') | list | length == 0 }}
     mariadb_gr_ever_joined: >-
       {{ ansible_play_hosts | select('in', mariadb_members) | list
          | map('extract', hostvars, ['mariadb_gr_state', 'stdout'])
@@ -51,6 +67,14 @@
     MYSQL_HOST: "{{ mariadb_local_ip }}"
     MYSQL_PORT: "{{ mariadb_container_port }}"
     GR_RECOVERY_USER: "{{ mariadb_gr_recovery_user }}"
+    # The script asks each of these directly and refuses if one is
+    # unreachable or already in a group.
+    GR_PEERS: >-
+      {{ mariadb_members | difference([inventory_hostname])
+         | map('extract', hostvars, 'wireguard_ip')
+         | map('regex_replace', '$', ':' ~ mariadb_container_port) | join(' ') }}
+    # Only a fleet where no member holds any data may start empty.
+    FORCE_EMPTY: "{{ '1' if (mariadb_gr_fleet_empty | bool) else '0' }}"
   register: mariadb_gr_bootstrap
   changed_when: "'result=bootstrapped' in mariadb_gr_bootstrap.stdout"
   # no_log hides the password on stdin; the tool prints no secrets, so the

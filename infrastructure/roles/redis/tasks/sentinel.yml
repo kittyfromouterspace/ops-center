@@ -16,7 +16,7 @@
     path: "{{ redis_sentinel_data_dir }}/sentinel.conf"
   register: redis_sentinel_conf
 
-- name: Find the current master
+- name: Ask the Sentinel quorum for the current master
   ansible.builtin.command: >-
     podman exec {{ redis_container_name }} /usr/local/bin/opscenter-redis-start --print-master
   register: redis_current_master
@@ -32,7 +32,9 @@
     mode: "0600"
     force: false
   vars:
-    redis_initial_master_ip: "{{ redis_current_master.stdout | trim }}"
+    # No quorum yet (first rollout): the bootstrap host, which holds the data.
+    redis_initial_master_ip: >-
+      {{ (redis_current_master.stdout | trim) or hostvars[redis_bootstrap_host].wireguard_ip }}
   no_log: true
   when: not redis_sentinel_conf.stat.exists
 
@@ -63,3 +65,33 @@
   retries: 15
   delay: 2
   changed_when: false
+
+# An instance that started without a quorum follows nobody (it keeps its
+# data and takes no writes). On the first rollout that is every instance but
+# the old primary: once the Sentinels agree, point it at their master.
+# Steady state: instances are already replicas and nothing happens.
+- name: Ask the Sentinel quorum again
+  ansible.builtin.command: >-
+    podman exec {{ redis_container_name }} /usr/local/bin/opscenter-redis-start --print-master
+  register: redis_quorum_master
+  changed_when: false
+
+- name: Read this instance's role
+  ansible.builtin.command: >-
+    podman exec {{ redis_container_name }} sh -c
+    'REDISCLI_AUTH="$(cat /usr/local/etc/redis/sentinel.auth)" exec redis-cli --no-auth-warning
+    --user {{ redis_admin_user }} -h {{ redis_local_ip }} -p {{ redis_container_port }} ROLE'
+  register: redis_local_role
+  changed_when: false
+
+- name: Follow the quorum's master
+  ansible.builtin.command: >-
+    podman exec {{ redis_container_name }} sh -c
+    'REDISCLI_AUTH="$(cat /usr/local/etc/redis/sentinel.auth)" exec redis-cli --no-auth-warning
+    --user {{ redis_admin_user }} -h {{ redis_local_ip }} -p {{ redis_container_port }}
+    REPLICAOF {{ redis_quorum_master.stdout | trim }} {{ redis_container_port }}'
+  changed_when: true
+  when:
+    - redis_quorum_master.stdout | trim | length > 0
+    - redis_quorum_master.stdout | trim != redis_mesh_ip
+    - (redis_local_role.stdout_lines | first | default('')) == 'master'

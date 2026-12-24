@@ -14,6 +14,14 @@
   become: true
   gather_facts: false
   tasks:
+    - name: Need a victim that is a member
+      ansible.builtin.assert:
+        that:
+          - victim is defined
+          - victim in groups['compute'] | union(groups['db_voters'] | default([]))
+        fail_msg: "Pass -e victim=<member>, e.g. -e victim=server1"
+      run_once: true
+
     - name: Load secrets
       ansible.builtin.include_vars:
         file: "{{ ops_vars_dir | default(inventory_dir ~ '/group_vars') }}/vault.yml"
@@ -25,7 +33,7 @@
       loop: [mariadb, redis]
 
 - name: Take the services down on the victim
-  hosts: "{{ victim }}"
+  hosts: "{{ victim | default('no_hosts') }}"
   become: true
   gather_facts: false
   tasks:
@@ -49,7 +57,7 @@
         - "{{ redis_container_name }}.service"
 
 - name: Check that a survivor took over and writes work
-  hosts: "{{ groups['compute'] | difference([victim]) | first }}"
+  hosts: "{{ groups['compute'] | difference([victim | default('')]) | first }}"
   become: true
   gather_facts: false
   vars:
@@ -89,7 +97,7 @@
           after the victim stopped.
 
 - name: Bring the victim back
-  hosts: "{{ victim }}"
+  hosts: "{{ victim | default('no_hosts') }}"
   become: true
   gather_facts: false
   tasks:
@@ -129,7 +137,7 @@
         msg: "{{ drill_rejoin.stdout }}"
 
 - name: Clean up the drill data
-  hosts: "{{ groups['compute'] | difference([victim]) | first }}"
+  hosts: "{{ groups['compute'] | difference([victim | default('')]) | first }}"
   become: true
   gather_facts: false
   tasks:

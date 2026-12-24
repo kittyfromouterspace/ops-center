@@ -55,7 +55,11 @@ redis_sentinel_container_name: "redis-sentinel"
 redis_sentinel_data_dir: "/var/lib/redis-sentinel"
 redis_sentinel_down_after_ms: 5000
 redis_sentinel_failover_timeout_ms: 60000
-# Where the master is the very first time (no Sentinel answering yet).
+# Sentinels that must agree, for a failover and for the start wrapper to
+# follow a master: a majority of the members.
+redis_sentinel_quorum: "{{ ((redis_members | length) // 2) + 1 }}"
+# The master named in a NEW Sentinel's config when no Sentinel quorum
+# answers yet (the first rollout). Never used once the Sentinels run.
 redis_bootstrap_host: "{{ groups['compute'] | first }}"
 # Never promote a member that is not a compute host.
 redis_replica_priority: "{{ 100 if inventory_hostname in groups['compute'] else 0 }}"
@@ -63,7 +67,9 @@ redis_replica_priority: "{{ 100 if inventory_hostname in groups['compute'] else 
 # master cut off from the others (or back from an outage before the
 # Sentinels demote it) cannot fork the data.
 redis_min_replicas_to_write: 1
-redis_min_replicas_max_lag: 10
+# Seconds: must stay below the Sentinels' down-after (5 s), so a master cut
+# off from its replicas stops taking writes before a new one is promoted.
+redis_min_replicas_max_lag: 3
 redis_check_port: "{{ dbcheck_port | default(8011) }}"
 redis_config_dir: "/etc/opscenter-redis"
 # The redis:7-alpine image's `redis` group; it must read redis.conf.

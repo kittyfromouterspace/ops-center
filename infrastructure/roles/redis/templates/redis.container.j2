@@ -16,7 +16,8 @@ Environment=SENTINELS="{{ redis_members | map('extract', hostvars, 'wireguard_ip
 Environment=SENTINEL_PORT={{ redis_sentinel_port }}
 Environment=MASTER_NAME={{ redis_sentinel_master_name }}
 Environment=SELF_IP={{ redis_mesh_ip }}
-Environment=BOOTSTRAP_IP={{ hostvars[redis_bootstrap_host].wireguard_ip }}
+Environment=QUORUM={{ redis_sentinel_quorum }}
+Environment=WAIT_SECONDS=30
 Environment=REDIS_PORT={{ redis_container_port }}
 Environment=REDIS_CONF=/usr/local/etc/redis/redis.conf
 Environment=SENTINEL_AUTH_FILE=/usr/local/etc/redis/sentinel.auth

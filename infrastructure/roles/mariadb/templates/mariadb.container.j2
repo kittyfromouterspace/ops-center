@@ -10,6 +10,7 @@ Network=host
 Volume={{ mariadb_data_dir }}:/var/lib/mysql:Z
 Volume={{ mariadb_backup_dir }}:/backup:Z
 {% if mariadb_engine == 'mysql' %}
+{% if mariadb_group_replication | bool %}
 {% set mariadb_gr_flags = [
   '--report-host=' ~ mariadb_mesh_ip,
   '--report-port=' ~ mariadb_container_port,
@@ -20,13 +21,16 @@ Volume={{ mariadb_backup_dir }}:/backup:Z
   '--loose-group-replication-local-address=' ~ mariadb_mesh_ip ~ ':' ~ mariadb_gr_port,
   '--loose-group-replication-group-seeds=' ~ (mariadb_members | map('extract', hostvars, 'wireguard_ip') | map('regex_replace', '$', ':' ~ mariadb_gr_port) | join(',')),
   '--loose-group-replication-ip-allowlist=' ~ mariadb_gr_ip_allowlist,
+  '--loose-group-replication-single-primary-mode=ON',
   '--loose-group-replication-start-on-boot=OFF',
   '--loose-group-replication-bootstrap-group=OFF',
   '--loose-group-replication-member-weight=' ~ mariadb_gr_member_weight,
   '--loose-group-replication-exit-state-action=OFFLINE_MODE',
   '--loose-group-replication-unreachable-majority-timeout=' ~ mariadb_gr_unreachable_majority_timeout,
   '--loose-group-replication-recovery-get-public-key=ON',
+  '--loose-group-replication-autorejoin-tries=' ~ mariadb_gr_autorejoin_tries,
 ] %}
+{% endif %}
 {# B-31 Group Replication: start_on_boot is OFF here on purpose. A member
    that has joined once gets it persisted ON (mysqld-auto.cnf wins over
    these flags) by opscenter-mysql-group, so it rejoins after every restart;

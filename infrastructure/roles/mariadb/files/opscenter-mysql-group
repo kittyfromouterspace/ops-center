@@ -4,15 +4,19 @@
 # runbook "sql-redis-failover"). Talks to the local container over TCP.
 #
 #   opscenter-mysql-group state       one line: key=value facts
-#   opscenter-mysql-group bootstrap   create the group here (refused unless
-#                                     this host holds the data and no member
-#                                     ever joined a group)
+#   opscenter-mysql-group bootstrap   create the group here. Refused when
+#                                     this member joined a group before, is
+#                                     an async replica, holds no data
+#                                     (unless FORCE_EMPTY=1: a new fleet), or
+#                                     any peer in GR_PEERS is unreachable or
+#                                     answers as an ONLINE/RECOVERING member
 #   opscenter-mysql-group join        join the running group (an async
 #                                     replica is converted in place, an empty
 #                                     member resets its own GTIDs first)
 #   opscenter-mysql-group set-primary make this member the primary
 #
-# Environment: MYSQL_CONTAINER, MYSQL_HOST, MYSQL_PORT, GR_RECOVERY_USER.
+# Environment: MYSQL_CONTAINER, MYSQL_HOST, MYSQL_PORT, GR_RECOVERY_USER,
+# GR_PEERS (the other members, host:port, space-separated), FORCE_EMPTY.
 # bootstrap and join read the recovery user's password from stdin; it never
 # appears on a command line. Output carries no secrets.
 set -euo pipefail
@@ -39,6 +43,25 @@ read_password() {
 member_state() { one "SELECT IFNULL((SELECT MEMBER_STATE FROM performance_schema.replication_group_members WHERE MEMBER_ID=@@server_uuid), 'NONE')"; }
 member_role() { one "SELECT IFNULL((SELECT MEMBER_ROLE FROM performance_schema.replication_group_members WHERE MEMBER_ID=@@server_uuid), '')"; }
 
+# B-31 review: never create a second group next to a running one. Every
+# peer is asked directly; a peer that does not answer cannot vouch for
+# itself, so it refuses the bootstrap too (a human decides then: runbook,
+# "Full outage").
+peers_in_group() {
+  local peer host port out
+  for peer in ${GR_PEERS:-}; do
+    host=${peer%:*}; port=${peer##*:}
+    if ! out=$(printf '%s\n' "SELECT COUNT(*) FROM performance_schema.replication_group_members WHERE MEMBER_STATE IN ('ONLINE','RECOVERING')" |
+      podman exec -i "$MYSQL_CONTAINER" sh -c \
+        'MYSQL_PWD="$MYSQL_ROOT_PASSWORD" exec mysql -uroot --protocol=TCP -h "$1" -P "$2" -N -B --connect-timeout=5' \
+        _ "$host" "$port" 2>/dev/null); then
+      echo "unreachable:$peer"; continue
+    fi
+    [[ "${out:-0}" != 0 ]] && echo "in_group:$peer"
+  done
+  return 0
+}
+
 state() {
   local user_dbs async boot
   user_dbs=$(one "SELECT COUNT(*) FROM information_schema.schemata WHERE schema_name NOT IN ('mysql','sys','information_schema','performance_schema')")
@@ -50,7 +73,8 @@ state() {
 wait_state() { # wanted states (regex), seconds
   local want=$1 secs=$2 s
   for _ in $(seq 1 "$secs"); do
-    s=$(member_state)
+    # A clone-based recovery restarts the server: keep waiting through it.
+    s=$(member_state 2>/dev/null) || s=UNREACHABLE_LOCAL
     [[ "$s" =~ ^($want)$ ]] && return 0
     [[ "$s" == ERROR ]] && { echo "error=member_error"; return 1; }
     sleep 1
@@ -83,6 +107,13 @@ bootstrap() {
   esac
   [[ "$s" == *"joined_before=0"* ]] || { echo "error=joined_before_refusing_bootstrap"; exit 3; }
   [[ "$s" == *"async_replica=0"* ]] || { echo "error=async_replica_cannot_bootstrap"; exit 3; }
+  if [[ "$s" == *"user_dbs=0"* && "${FORCE_EMPTY:-0}" != 1 ]]; then
+    echo "error=no_data_refusing_bootstrap"; exit 3
+  fi
+  local peers; peers=$(peers_in_group)
+  if [[ -n "$peers" ]]; then
+    echo "error=peers_not_clear $(echo $peers)"; exit 3
+  fi
   # The recovery user is created here and reaches every member through
   # the group (and, before the conversion, through async replication).
   q <<SQL
@@ -116,10 +147,16 @@ join() {
     q <<'SQL'
 STOP REPLICA IO_THREAD;
 SQL
+    local applied=0
     for _ in $(seq 1 120); do
-      [[ $(one "SELECT GTID_SUBSET(RECEIVED_TRANSACTION_SET, @@gtid_executed) FROM performance_schema.replication_connection_status WHERE CHANNEL_NAME=''") == 1 ]] && break
+      if [[ $(one "SELECT GTID_SUBSET(RECEIVED_TRANSACTION_SET, @@gtid_executed) FROM performance_schema.replication_connection_status WHERE CHANNEL_NAME=''") == 1 ]]; then
+        applied=1; break
+      fi
       sleep 1
     done
+    # Safe either way (distributed recovery fetches what is missing), but a
+    # stuck applier should be seen.
+    [[ $applied == 1 ]] || echo 'warning=async_relay_not_applied_in_120s'
     q <<'SQL'
 STOP REPLICA;
 RESET REPLICA ALL FOR CHANNEL '';
@@ -139,6 +176,9 @@ START GROUP_REPLICATION;
 SQL
   wait_state 'ONLINE|RECOVERING' 120
   persist_membership
+  # If recovery used the clone plugin, the server restarted on the cloned
+  # data without this member's settings: run `join` again (it is a no-op
+  # for an ONLINE member, and an incremental join otherwise).
   wait_state ONLINE 1800
   echo "result=joined $(state)"
 }
