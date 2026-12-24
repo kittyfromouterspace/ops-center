@@ -1543,8 +1543,23 @@ defmodule OpsCenter.ControlPlane.Reconciler.Actuators.Fusebox do
       # The probe port was hard-coded to 4000 downstream. `swap_health_check_new`
       # has always passed `project.port`; this path never did.
       health_port: project.port || 4000
-    ]
+    ] ++ config_migrate_opts()
   end
+
+  # B-51: env keys whose change can point the app at another database.
+  @db_env_prefixes ~w(DATABASE_ DB_ MYSQL_ MARIADB_ POSTGRES_ PG)
+
+  @doc """
+  B-51: a config-only apply keeps the version the replica already runs, whose
+  schema is migrated already, so it restarts without `bin/migrate` unless the
+  database settings changed. The host compares the env before and after on
+  these prefixes and migrates when any differ, or when it has no previous env.
+  A host without B-51 ignores the option and migrates, as before. Deliberately
+  no `run_migrations: false` here: a host that forwards `:run_migrations`
+  without B-51's comparison would then skip migrate even for a new database.
+  """
+  @spec config_migrate_opts() :: keyword()
+  def config_migrate_opts, do: [migrate_if_env_changed: @db_env_prefixes]
 
   @doc """
   B-899: which health gate `apply_config` may use for this PLACEMENT-effective
