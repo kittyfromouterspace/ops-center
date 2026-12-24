@@ -88,6 +88,11 @@ No database migrations. The Elixir libraries stay at v1.1.0.
   (`haproxy_test_noindex: true`, the default). The project page and
   /missions show the stage: LIVE, TEST, TEST · UNMARKED or PLATFORM. The
   banner itself comes with the runtime libraries.
+- **Dev secrets for the coding agent (B-19).** New grant type
+  `:dev_secrets_reader` and endpoint `POST /api/internal/dev-secrets/:slug`,
+  returning only a project's `dev/<slug>` secrets. Off until the Agents
+  add-on's project has `DEV_SECRETS=enabled`; the agent side ships with
+  ops-center-agent. See docs/addons.md, "Dev secrets for the coding agent".
 
 ## v1.1.39
 

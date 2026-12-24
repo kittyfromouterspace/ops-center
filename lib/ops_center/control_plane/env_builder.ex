@@ -212,6 +212,7 @@ defmodule OpsCenter.ControlPlane.EnvBuilder do
     |> Map.merge(step_timings_map(project))
     |> Map.merge(ssh_cert_map(project))
     |> Map.merge(github_token_map(project))
+    |> Map.merge(dev_secrets_map(project))
     |> Map.merge(build_worker_map(project))
     |> Map.merge(meilisearch_map(project, pb_ip))
     # Server-aware platform URLs come LAST so they override any stale
@@ -489,6 +490,7 @@ defmodule OpsCenter.ControlPlane.EnvBuilder do
     |> Map.merge(step_timings_map(project))
     |> Map.merge(ssh_cert_map(project))
     |> Map.merge(github_token_map(project))
+    |> Map.merge(dev_secrets_map(project))
     |> Map.merge(build_worker_map(project))
     |> Map.merge(meilisearch_map(project, pb_ip))
     |> Map.merge(platform_urls_map(server_name, project.slug))
@@ -655,6 +657,23 @@ defmodule OpsCenter.ControlPlane.EnvBuilder do
         %{},
         "OPS_CENTER_GITHUB_TOKEN_GRANT",
         CapabilityGrants.github_token_env_token(project)
+      )
+    else
+      %{}
+    end
+  end
+
+  # B-19: `POST /api/internal/dev-secrets/:slug` hands out a project's dev
+  # secrets, so it accepts ONLY a `:dev_secrets_reader` grant, delivered as
+  # OPS_CENTER_DEV_SECRETS_GRANT to projects that opt in
+  # (`"DEV_SECRETS" => "enabled"`, the Agents add-on). Every other project's
+  # map is unchanged.
+  defp dev_secrets_map(project) do
+    if Map.get(project.config || %{}, "DEV_SECRETS") == "enabled" do
+      maybe_put_value(
+        %{},
+        "OPS_CENTER_DEV_SECRETS_GRANT",
+        CapabilityGrants.dev_secrets_env_token(project)
       )
     else
       %{}

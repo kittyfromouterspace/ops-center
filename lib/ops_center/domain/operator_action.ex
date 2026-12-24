@@ -106,7 +106,9 @@ defmodule OpsCenter.Domain.OperatorAction do
                     :process_pause,
                     :process_resume,
                     # B-57: a project's environment (and test APP_ENV name)
-                    :project_environment_set
+                    :project_environment_set,
+                    # B-19: the coding agent fetched a project's dev secrets
+                    :dev_secrets_fetched
                   ]
 
       allow_nil? false
