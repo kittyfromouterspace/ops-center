@@ -1,6 +1,10 @@
-# Redis host service config — managed by Ansible (B-4732, B-5085).
+# Redis host service config — managed by Ansible (B-4732, B-5085, B-31).
 # Holds the replication password: mode 0640, root:redis.
+{% if redis_sentinel | bool %}
+bind {{ [redis_local_ip, redis_mesh_ip] | unique | join(' ') }}
+{% else %}
 bind {{ fc_bridge_ip }}
+{% endif %}
 port {{ redis_container_port }}
 # Off on purpose: with `default` still passwordless (upgrade window) it
 # would refuse every non-loopback client, and Redis binds the fc-bridge
@@ -13,7 +17,17 @@ maxmemory {{ redis_maxmemory }}
 maxmemory-policy volatile-lru
 # Users (admin, replication, one per project) live here; ACL SAVE writes it.
 aclfile /data/users.acl
-{% if redis_role == 'replica' %}
+{% if redis_sentinel | bool %}
+# B-31: no `replicaof` here. opscenter-redis-start asks the Sentinels who the
+# master is at every start; the Sentinels re-point instances at runtime.
+# Every member can be a replica, so every member has the credentials.
+replica-announce-ip {{ redis_mesh_ip }}
+replica-priority {{ redis_replica_priority }}
+min-replicas-to-write {{ redis_min_replicas_to_write }}
+min-replicas-max-lag {{ redis_min_replicas_max_lag }}
+masteruser {{ redis_replication_user }}
+masterauth {{ redis_replication_password }}
+{% elif redis_role == 'replica' %}
 replicaof {{ redis_primary_fc_ip }} {{ redis_container_port }}
 masteruser {{ redis_replication_user }}
 masterauth {{ redis_replication_password }}

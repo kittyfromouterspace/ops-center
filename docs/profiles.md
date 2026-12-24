@@ -109,6 +109,13 @@ fc-bridge gateway, peer routing over WireGuard.
   from MySQL 8, whose `utf8mb4_0900_*` collations MariaDB cannot read.
   Guests always dial local `:3306`; replica-host frontend routes to
   the primary. Failover = fence + promote + frontend follows.
+- **Automatic failover (B-31).** With MySQL and three or more members
+  (compute hosts + db voters), MySQL runs Group Replication (single-primary,
+  the db voter as the weight-0 third member) and Redis runs Sentinel (the
+  voter's replica is never promoted). Both HAProxy frontends list every
+  member over the mesh and follow `opscenter-dbcheck` (`:8011`), which
+  answers 200 only for the writable primary/master. Ansible never names the
+  primary. Runbook: `infrastructure/runbooks/sql-redis-failover.md`.
 - **Redis**: single logical master (never active/active — queues),
   async replica, `volatile-lru` (queue keys are non-volatile and are
   never evicted), AOF persistence. Every client logs in (B-5085):

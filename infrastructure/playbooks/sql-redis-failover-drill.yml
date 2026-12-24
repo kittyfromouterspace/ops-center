@@ -1,0 +1,156 @@
+---
+# B-31: failover drill. Stops MySQL and Redis on one member as if the host
+# had died, checks that the others elect a new primary and that a write
+# through every compute host's HAProxy frontend works, then starts them
+# again and checks that the member comes back as a secondary/replica.
+#
+#   ansible-playbook playbooks/sql-redis-failover-drill.yml -e victim=server1
+#
+# Writes go to a scratch database `opscenter_drill` (dropped at the end) and
+# a Redis key `opscenter:drill` (deleted). Sites see a few seconds of errors
+# while the primary moves; run it in a quiet hour. Times are printed.
+- name: Load what the drill needs on every member
+  hosts: compute:db_voters
+  become: true
+  gather_facts: false
+  tasks:
+    - name: Need a victim that is a member
+      ansible.builtin.assert:
+        that:
+          - victim is defined
+          - victim in groups['compute'] | union(groups['db_voters'] | default([]))
+        fail_msg: "Pass -e victim=<member>, e.g. -e victim=server1"
+      run_once: true
+
+    - name: Load secrets
+      ansible.builtin.include_vars:
+        file: "{{ ops_vars_dir | default(inventory_dir ~ '/group_vars') }}/vault.yml"
+    - name: Read the role defaults
+      ansible.builtin.include_role:
+        name: "{{ item }}"
+        tasks_from: expose.yml
+        public: true
+      loop: [mariadb, redis]
+
+- name: Take the services down on the victim
+  hosts: "{{ victim | default('no_hosts') }}"
+  become: true
+  gather_facts: false
+  tasks:
+    - name: Refuse a host that is not a member
+      ansible.builtin.assert:
+        that:
+          - mariadb_group_replication | bool
+          - redis_sentinel | bool
+          - inventory_hostname in mariadb_members
+
+    - name: Note the start time
+      ansible.builtin.set_fact:
+        drill_t0: "{{ lookup('pipe', 'date +%s') }}"
+
+    - name: Stop MySQL and Redis
+      ansible.builtin.systemd:
+        name: "{{ item }}"
+        state: stopped
+      loop:
+        - "{{ mariadb_container_name }}.service"
+        - "{{ redis_container_name }}.service"
+
+- name: Check that a survivor took over and writes work
+  hosts: "{{ groups['compute'] | difference([victim | default('')]) | first }}"
+  become: true
+  gather_facts: false
+  vars:
+    drill_t0: "{{ hostvars[victim].drill_t0 }}"
+  tasks:
+    - name: Wait for a MySQL write through this host's HAProxy frontend
+      ansible.builtin.command: >-
+        podman exec {{ mariadb_container_name }} sh -c
+        'MYSQL_PWD="$MYSQL_ROOT_PASSWORD" exec mysql -uroot --protocol=TCP
+        -h {{ fc_bridge_ip }} -P {{ mariadb_haproxy_port }} -N -e
+        "CREATE DATABASE IF NOT EXISTS opscenter_drill;
+         CREATE TABLE IF NOT EXISTS opscenter_drill.t (id INT AUTO_INCREMENT PRIMARY KEY, at TIMESTAMP DEFAULT CURRENT_TIMESTAMP);
+         INSERT INTO opscenter_drill.t () VALUES (); SELECT @@report_host"'
+      register: drill_mysql
+      until: drill_mysql.rc == 0
+      retries: 60
+      delay: 1
+      changed_when: true
+
+    - name: Wait for a Redis write through this host's HAProxy frontend
+      ansible.builtin.command: >-
+        podman exec {{ redis_container_name }} sh -c
+        'REDISCLI_AUTH="$(cat /usr/local/etc/redis/sentinel.auth)" exec redis-cli --no-auth-warning
+        --user {{ redis_admin_user }} -h {{ fc_bridge_ip }} -p {{ redis_haproxy_port }}
+        SET opscenter:drill {{ drill_t0 }}'
+      register: drill_redis
+      until: drill_redis.rc == 0 and drill_redis.stdout | trim == 'OK'
+      retries: 60
+      delay: 1
+      changed_when: true
+
+    - name: Report the failover time
+      ansible.builtin.debug:
+        msg: >-
+          MySQL primary now {{ drill_mysql.stdout | trim }}; MySQL and Redis
+          writes worked {{ (lookup('pipe', 'date +%s') | int) - (drill_t0 | int) }} s
+          after the victim stopped.
+
+- name: Bring the victim back
+  hosts: "{{ victim | default('no_hosts') }}"
+  become: true
+  gather_facts: false
+  tasks:
+    - name: Start MySQL and Redis
+      ansible.builtin.systemd:
+        name: "{{ item }}"
+        state: started
+      loop:
+        - "{{ mariadb_container_name }}.service"
+        - "{{ redis_container_name }}.service"
+
+    - name: Wait until MySQL rejoined as a secondary
+      ansible.builtin.command: /usr/local/sbin/opscenter-mysql-group state
+      environment:
+        MYSQL_CONTAINER: "{{ mariadb_container_name }}"
+        MYSQL_HOST: "{{ mariadb_local_ip }}"
+        MYSQL_PORT: "{{ mariadb_container_port }}"
+      register: drill_rejoin
+      until: "'member_state=ONLINE' in drill_rejoin.stdout"
+      retries: 120
+      delay: 2
+      changed_when: false
+
+    - name: Wait until Redis follows the new master
+      ansible.builtin.command: >-
+        podman exec {{ redis_container_name }} sh -c
+        'REDISCLI_AUTH="$(cat /usr/local/etc/redis/sentinel.auth)" exec redis-cli --no-auth-warning
+        --user {{ redis_admin_user }} -h {{ redis_local_ip }} -p {{ redis_container_port }} INFO replication'
+      register: drill_redis_back
+      until: "'role:slave' in drill_redis_back.stdout and 'master_link_status:up' in drill_redis_back.stdout"
+      retries: 60
+      delay: 2
+      changed_when: false
+
+    - name: Report the victim's state
+      ansible.builtin.debug:
+        msg: "{{ drill_rejoin.stdout }}"
+
+- name: Clean up the drill data
+  hosts: "{{ groups['compute'] | difference([victim | default('')]) | first }}"
+  become: true
+  gather_facts: false
+  tasks:
+    - name: Drop the scratch database
+      ansible.builtin.command: >-
+        podman exec {{ mariadb_container_name }} sh -c
+        'MYSQL_PWD="$MYSQL_ROOT_PASSWORD" exec mysql -uroot --protocol=TCP
+        -h {{ fc_bridge_ip }} -P {{ mariadb_haproxy_port }} -e "DROP DATABASE IF EXISTS opscenter_drill"'
+      changed_when: true
+
+    - name: Delete the Redis key
+      ansible.builtin.command: >-
+        podman exec {{ redis_container_name }} sh -c
+        'REDISCLI_AUTH="$(cat /usr/local/etc/redis/sentinel.auth)" exec redis-cli --no-auth-warning
+        --user {{ redis_admin_user }} -h {{ fc_bridge_ip }} -p {{ redis_haproxy_port }} DEL opscenter:drill'
+      changed_when: true

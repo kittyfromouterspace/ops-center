@@ -35,6 +35,30 @@ defmodule OpsCenter.Infrastructure.MariaDBRoleTest do
     end
   end
 
+  @tag :tmp_dir
+  test "three MySQL members render a Group Replication group (B-31)", %{tmp_dir: dir} do
+    vault = Path.join(dir, "no-vault.sh")
+    File.write!(vault, "#!/bin/sh\necho unused\n")
+    File.chmod!(vault, 0o700)
+
+    if System.find_executable("ansible-playbook") == nil do
+      IO.puts("ansible-playbook not installed: mariadb group test skipped")
+    else
+      {out, code} =
+        System.cmd("ansible-playbook", ["-i", "localhost,", "tests/mariadb_group.yml"],
+          cd: @infra,
+          stderr_to_stdout: true,
+          env: [{"ANSIBLE_NOCOLOR", "1"}, {"ANSIBLE_VAULT_PASSWORD_FILE", vault}]
+        )
+
+      assert code == 0,
+             "mariadb group cases failed:\n" <>
+               (out |> String.split("\n") |> Enum.take(-40) |> Enum.join("\n"))
+
+      assert out =~ "mariadb group cases behaved as expected"
+    end
+  end
+
   @tasks Path.expand("../../infrastructure/roles/mariadb/tasks/main.yml", __DIR__)
 
   # Both images (mysql:8.4, mariadb:11) run the server as uid/gid 999 and

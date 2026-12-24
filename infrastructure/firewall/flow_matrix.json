@@ -17,7 +17,8 @@
       "tcp/22", "udp/4789", "tcp/4369", "tcp/9200-9210", "tcp/9090",
       "tcp/5010", "tcp/5432", "tcp/8008", "tcp/8888", "tcp/5140",
       "tcp/9428", "tcp/9429", "tcp/7700", "tcp/7701",
-      "tcp/3306", "tcp/3307", "tcp/6379", "tcp/6380"
+      "tcp/3306", "tcp/3307", "tcp/6379", "tcp/6380",
+      "tcp/33061", "tcp/26379", "tcp/8011"
     ],
     "mesh_other": [
       "tcp/4369", "tcp/9200-9210", "tcp/9090", "tcp/5140",
@@ -42,11 +43,13 @@
     "guest_rpc tcp/9429, tcp/8008": "log store reads and the consensus REST API hairpin are for control-plane VMs only (marked taps); ordinary guests are dropped",
     "guest_rpc tcp/4369, tcp/9200-9210": "only guests whose traffic the bridge table marks as control-plane RPC; unmarked guests are dropped",
     "mesh_other": "any mesh address (e.g. an operator workstation): host-agent distribution and HTTP are reachable mesh-wide until routed guest subnets (docs/design/routed-guest-subnets.md) narrow it",
+    "mesh_host tcp/33061, tcp/26379, tcp/8011": "B-31: MySQL Group Replication, Redis Sentinel and opscenter-dbcheck, from fleet hosts only (not mesh-wide, not guests)",
     "remote_guest": "today remote guests reach this host masqueraded as their host's mesh address (= mesh_host); this zone is the routed-subnet future"
   },
   "probe": [
     "tcp/22", "tcp/111", "tcp/2049", "tcp/3000", "tcp/4369", "tcp/5010", "tcp/5140",
     "tcp/5432", "tcp/6443", "tcp/8008", "tcp/8080", "tcp/9100", "tcp/9200-9210",
-    "tcp/9300-9310", "tcp/9429", "tcp/10250", "udp/4789", "udp/5140", "udp/123"
+    "tcp/9300-9310", "tcp/9429", "tcp/10250", "udp/4789", "udp/5140", "udp/123",
+    "tcp/33061", "tcp/26379", "tcp/8011", "tcp/3307", "tcp/6380"
   ]
 }

@@ -1,0 +1,35 @@
+---
+# B-31: after this host's Redis runs the Sentinel-mode config. An instance
+# that started without a Sentinel quorum follows nobody (it keeps its data
+# and takes no writes); point it at the quorum's master. Steady state: the
+# instance is already a replica (or the master) and nothing happens.
+
+- name: Ask the Sentinel quorum for the master
+  ansible.builtin.command: >-
+    podman exec {{ redis_container_name }} /usr/local/bin/opscenter-redis-start --print-master
+  register: redis_quorum_master
+  changed_when: false
+
+- name: Read this instance's role
+  ansible.builtin.command: >-
+    podman exec -e REDISCLI_AUTH {{ redis_container_name }} redis-cli --no-auth-warning
+    --user {{ redis_admin_user }} -h {{ redis_local_ip }} -p {{ redis_container_port }} ROLE
+  environment:
+    REDISCLI_AUTH: "{{ redis_admin_password }}"
+  no_log: true
+  register: redis_local_role
+  changed_when: false
+
+- name: Follow the quorum's master
+  ansible.builtin.command: >-
+    podman exec -e REDISCLI_AUTH {{ redis_container_name }} redis-cli --no-auth-warning
+    --user {{ redis_admin_user }} -h {{ redis_local_ip }} -p {{ redis_container_port }}
+    REPLICAOF {{ redis_quorum_master.stdout | trim }} {{ redis_container_port }}
+  environment:
+    REDISCLI_AUTH: "{{ redis_admin_password }}"
+  no_log: true
+  changed_when: true
+  when:
+    - redis_quorum_master.stdout | trim | length > 0
+    - redis_quorum_master.stdout | trim != redis_mesh_ip
+    - (redis_local_role.stdout_lines | first | default('')) == 'master'

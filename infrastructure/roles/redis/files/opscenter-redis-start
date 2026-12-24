@@ -1,0 +1,62 @@
+#!/bin/sh
+# B-31: start Redis as a replica of whoever a quorum of Sentinels says is
+# the master. redis.conf stays Ansible-owned and read-only; neither the
+# inventory nor a role run ever names the master once Sentinel runs.
+#
+# Starting as a replica throws the local dataset away (full resync), so a
+# guess is never good enough: only an address that QUORUM Sentinels agree
+# on is followed. The Sentinels are retried for up to WAIT_SECONDS (they may
+# be starting too, e.g. after a reboot of every host). Without a quorum the
+# instance starts with its own data and follows nobody: it takes no writes
+# (`min-replicas-to-write`), and the Sentinels re-point it from their
+# persisted view as soon as they agree.
+#
+#   opscenter-redis-start                 exec redis-server
+#   opscenter-redis-start --print-master  print the quorum's master (or
+#                                         nothing) and exit at once
+#
+# Environment: SENTINELS (space-separated addresses), SENTINEL_PORT,
+# MASTER_NAME, SELF_IP, QUORUM, REDIS_PORT, REDIS_CONF, WAIT_SECONDS. The
+# Sentinel password is read from SENTINEL_AUTH_FILE, never from the command
+# line.
+set -eu
+
+ask_quorum() {
+  answers=""
+  for s in $SENTINELS; do
+    a=$(timeout 3 redis-cli --no-auth-warning -h "$s" -p "$SENTINEL_PORT" \
+      SENTINEL get-master-addr-by-name "$MASTER_NAME" 2>/dev/null | head -n1) || a=""
+    case "$a" in
+      [0-9]*.[0-9]*.[0-9]*.[0-9]*) answers="$answers$a
+" ;;
+    esac
+  done
+  printf '%s' "$answers" | grep -v '^$' | sort | uniq -c | sort -rn |
+    awk -v q="$QUORUM" 'NR == 1 && $1 >= q {print $2}'
+}
+
+if [ -r "${SENTINEL_AUTH_FILE:-/nonexistent}" ]; then
+  REDISCLI_AUTH=$(cat "$SENTINEL_AUTH_FILE")
+  export REDISCLI_AUTH
+fi
+
+if [ "${1:-}" = "--print-master" ]; then
+  ask_quorum
+  exit 0
+fi
+
+master=""
+deadline=$(( $(date +%s) + ${WAIT_SECONDS:-30} ))
+while :; do
+  master=$(ask_quorum)
+  [ -n "$master" ] && break
+  [ "$(date +%s)" -ge "$deadline" ] && break
+  sleep 2
+done
+unset REDISCLI_AUTH
+
+if [ -z "$master" ] || [ "$master" = "$SELF_IP" ]; then
+  [ -z "$master" ] && echo "opscenter-redis-start: no Sentinel quorum; starting with own data, following nobody" >&2
+  exec redis-server "$REDIS_CONF"
+fi
+exec redis-server "$REDIS_CONF" --replicaof "$master" "$REDIS_PORT"

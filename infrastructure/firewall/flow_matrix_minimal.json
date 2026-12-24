@@ -1,10 +1,10 @@
 {
   "extends": "flow_matrix.json",
-  "description": "Scenario: the minimal host profile (nftables-sentinel.conf.j2), used by the database voter and by every host during base bring-up. WAN SSH only from the allowed sources, WireGuard public, PostgreSQL/Patroni only from the PG peers (compute mesh addresses). No guests, no host services.",
+  "description": "Scenario: the minimal host profile (nftables-sentinel.conf.j2), used by the database voter and by every host during base bring-up. WAN SSH only from the allowed sources, WireGuard public, PostgreSQL/Patroni only from the PG peers (compute mesh addresses). No guests, no host services. B-31: the voter is the third member of the MySQL group and of Redis Sentinel, reachable from the PG peers only.",
   "allow": {
     "internet": ["udp/51820"],
     "internet_admin": ["tcp/22", "udp/51820"],
-    "mesh_host": ["tcp/5010", "tcp/8008", "tcp/5432"],
+    "mesh_host": ["tcp/5010", "tcp/8008", "tcp/5432", "tcp/3307", "tcp/33061", "tcp/6380", "tcp/26379", "tcp/8011"],
     "mesh_other": [],
     "guest": [],
     "guest_rpc": [],

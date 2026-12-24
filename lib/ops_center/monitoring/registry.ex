@@ -189,6 +189,9 @@ defmodule OpsCenter.Monitoring.Registry do
     # miss it). Catches the silent HA hole that left a compute host out for hours.
     # Ships in shadow.
     OpsCenter.Monitoring.Rules.PatroniMemberUnhealthy,
+    # B-31: the MySQL group and Redis replication behind automatic failover.
+    OpsCenter.Monitoring.Rules.MysqlGroupDegraded,
+    OpsCenter.Monitoring.Rules.RedisReplicationDegraded,
     # B-2525: an authoritative converger whose action keeps failing (PatroniMember
     # failed every attempt from 2026-07 on a missing sudo grant, silently).
     # Ships in shadow.

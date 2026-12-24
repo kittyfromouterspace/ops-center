@@ -8,7 +8,23 @@ ContainerName={{ redis_container_name }}
 Network=host
 Volume={{ redis_data_dir }}:/data:Z
 Volume={{ redis_config_dir }}/redis.conf:/usr/local/etc/redis/redis.conf:ro
+{% if redis_sentinel | bool %}
+{# B-31: the start wrapper asks the Sentinels who the master is. #}
+Volume={{ redis_config_dir }}/sentinel.auth:/usr/local/etc/redis/sentinel.auth:ro
+Volume=/usr/local/lib/opscenter/opscenter-redis-start:/usr/local/bin/opscenter-redis-start:ro
+Environment=SENTINELS="{{ redis_members | map('extract', hostvars, 'wireguard_ip') | join(' ') }}"
+Environment=SENTINEL_PORT={{ redis_sentinel_port }}
+Environment=MASTER_NAME={{ redis_sentinel_master_name }}
+Environment=SELF_IP={{ redis_mesh_ip }}
+Environment=QUORUM={{ redis_sentinel_quorum }}
+Environment=WAIT_SECONDS=30
+Environment=REDIS_PORT={{ redis_container_port }}
+Environment=REDIS_CONF=/usr/local/etc/redis/redis.conf
+Environment=SENTINEL_AUTH_FILE=/usr/local/etc/redis/sentinel.auth
+Exec=/usr/local/bin/opscenter-redis-start
+{% else %}
 Exec=redis-server /usr/local/etc/redis/redis.conf
+{% endif %}
 
 [Service]
 Restart=always

@@ -1,0 +1,9 @@
+---
+# opscenter-dbcheck (B-31): tells HAProxy which member is the MySQL primary
+# and the Redis master, like Patroni's REST API does for PostgreSQL. Runs on
+# every member of the SQL and Redis host services; HAProxy on the compute
+# hosts asks it over the mesh.
+dbcheck_enabled: >-
+  {{ (mariadb_group_replication | default(false) | bool) or (redis_sentinel | default(false) | bool) }}
+dbcheck_port: 8011
+dbcheck_listen: "{{ wireguard_ip }}"

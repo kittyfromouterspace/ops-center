@@ -1,4 +1,23 @@
 ---
+# B-31: the play covers compute hosts and db voters; a voter takes part only
+# as a member of a fleet that fails over (three or more members).
+- name: Skip hosts that are not members
+  ansible.builtin.meta: end_host
+  when: inventory_hostname not in mariadb_members
+
+# B-31: a group needs one engine everywhere. A db voter is outside the
+# compute group, so a `mariadb_engine` set only in compute's group_vars
+# would leave it on the default and silently out of the group.
+- name: Refuse a member whose engine differs from the first compute host's
+  ansible.builtin.assert:
+    that: mariadb_engine == hostvars[groups['compute'] | first].mariadb_engine | default('mariadb')
+    fail_msg: >-
+      {{ inventory_hostname }} has mariadb_engine={{ mariadb_engine }} but
+      {{ groups['compute'] | first }} has
+      {{ hostvars[groups['compute'] | first].mariadb_engine | default('mariadb') }}.
+      Set mariadb_engine in group_vars/all.yml so every member gets it.
+  when: inventory_hostname not in groups['compute']
+
 # B-3118 pattern: a host with `mariadb_enabled: false` only gets the
 # retirement tasks; `end_host` then skips the rest of THIS play.
 - name: Retire mariadb on this host
@@ -44,7 +63,8 @@
 # The primary is the first compute host (inventory order). Every host
 # needs its fc-bridge IP for the frontend template; the replica needs
 # the primary's to route writes across hosts.
-- name: Set primary fc-bridge IP fact
+- name: Set primary fc-bridge IP fact (async pair only)
+  when: not (mariadb_group_replication | bool)
   ansible.builtin.set_fact:
     mariadb_primary_hostname: "{{ groups['compute'] | first }}"
     mariadb_primary_fc_ip: >-
@@ -77,7 +97,7 @@
     src: mariadb.env.j2
     dest: "/etc/mariadb.env"
     owner: root
-    group: fusebox
+    group: "{{ 'fusebox' if inventory_hostname in (groups['firecracker_hosts'] | default(groups['compute'])) else 'root' }}"
     mode: "0640"
   notify: Restart mariadb container
 
@@ -88,7 +108,10 @@
     state: started
     enabled: true
 
+# B-31: with Group Replication the frontend is rendered by tasks/group.yml,
+# after the group exists (it routes to whichever member is primary).
 - name: Create HAProxy mariadb config directory
+  when: not (mariadb_group_replication | bool)
   ansible.builtin.file:
     path: /etc/haproxy/services.d
     state: directory
@@ -98,6 +121,7 @@
   tags: [mariadb-haproxy]
 
 - name: Deploy HAProxy mariadb frontend config
+  when: not (mariadb_group_replication | bool)
   ansible.builtin.template:
     src: mariadb-haproxy.cfg.j2
     dest: /etc/haproxy/services.d/mariadb.cfg
@@ -122,7 +146,7 @@
   ansible.builtin.command: >-
     podman exec {{ mariadb_container_name }} sh -c
     'MYSQL_PWD="$MYSQL_ROOT_PASSWORD" exec mysql -uroot --protocol=TCP
-    -h {{ fc_bridge_ip }} -P {{ mariadb_container_port }} -N -e "SELECT @@super_read_only"'
+    -h {{ mariadb_local_ip }} -P {{ mariadb_container_port }} -N -e "SELECT @@super_read_only"'
   register: mariadb_super_read_only
   until: mariadb_super_read_only.rc == 0
   retries: 30
@@ -130,15 +154,28 @@
   changed_when: false
   when:
     - mariadb_engine == 'mysql'
-    - mariadb_role == 'replica'
+    - mariadb_role == 'replica' or (mariadb_group_replication | bool)
 
+# Async pair only: in a group, Group Replication sets super_read_only on
+# every member but the primary by itself.
 - name: Keep MySQL replicas read-only
   ansible.builtin.command: >-
     podman exec {{ mariadb_container_name }} sh -c
     'MYSQL_PWD="$MYSQL_ROOT_PASSWORD" exec mysql -uroot --protocol=TCP
-    -h {{ fc_bridge_ip }} -P {{ mariadb_container_port }} -e "SET PERSIST super_read_only = ON"'
+    -h {{ mariadb_local_ip }} -P {{ mariadb_container_port }} -e "SET PERSIST super_read_only = ON"'
   changed_when: true
   when:
     - mariadb_engine == 'mysql'
     - mariadb_role == 'replica'
+    - not (mariadb_group_replication | bool)
     - mariadb_super_read_only.stdout | default('') | trim != '1'
+
+# B-31: the membership tool tasks/group.yml (and the runbook) use.
+- name: Install the Group Replication membership tool
+  ansible.builtin.copy:
+    src: opscenter-mysql-group
+    dest: /usr/local/sbin/opscenter-mysql-group
+    owner: root
+    group: root
+    mode: "0700"
+  when: mariadb_group_replication | bool

@@ -227,17 +227,122 @@ defmodule OpsCenter.Infrastructure.MariaDBAdmin do
   """
   @spec replication_status(String.t()) :: {:ok, map() | nil} | {:error, term()}
   def replication_status(server) do
+    with {:ok, cfg} <- host_config(server) do
+      if mysql?(cfg), do: mysql_replication_status(cfg), else: mariadb_replication_status(cfg)
+    end
+  end
+
+  defp mariadb_replication_status(cfg) do
+    case query(cfg, "SHOW SLAVE STATUS") do
+      {:ok, []} -> {:ok, nil}
+      {:ok, [row | _]} -> mariadb_status(row)
+      {:error, _} = error -> error
+    end
+  end
+
+  defp mysql_replication_status(cfg) do
+    with {:ok, rows} <- query(cfg, "SHOW REPLICA STATUS"),
+         {:ok, self} <- group_self(cfg) do
+      mysql_replication(rows, self)
+    end
+  end
+
+  @group_self_sql """
+  SELECT m.MEMBER_STATE AS state, m.MEMBER_ROLE AS role,
+         s.COUNT_TRANSACTIONS_REMOTE_IN_APPLIER_QUEUE AS queue
+  FROM performance_schema.replication_group_members m
+  LEFT JOIN performance_schema.replication_group_member_stats s ON s.MEMBER_ID = m.MEMBER_ID
+  WHERE m.MEMBER_ID = @@server_uuid
+  """
+
+  # B-31: this host's own row in the group view, or nil outside a group.
+  defp group_self(cfg) do
+    case query(cfg, @group_self_sql) do
+      {:ok, [row | _]} -> {:ok, %{state: row["state"], role: row["role"], queue: row["queue"]}}
+      {:ok, []} -> {:ok, nil}
+      {:error, _} = error -> error
+    end
+  end
+
+  @doc """
+  B-31: replication state of a MySQL host from its `SHOW REPLICA STATUS`
+  rows and its own row in the Group Replication view (nil outside a group).
+
+  Group Replication's channels (`group_replication_*`) are not async
+  replication and are ignored. An async channel wins. In a group, the
+  primary replicates from nobody (`{:ok, nil}`, so it is the writable host);
+  a secondary is a replica that is healthy while it is ONLINE. Lag is 0 with
+  an empty applier queue and unknown (nil) otherwise.
+  """
+  @spec mysql_replication([map()], map() | nil) :: {:ok, map() | nil}
+  def mysql_replication(rows, group_self) do
+    async =
+      Enum.reject(rows, &String.starts_with?(to_string(&1["Channel_Name"]), "group_replication_"))
+
+    case {async, group_self} do
+      {[row | _], _} -> {:ok, mysql_status(row)}
+      {[], nil} -> {:ok, nil}
+      {[], %{state: "ONLINE", role: "PRIMARY"}} -> {:ok, nil}
+      {[], %{state: state} = member} -> {:ok, group_member_status(state, member[:queue])}
+    end
+  end
+
+  defp group_member_status("ONLINE", queue) do
+    %{
+      io_running: "Yes",
+      sql_running: "Yes",
+      using_gtid: "Yes",
+      gtid_io_pos: nil,
+      last_io_error: nil,
+      last_sql_error: nil,
+      seconds_behind: if(queue in [0, "0"], do: 0),
+      group: true
+    }
+  end
+
+  defp group_member_status(state, _queue) do
+    %{
+      io_running: "No",
+      sql_running: "No",
+      using_gtid: "Yes",
+      gtid_io_pos: nil,
+      last_io_error: "group member state #{state}",
+      last_sql_error: nil,
+      seconds_behind: nil,
+      group: true
+    }
+  end
+
+  @doc """
+  B-31: the Group Replication view of one host: every member it knows, with
+  state (ONLINE, RECOVERING, UNREACHABLE, ERROR, OFFLINE) and role. Empty
+  when the host is in no group (an async or single host).
+  """
+  @spec group_members(String.t()) :: {:ok, [map()]} | {:error, term()}
+  def group_members(server) do
     with {:ok, cfg} <- host_config(server),
          {:ok, rows} <-
-           query(cfg, if(mysql?(cfg), do: "SHOW REPLICA STATUS", else: "SHOW SLAVE STATUS")) do
-      case rows do
-        [] ->
-          {:ok, nil}
-
-        [row | _] ->
-          if mysql?(cfg), do: {:ok, mysql_status(row)}, else: mariadb_status(row)
-      end
+           query(
+             cfg,
+             "SELECT MEMBER_ID, MEMBER_HOST, MEMBER_PORT, MEMBER_STATE, MEMBER_ROLE " <>
+               "FROM performance_schema.replication_group_members WHERE MEMBER_STATE <> 'OFFLINE'"
+           ) do
+      {:ok, parse_group_members(rows)}
     end
+  end
+
+  @doc false
+  @spec parse_group_members([map()]) :: [map()]
+  def parse_group_members(rows) do
+    Enum.map(rows, fn row ->
+      %{
+        uuid: row["MEMBER_ID"],
+        host: row["MEMBER_HOST"],
+        port: row["MEMBER_PORT"],
+        state: row["MEMBER_STATE"],
+        role: row["MEMBER_ROLE"]
+      }
+    end)
   end
 
   defp mysql_status(row) do

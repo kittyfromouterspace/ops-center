@@ -1,0 +1,67 @@
+---
+# B-31: planned switchover of the MySQL primary and the Redis master to one
+# member, e.g. before maintenance on the host that holds them now.
+#
+#   ansible-playbook playbooks/sql-redis-switchover.yml -e target=server2
+#
+# MySQL: group_replication_set_as_primary (the old primary finishes its
+# transactions, then the target takes over). Redis: SENTINEL FAILOVER, which
+# promotes the best replica; with two compute hosts that is the other one.
+# Run it for the host that should become primary. No-op when it already is.
+- name: Switch the MySQL primary and Redis master
+  hosts: "{{ target | default('no_hosts') }}"
+  become: true
+  gather_facts: false
+  pre_tasks:
+    - name: Load secrets
+      ansible.builtin.include_vars:
+        file: "{{ ops_vars_dir | default(inventory_dir ~ '/group_vars') }}/vault.yml"
+    - name: Read the role defaults
+      ansible.builtin.include_role:
+        name: "{{ item }}"
+        tasks_from: expose.yml
+        public: true
+      loop: [mariadb, redis]
+  tasks:
+    - name: Make this member the MySQL primary
+      ansible.builtin.command: /usr/local/sbin/opscenter-mysql-group set-primary
+      environment:
+        MYSQL_CONTAINER: "{{ mariadb_container_name }}"
+        MYSQL_HOST: "{{ mariadb_local_ip }}"
+        MYSQL_PORT: "{{ mariadb_container_port }}"
+      register: switch_mysql
+      changed_when: "'result=switched' in switch_mysql.stdout"
+      when: mariadb_group_replication | bool
+
+    - name: Show the MySQL result
+      ansible.builtin.debug:
+        msg: "{{ switch_mysql.stdout | default('skipped') }}"
+
+    - name: Read the Redis master
+      ansible.builtin.command: >-
+        podman exec {{ redis_container_name }} /usr/local/bin/opscenter-redis-start --print-master
+      register: switch_redis_master
+      changed_when: false
+      when: redis_sentinel | bool
+
+    - name: Fail the Redis master over to a replica
+      ansible.builtin.command: >-
+        podman exec {{ redis_container_name }} sh -c
+        'REDISCLI_AUTH="$(cat /usr/local/etc/redis/sentinel.auth)" exec redis-cli --no-auth-warning
+        -h {{ redis_mesh_ip }} -p {{ redis_sentinel_port }}
+        SENTINEL FAILOVER {{ redis_sentinel_master_name }}'
+      register: switch_redis
+      changed_when: true
+      when:
+        - redis_sentinel | bool
+        - switch_redis_master.stdout | trim != redis_mesh_ip
+
+    - name: Wait for this member to be the Redis master
+      ansible.builtin.command: >-
+        podman exec {{ redis_container_name }} /usr/local/bin/opscenter-redis-start --print-master
+      register: switch_redis_after
+      until: switch_redis_after.stdout | trim == redis_mesh_ip
+      retries: 30
+      delay: 2
+      changed_when: false
+      when: switch_redis is changed

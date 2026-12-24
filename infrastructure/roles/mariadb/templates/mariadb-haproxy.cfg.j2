@@ -1,7 +1,5 @@
 # MariaDB HAProxy frontend — managed by Ansible (B-4732).
-# Guests dial the local fc-bridge gateway :3306 everywhere; on the
-# primary host that resolves to the local container, on the replica it
-# routes to the primary peer (single-master writes, profile §MariaDB).
+# Guests dial the local fc-bridge gateway :3306 everywhere.
 frontend ft_mariadb
     bind {{ fc_bridge_ip }}:{{ mariadb_haproxy_port }}
     mode tcp
@@ -9,6 +7,22 @@ frontend ft_mariadb
 
 backend be_mariadb
     mode tcp
+{% if mariadb_group_replication | bool %}
+    # B-31 Group Replication: every member is listed over the mesh; only
+    # the one opscenter-dbcheck reports as the writable primary of a group
+    # whose majority it sees is UP (the Patroni :8008 pattern). On a
+    # failover the old primary's sessions are cut and new ones go to the
+    # elected member within a few seconds.
+    option httpchk GET /mysql/primary
+    http-check expect status 200
+    default-server inter 2s fall 2 rise 2 on-marked-down shutdown-sessions
+{% for host in mariadb_members %}
+    server mysql-{{ host }} {{ hostvars[host].wireguard_ip }}:{{ mariadb_container_port }} check port {{ mariadb_check_port }}
+{% endfor %}
+{% else %}
+# Async pair: on the primary host this resolves to the local container, on
+# the replica it routes to the primary peer (single-master writes, profile
+# §MariaDB).
 {% if mariadb_engine == 'mysql' %}
     # MySQL: plain TCP check (the server runs with host-cache-size=0, so
     # these never get the host blocked).
@@ -21,4 +35,5 @@ backend be_mariadb
     server mariadb-local {{ fc_bridge_ip }}:{{ mariadb_container_port }} check
 {% else %}
     server mariadb-primary {{ mariadb_primary_fc_ip }}:{{ mariadb_container_port }} check
+{% endif %}
 {% endif %}

@@ -1,0 +1,20 @@
+[Unit]
+Description=Redis Sentinel (OpsCenter Redis failover, B-31)
+{# No ordering after Redis: after a reboot the instances wait for a Sentinel
+   quorum, so the Sentinels must not wait for them. #}
+After=network.target
+
+[Container]
+Image={{ redis_image }}
+ContainerName={{ redis_sentinel_container_name }}
+Network=host
+Volume={{ redis_sentinel_data_dir }}:/data:Z
+Exec=redis-sentinel /data/sentinel.conf
+
+[Service]
+Restart=always
+RestartSec=5
+MemoryMax=256M
+
+[Install]
+WantedBy=multi-user.target

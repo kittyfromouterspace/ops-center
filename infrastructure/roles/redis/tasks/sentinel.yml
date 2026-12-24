@@ -1,0 +1,151 @@
+---
+# B-31: one Sentinel per member, set up BEFORE this host's Redis restarts
+# onto the Sentinel-mode config (main.yml), while the instance still runs as
+# it did: so on the first rollout the second compute host restarts with two
+# Sentinels already agreeing and follows the master at once.
+#
+# The config is written once and is Sentinel's own from then on. Its first
+# master, in order:
+#   1. what a quorum of the members' Sentinels says;
+#   2. else the one member whose Redis is a master with a replica connected
+#      (first rollout: the async-era primary, whatever the inventory says);
+#   3. else, when every member is an answering empty master or silent with
+#      no data on disk (a new fleet), the first compute host;
+#   4. else stop: never guess (a replica pointed at the wrong master throws
+#      its data away).
+# Commands run in the Redis container (it has redis-cli); the admin password
+# goes in through the environment, never on a command line.
+
+- name: Create the Sentinel data directory
+  ansible.builtin.file:
+    path: "{{ redis_sentinel_data_dir }}"
+    state: directory
+    owner: "999"
+    group: "{{ redis_container_gid }}"
+    mode: "0750"
+
+- name: Check for an existing Sentinel config
+  ansible.builtin.stat:
+    path: "{{ redis_sentinel_data_dir }}/sentinel.conf"
+  register: redis_sentinel_conf
+
+- name: Ask every member's Sentinel for the master
+  ansible.builtin.command: >-
+    podman exec -e REDISCLI_AUTH {{ redis_container_name }} redis-cli --no-auth-warning
+    -h {{ hostvars[item].wireguard_ip }} -p {{ redis_sentinel_port }}
+    SENTINEL get-master-addr-by-name {{ redis_sentinel_master_name }}
+  environment:
+    REDISCLI_AUTH: "{{ redis_admin_password }}"
+  loop: "{{ redis_members }}"
+  register: redis_sentinel_answers
+  changed_when: false
+  failed_when: false
+  no_log: true
+  when: not redis_sentinel_conf.stat.exists
+
+- name: Count the Sentinels' answers
+  ansible.builtin.include_tasks: seed_quorum.yml
+  when: not redis_sentinel_conf.stat.exists
+
+# INFO as the admin user; a brand-new instance (empty ACL file) only knows
+# the default user, so fall back to it.
+- name: Read every member's Redis
+  ansible.builtin.command:
+    argv:
+      - podman
+      - exec
+      - -e
+      - REDISCLI_AUTH
+      - "{{ redis_container_name }}"
+      - sh
+      - -c
+      - >-
+        out=$(redis-cli --no-auth-warning --user "$1" -h "$2" -p "$3" INFO 2>&1);
+        case "$out" in *role:*) printf '%s' "$out" ;;
+        *) redis-cli --no-auth-warning --user default -h "$2" -p "$3" INFO ;; esac
+      - sh
+      - "{{ redis_admin_user }}"
+      - "{{ hostvars[item].fc_bridge_ip | default(hostvars[item].wireguard_ip) }}"
+      - "{{ redis_container_port }}"
+  environment:
+    REDISCLI_AUTH: "{{ redis_admin_password }}"
+  delegate_to: "{{ item }}"
+  loop: "{{ redis_members }}"
+  register: redis_member_info
+  changed_when: false
+  failed_when: false
+  no_log: true
+  when:
+    - not redis_sentinel_conf.stat.exists
+    - redis_quorum_seed | length == 0
+
+# For the new-fleet rule: a member whose Redis does not answer may still
+# hold data on disk (stopped, crashed). Look on every member; a member that
+# cannot be reached fails the play here (never decide without it).
+- name: Look for Redis data on every member's disk
+  ansible.builtin.find:
+    paths: "{{ redis_data_dir }}"
+    patterns: ["dump.rdb", "appendonlydir"]
+    file_type: any
+  delegate_to: "{{ item }}"
+  loop: "{{ redis_members }}"
+  register: redis_member_disk
+  when:
+    - not redis_sentinel_conf.stat.exists
+    - redis_quorum_seed | length == 0
+
+- name: Decide the first master
+  ansible.builtin.include_tasks: seed_decide.yml
+  when: not redis_sentinel_conf.stat.exists
+
+- name: Never guess the master
+  ansible.builtin.assert:
+    that: redis_seed_ip | string | trim is match('^[0-9]+[.][0-9]+[.][0-9]+[.][0-9]+$')
+    fail_msg: >-
+      No Sentinel quorum answers, and not exactly one member is a Redis
+      master with a replica ({{ redis_data_masters | default([]) }}): not
+      guessing. Rerun when the Sentinels answer (runbook sql-redis-failover).
+  when: not redis_sentinel_conf.stat.exists
+
+- name: Write the first Sentinel config
+  ansible.builtin.template:
+    src: sentinel.conf.j2
+    dest: "{{ redis_sentinel_data_dir }}/sentinel.conf"
+    owner: "999"
+    group: "{{ redis_container_gid }}"
+    mode: "0600"
+    force: false
+  vars:
+    redis_initial_master_ip: "{{ redis_seed_ip | string | trim }}"
+  no_log: true
+  when: not redis_sentinel_conf.stat.exists
+
+- name: Create the Sentinel container unit
+  ansible.builtin.template:
+    src: redis-sentinel.container.j2
+    dest: "/etc/containers/systemd/{{ redis_sentinel_container_name }}.container"
+    owner: root
+    group: root
+    mode: "0644"
+  register: redis_sentinel_unit
+
+- name: Start the Sentinel
+  ansible.builtin.systemd:
+    daemon_reload: true
+    name: "{{ redis_sentinel_container_name }}.service"
+    state: "{{ 'restarted' if redis_sentinel_unit is changed else 'started' }}"
+    enabled: true
+
+- name: Wait until the local Sentinel answers with a master
+  ansible.builtin.command: >-
+    podman exec -e REDISCLI_AUTH {{ redis_container_name }} redis-cli --no-auth-warning
+    -h {{ redis_mesh_ip }} -p {{ redis_sentinel_port }}
+    SENTINEL get-master-addr-by-name {{ redis_sentinel_master_name }}
+  environment:
+    REDISCLI_AUTH: "{{ redis_admin_password }}"
+  no_log: true
+  register: redis_sentinel_master
+  until: redis_sentinel_master.rc == 0 and (redis_sentinel_master.stdout_lines | length) == 2
+  retries: 15
+  delay: 2
+  changed_when: false

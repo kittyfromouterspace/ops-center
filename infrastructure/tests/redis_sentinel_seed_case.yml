@@ -1,0 +1,18 @@
+---
+# One case of tests/redis_sentinel_seed.yml.
+- name: Inputs as sentinel.yml registers them
+  ansible.builtin.set_fact:
+    redis_sentinel_answers: {results: "{{ c.sent }}"}
+    redis_member_info: {results: "{{ c.info }}"}
+    redis_member_disk: {results: "{{ c.disk | default([]) }}"}
+
+- name: Count the Sentinels
+  ansible.builtin.include_tasks: ../roles/redis/tasks/seed_quorum.yml
+
+- name: Decide
+  ansible.builtin.include_tasks: ../roles/redis/tasks/seed_decide.yml
+
+- name: Check
+  ansible.builtin.assert:
+    that: (redis_seed_ip | string | trim) == (c.want if c.want else 'unknown')
+    fail_msg: "{{ c.name }}: got {{ redis_seed_ip | string | trim }}, want {{ c.want or 'unknown' }}"
