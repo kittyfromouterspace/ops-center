@@ -141,6 +141,17 @@ defmodule OpsCenter.Infrastructure.GitHubTokenScopedTest do
     refute_received {:mint, _, _}
   end
 
+  test "checks is read-only for the add-on (check runs for merge evidence)", %{pem: pem} do
+    app!(pem)
+    Process.put(:granted, %{"checks" => "read", "metadata" => "read"})
+    stub_mint()
+
+    assert {:ok, _} = GitHubToken.scoped("acme/widgets", %{"checks" => "read"})
+
+    assert {:error, {:bad_permission_level, "checks"}} =
+             GitHubToken.scoped("acme/widgets", %{"checks" => "write"})
+  end
+
   test "metadata is read-only at GitHub, so a write is refused here", %{pem: pem} do
     app!(pem)
     stub_mint()

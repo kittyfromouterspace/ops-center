@@ -67,6 +67,7 @@ narrow tokens (`POST /api/internal/github-token`, one repository at a time):
 | Contents: write | pushing the add-on's branches |
 | Pull requests: write | opening and updating its pull requests |
 | Commit statuses: write | posting `ops-center/quality-gate` |
+| Checks: read | reading check runs as merge evidence |
 
 An app registered before the add-on was enabled doesn't ask for them. GitHub
 has no API to change an app's permissions, so Settings → GITHUB →

@@ -39,6 +39,7 @@ defmodule OpsCenter.Infrastructure.GitHubToken do
     "contents" => ~w(read write),
     "pull_requests" => ~w(read write),
     "statuses" => ~w(read write),
+    "checks" => ~w(read),
     "metadata" => ~w(read)
   }
 

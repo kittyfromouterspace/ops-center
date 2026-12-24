@@ -38,15 +38,21 @@ defmodule OpsCenter.Infrastructure.GitHubApp do
   }
 
   # B-54: the Agents add-on's narrow tokens (POST /api/internal/github-token)
-  # push branches, open pull requests and post commit statuses.
-  @agents_permissions %{"contents" => "write", "pull_requests" => "write", "statuses" => "write"}
+  # push branches, open and merge pull requests, post commit statuses, and read
+  # check runs as merge evidence.
+  @agents_permissions %{
+    "contents" => "write",
+    "pull_requests" => "write",
+    "statuses" => "write",
+    "checks" => "read"
+  }
 
   @levels %{"read" => 1, "write" => 2, "admin" => 3}
 
   @doc """
   B-54: the permissions this OpsCenter's App should have. Core's own set, plus
-  contents, pull requests and statuses at write while the Agents add-on is
-  enabled (`OpsCenter.Addons.list/0`).
+  contents, pull requests and statuses at write and checks at read while the
+  Agents add-on is enabled (`OpsCenter.Addons.list/0`).
   """
   @spec permissions() :: %{String.t() => String.t()}
   def permissions do

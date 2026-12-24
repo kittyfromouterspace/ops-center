@@ -14,7 +14,9 @@ post `ops-center/quality-gate` or push a branch with it.
 1. **Permissions depend on the add-on.** `GitHubApp.permissions/1` builds
    the set: today's base (contents read, metadata read, administration write,
    repository_hooks write, issues write), plus contents write, pull_requests
-   write and statuses write when the Agents add-on is enabled
+   write, statuses write and checks read (the agent reads check runs as merge
+   evidence; `checks: read` joins the token endpoint's allowlist) when the
+   Agents add-on is enabled
    (`OpsCenter.Addons.list/0` has `agents`). `manifest/2` uses it, so a
    new App registered with the add-on on asks for everything at once. An
    install without the add-on keeps exactly today's least-privilege

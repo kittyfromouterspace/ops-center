@@ -168,7 +168,12 @@ defmodule OpsCenterWeb.GitHubSettingsTest do
     end
 
     # test config enables the Agents add-on (config/test.exs coding_agent_url)
-    @agents %{"contents" => "write", "pull_requests" => "write", "statuses" => "write"}
+    @agents %{
+      "contents" => "write",
+      "pull_requests" => "write",
+      "statuses" => "write",
+      "checks" => "read"
+    }
 
     test "the App doesn't ask for the add-on's permissions: link to its permissions page", %{
       conn: conn
@@ -177,7 +182,7 @@ defmodule OpsCenterWeb.GitHubSettingsTest do
       html = github_tab(conn)
 
       assert html =~
-               "The App doesn&#39;t ask for contents: write, pull_requests: write, statuses: write yet"
+               "The App doesn&#39;t ask for checks: read, contents: write, pull_requests: write, statuses: write yet"
 
       assert html =~
                "https://github.com/organizations/Acme/settings/apps/opscenter-test/permissions"

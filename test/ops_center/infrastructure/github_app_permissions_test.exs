@@ -17,7 +17,12 @@ defmodule OpsCenter.Infrastructure.GitHubAppPermissionsTest do
     "repository_hooks" => "write",
     "issues" => "write"
   }
-  @agents %{"contents" => "write", "pull_requests" => "write", "statuses" => "write"}
+  @agents %{
+    "contents" => "write",
+    "pull_requests" => "write",
+    "statuses" => "write",
+    "checks" => "read"
+  }
 
   setup do
     previous =
@@ -84,7 +89,7 @@ defmodule OpsCenter.Infrastructure.GitHubAppPermissionsTest do
       assert GitHubApp.manifest("https://ops.example.test", "x")["default_permissions"] == @base
     end
 
-    test "with the Agents add-on: contents, pull requests and statuses at write" do
+    test "with the Agents add-on: contents, pull requests, statuses at write; checks at read" do
       agents_on()
       assert GitHubApp.permissions() == Map.merge(@base, @agents)
 
@@ -110,7 +115,13 @@ defmodule OpsCenter.Infrastructure.GitHubAppPermissionsTest do
       github(@base, @base)
 
       assert {:update_app, missing, url} = GitHubApp.permission_status()
-      assert missing == [{"contents", "write"}, {"pull_requests", "write"}, {"statuses", "write"}]
+
+      assert missing == [
+               {"checks", "read"},
+               {"contents", "write"},
+               {"pull_requests", "write"},
+               {"statuses", "write"}
+             ]
 
       assert url ==
                "https://github.com/organizations/Acme/settings/apps/opscenter-test/permissions"
@@ -128,8 +139,13 @@ defmodule OpsCenter.Infrastructure.GitHubAppPermissionsTest do
       agents_on()
       github(Map.merge(@base, @agents), @base)
 
-      assert {:accept, [{"contents", "write"}, {"pull_requests", "write"}, {"statuses", "write"}],
-              "https://github.com/organizations/Acme/settings/installations/777"} =
+      assert {:accept,
+              [
+                {"checks", "read"},
+                {"contents", "write"},
+                {"pull_requests", "write"},
+                {"statuses", "write"}
+              ], "https://github.com/organizations/Acme/settings/installations/777"} =
                GitHubApp.permission_status()
     end
 
