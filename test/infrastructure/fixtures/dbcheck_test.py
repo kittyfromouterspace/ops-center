@@ -50,10 +50,10 @@ def fake_mysql(rows, calls):
 
 
 cases = [
-    (["ONLINE", "SECONDARY", "3", "3", "1", "0", "50"], 200, "promoted", True),
-    (["ONLINE", "SECONDARY", "3", "3", "1", "0", "0"], 409, "weight_zero", False),
-    (["RECOVERING", "SECONDARY", "2", "3", "1", "0", "50"], 409, "not_online", False),
-    (["ONLINE", "PRIMARY", "3", "3", "0", "0", "50"], 200, "unchanged", False),
+    (["ONLINE", "SECONDARY", "3", "3", "1", "0", "50", "10.0.0.1:33061,10.0.0.2:33061,10.0.0.3:33061"], 200, "promoted", True),
+    (["ONLINE", "SECONDARY", "3", "3", "1", "0", "0", "a:1,b:1,c:1"], 409, "weight_zero", False),
+    (["RECOVERING", "SECONDARY", "2", "3", "1", "0", "50", "10.0.0.1:33061,10.0.0.2:33061,10.0.0.3:33061"], 409, "not_online", False),
+    (["ONLINE", "PRIMARY", "3", "3", "0", "0", "50", "10.0.0.1:33061,10.0.0.2:33061,10.0.0.3:33061"], 200, "unchanged", False),
 ]
 for rows, code, word, acted in cases:
     calls = []
@@ -63,6 +63,12 @@ for rows, code, word, acted in cases:
     check("promote %s says %s" % (rows[:2], word), word in json.dumps(body))
     did = any("group_replication_set_as_primary" in c for c in calls)
     check("promote %s acted=%s" % (rows[:2], acted), did == acted)
+
+# --- configured members from the seeds -------------------------------------
+dbc.mysql_query = fake_mysql(["ONLINE", "SECONDARY", "2", "2", "1", "0", "50", "a:1,b:1,c:1"], [])
+check("configured members from seeds", dbc.mysql_facts({})["configured_members"] == 3)
+dbc.mysql_query = fake_mysql(["ONLINE", "SECONDARY", "2", "2", "1", "0", "50"], [])
+check("old 7-field output still parses", dbc.mysql_facts({})["configured_members"] == 0)
 
 # --- Sentinel ---------------------------------------------------------------
 sent = []
@@ -77,6 +83,8 @@ def fake_redis(quorum_error=None, failover_error=None):
             if quorum_error:
                 raise RuntimeError(quorum_error)
             return "OK 3 usable Sentinels. Quorum and failover authorization can be reached"
+        if command[:2] == ("SENTINEL", "replicas"):
+            return [["name", "10.80.2.1:6380"], ["name", "10.80.3.1:6380"]]
         if command[:2] == ("SENTINEL", "FAILOVER"):
             if failover_error:
                 raise RuntimeError(failover_error)
@@ -90,6 +98,7 @@ rcfg = {"sentinel_host": "10.80.1.1", "sentinel_port": 26379, "master_name": "op
 dbc.redis_call = fake_redis()
 facts = dbc.sentinel_facts(rcfg)
 check("sentinel ok", facts["ok"] and facts["master"] == "10.80.1.1:6380" and facts["ckquorum_ok"])
+check("sentinel knows two replicas", facts["known_replicas"] == 2)
 check("sentinel auth is the password", sent[0][2] == ["pw"] and sent[0][0] == "10.80.1.1")
 
 dbc.redis_call = fake_redis(quorum_error="NOQUORUM 1 usable Sentinels")

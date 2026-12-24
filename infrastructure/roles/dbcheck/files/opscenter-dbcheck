@@ -48,7 +48,8 @@ MYSQL_SQL = (
     " WHERE MEMBER_ID=@@server_uuid), ''),"
     " (SELECT COUNT(*) FROM performance_schema.replication_group_members WHERE MEMBER_STATE='ONLINE'),"
     " (SELECT COUNT(*) FROM performance_schema.replication_group_members),"
-    " @@super_read_only, @@offline_mode, @@group_replication_member_weight"
+    " @@super_read_only, @@offline_mode, @@group_replication_member_weight,"
+    " IFNULL(@@group_replication_group_seeds, '')"
 )
 
 state = {"mysql": None, "redis": None}
@@ -70,9 +71,10 @@ def mysql_facts(cfg):
     if out.returncode != 0:
         return {"ok": False, "error": "query_failed"}
     fields = out.stdout.strip().split("\t")
-    if len(fields) != 7:
+    if len(fields) not in (7, 8):
         return {"ok": False, "error": "unexpected_output"}
-    member_state, role, online, total, sro, offline, weight = fields
+    member_state, role, online, total, sro, offline, weight = fields[:7]
+    seeds = [x for x in (fields[7] if len(fields) == 8 else "").split(",") if x.strip()]
     online, total = int(online), int(total)
     ok = (
         member_state == "ONLINE"
@@ -90,6 +92,9 @@ def mysql_facts(cfg):
         "super_read_only": sro == "1",
         "offline_mode": offline == "1",
         "member_weight": int(weight) if weight.isdigit() else 0,
+        # every configured member: the group's own count shrinks when one
+        # leaves cleanly, so "2 of 2" must not read as healthy (B-47)
+        "configured_members": len(seeds),
     }
 
 
@@ -169,9 +174,12 @@ def sentinel_facts(cfg):
         ckquorum_ok = True
     except RuntimeError as exc:
         quorum, ckquorum_ok = str(exc), False
+    # Sentinel keeps a replica it knows even while it is down: the expected size
+    replicas = redis_call(host, port, auth, "SENTINEL", "replicas", name) or []
     master = "%s:%s" % (addr[0], addr[1]) if addr else None
     return {"ok": bool(master) and ckquorum_ok, "master": master,
-            "ckquorum_ok": ckquorum_ok, "ckquorum": quorum}
+            "ckquorum_ok": ckquorum_ok, "ckquorum": quorum,
+            "known_replicas": len(replicas)}
 
 
 def redis_failover(cfg):

@@ -75,6 +75,33 @@ master). It takes no writes meanwhile (no replicas).
 ansible-playbook playbooks/sql-redis-switchover.yml -e target=server2
 ```
 
+## Reboot waves (B-47)
+
+A reboot wave handles MySQL and Redis the way it handles Patroni. It reaches
+them through the host agent, which asks `opscenter-dbcheck` on its own
+loopback listener (127.0.0.1:8011). That listener alone takes actions; the
+mesh one HAProxy reads stays read-only.
+
+- **Refused at preflight or dispatch.** These codes refuse the reboot:
+  - `mysql_majority_at_risk`: not every configured member is ONLINE.
+  - `redis_replicas_at_risk`: the master is missing a replica, or a link is down.
+  - `redis_master_unclear`: zero or two masters.
+  - `sentinel_quorum_at_risk`: `SENTINEL CKQUORUM` fails.
+  - `host_agent_outdated`: a host's agent predates `Fusebox.DbCheck`.
+  - `mysql_facts_unreadable`: a group exists but no host reports it.
+
+  Fix the member first ("Look", "Common cases"); the wave never reboots
+  around a member that is already down.
+- **Switch before dispatch.** If the host holds the MySQL primary, the ONLINE
+  secondary with the highest weight above 0 is promoted. The voter (weight 0)
+  is never chosen. If the host runs the Redis master, a Sentinel on another
+  host fails it over. Each switch must be verified within 30 s, or the wave
+  aborts with `mysql_switch_unverified` / `redis_switch_unverified` and
+  nothing is rebooted.
+- **Rejoin.** The host is done only when every MySQL member is ONLINE and
+  the Redis master again has every replica Sentinel knows. Until then the
+  wave waits in `verifying` (and aborts after its verify deadline).
+
 ## Drill
 
 ```sh

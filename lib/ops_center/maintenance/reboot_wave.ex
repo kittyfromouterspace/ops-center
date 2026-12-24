@@ -195,6 +195,7 @@ defmodule OpsCenter.Maintenance.RebootWave do
       # its dry run can only pass AFTER the switchover; the dispatch re-runs it.
       with :ok <- no_unattestable_prereqs(plan),
            :ok <- quorum_fence(server),
+           :ok <- sql_redis_mod().fence(server),
            {:ok, nft} <- attest(server),
            {:ok, patroni} <- switchover_preflight(server) do
         {:ok,
@@ -206,6 +207,7 @@ defmodule OpsCenter.Maintenance.RebootWave do
     else
       with :ok <- no_unattestable_prereqs(plan),
            :ok <- quorum_fence(server),
+           :ok <- sql_redis_mod().fence(server),
            {:ok, nft} <- attest(server),
            {:ok, dry} <- dispatcher_dry_run(server, plan) do
         {:ok, Enum.join([nft, dry], "\n\n")}
@@ -587,7 +589,7 @@ defmodule OpsCenter.Maintenance.RebootWave do
 
     cond do
       plan != nil and not reboot_step?(plan) and running == host["kernel_target"] and
-        fleet_lease_free?() and patroni_back?(host) ->
+        fleet_lease_free?() and patroni_back?(host) and sql_redis_back?(host) ->
         put_host(
           wave,
           i,
@@ -636,9 +638,26 @@ defmodule OpsCenter.Maintenance.RebootWave do
   defp maybe_switchover(host) do
     # B-3047: re-check the quorum fence at the moment of action; a human may be
     # rebooting the db voter between the approval and this dispatch.
-    case quorum_fence(host["server"]) do
-      :ok -> do_switchover(host)
-      {:refuse, code, detail} -> {:abort, "#{code}: #{detail}"}
+    # B-47: the MySQL and Redis majorities are fenced the same way, and their
+    # primary/master moves after Patroni's leader, just before the dispatch.
+    with :ok <- refusal_to_abort(quorum_fence(host["server"])),
+         :ok <- refusal_to_abort(sql_redis_mod().fence(host["server"])),
+         :ok <- do_switchover(host) do
+      sql_redis_switch(host)
+    end
+  end
+
+  defp refusal_to_abort(:ok), do: :ok
+  defp refusal_to_abort({:refuse, code, detail}), do: {:abort, "#{code}: #{detail}"}
+
+  defp sql_redis_switch(host) do
+    case sql_redis_mod().switch(host["server"]) do
+      {:ok, evidence} ->
+        Logger.info("[RebootWave] #{host["server"]}: #{evidence}")
+        :ok
+
+      {:error, code, detail} ->
+        {:abort, "#{code}: #{detail}"}
     end
   end
 
@@ -804,6 +823,9 @@ defmodule OpsCenter.Maintenance.RebootWave do
   defp patroni_back?(%{"patroni_member" => true, "server" => server}), do: switchover_mod().rejoined?(server) == :ok
 
   defp patroni_back?(_), do: true
+
+  # B-47: and every MySQL member ONLINE, the Redis master with all its replicas.
+  defp sql_redis_back?(host), do: sql_redis_mod().rejoined?(host["server"]) == :ok
 
   defp patroni_member?(server), do: server in patroni_voters()
 
@@ -971,6 +993,9 @@ defmodule OpsCenter.Maintenance.RebootWave do
 
   defp dispatch_fun,
     do: Application.get_env(:ops_center, :reboot_wave_dispatch_override) || (&Executor.dispatch_approved/2)
+
+  defp sql_redis_mod,
+    do: Application.get_env(:ops_center, :reboot_wave_sql_redis_mod) || OpsCenter.Maintenance.SqlRedisSwitchover
 
   defp switchover_mod,
     do: Application.get_env(:ops_center, :reboot_wave_switchover_mod) || OpsCenter.Maintenance.PatroniSwitchover
