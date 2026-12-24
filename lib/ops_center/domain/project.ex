@@ -61,7 +61,8 @@ defmodule OpsCenter.Domain.Project do
   @operator_only_fields ~w(slug database_name database_id target_servers artifact_source_slug
                            network_id release_cookie config composition mission_group
                            agent_query_enabled provisioned provisioned_at provisioning_error vm_ip release_module
-                           release_name backend_release_name project_type port playbook stack)a
+                           release_name backend_release_name project_type port playbook stack
+                           repo branch)a
 
   # B-4846: `sensitive?` only affects inspect; these hide the values from
   # non-admin readers (internal reads run with authorize?: false).
@@ -312,7 +313,9 @@ defmodule OpsCenter.Domain.Project do
     end
 
     # B-4846: a project owner/admin member edits the project's own settings,
-    # not the fields that place it on the fleet or bind it to other tenants
+    # not the fields that place it on the fleet or bind it to other tenants.
+    # B-30: nor repo/branch: whoever sets them decides which code runs with the
+    # project's secrets and database
     # (overlay, artifact source, cookie, target hosts, ...). Direct `config`
     # writes would also bypass set_config_key's secret-shape refusal.
     policy {OpsCenter.Access.Checks.ChangingAnyAttribute, attributes: @operator_only_fields} do

@@ -39,6 +39,7 @@ defmodule OpsCenterWeb.MissionLive do
   alias OpsCenter.Domain.Server
   alias OpsCenter.Infrastructure.ProvisioningGate
   alias OpsCenter.MissionProgress
+  alias OpsCenter.Projects.RepoAddress
   alias OpsCenter.PubSub.Broadcaster
   alias OpsCenter.VictoriaLogs.Client, as: LogsClient
   alias OpsCenterWeb.Components.EnvironmentSwitch
@@ -738,6 +739,55 @@ defmodule OpsCenterWeb.MissionLive do
        # Whether one is set, never the URL itself (it is a credential).
        discord_webhook_configured?: ProjectWebhook.configured?(socket.assigns.project)
      )}
+  end
+
+  # B-30: a platform admin changes where the project is built from. Review
+  # first (old and new, and that saving does not deploy), then confirm; the
+  # confirm is a step-up event (fresh TOTP, OpsCenterWeb.StepUp).
+  def handle_event("review_repo", %{"source" => source}, socket) do
+    %{project: project, current_user: user} = socket.assigns
+
+    with true <- source_editable?(user, project),
+         {:ok, repo} <- RepoAddress.validate(source["repo"]),
+         {:ok, branch} <- RepoAddress.validate_branch(source["branch"]) do
+      if {repo, branch} == {project.repo, project.branch} do
+        {:noreply, assign(socket, repo_review: nil, repo_error: "nothing changed")}
+      else
+        {:noreply, assign(socket, repo_review: %{repo: repo, branch: branch}, repo_error: nil)}
+      end
+    else
+      false -> {:noreply, assign(socket, repo_review: nil, repo_error: nil)}
+      {:error, msg} -> {:noreply, assign(socket, repo_review: nil, repo_error: msg)}
+    end
+  end
+
+  def handle_event("cancel_repo", _params, socket) do
+    {:noreply, assign(socket, repo_review: nil, repo_error: nil)}
+  end
+
+  def handle_event("confirm_repo", _params, socket) do
+    %{project: project, current_user: user} = socket.assigns
+
+    case {source_editable?(user, project), socket.assigns[:repo_review]} do
+      {true, %{repo: repo, branch: branch}} ->
+        case Ash.update(project, %{repo: repo, branch: branch}, action: :update, actor: user) do
+          {:ok, updated} ->
+            {:noreply,
+             socket
+             |> assign(project: updated, repo_review: nil, repo_error: nil)
+             |> put_flash(
+               :info,
+               "Source saved; nothing was deployed. The new repo needs its deploy key and webhook " <>
+                 "(GitHub setup), and the old repo's should be removed."
+             )}
+
+          {:error, error} ->
+            {:noreply, assign(socket, repo_error: "not saved: " <> Exception.message(error))}
+        end
+
+      _ ->
+        {:noreply, socket}
+    end
   end
 
   def handle_event("cancel_edit_config", _params, socket) do
@@ -1689,6 +1739,12 @@ defmodule OpsCenterWeb.MissionLive do
         available_users={@available_users}
         provisioning={@provisioning}
         provision_log={@provision_log}
+      />
+      <.source_panel
+        :if={source_editable?(@current_user, @project)}
+        project={@project}
+        review={assigns[:repo_review]}
+        error={assigns[:repo_error]}
       />
     </div>
 
@@ -3287,6 +3343,82 @@ defmodule OpsCenterWeb.MissionLive do
           </table>
         </div>
       </section>
+    </div>
+    """
+  end
+
+  @doc false
+  # B-30: platform admins only; platform projects stay locked (ProtectSystemProject).
+  def source_editable?(%{platform_role: :admin}, %{system: system}), do: system != true
+  def source_editable?(_user, _project), do: false
+
+  attr :project, :any, required: true
+  attr :review, :any, default: nil
+  attr :error, :string, default: nil
+
+  defp source_panel(assigns) do
+    ~H"""
+    <div class="cyber-card p-4 mb-6">
+      <h3 class="font-bold text-sm tracking-wider uppercase text-primary/90 mb-1">// Source</h3>
+      <p class="text-xs text-base-content/60 mb-3">
+        Where builds come from. Platform admins only; confirming asks for a fresh two-factor code.
+      </p>
+      <.form :if={!@review} id="repo-form" for={%{}} as={:source} phx-submit="review_repo">
+        <div class="grid grid-cols-1 md:grid-cols-3 gap-4 [&>.form-control]:min-w-0">
+          <div class="form-control md:col-span-2">
+            <label class="label" for="source_repo">
+              <span class="label-text text-xs tracking-wider uppercase">Repo</span>
+            </label>
+            <input
+              id="source_repo"
+              type="text"
+              name="source[repo]"
+              value={@project.repo}
+              autocomplete="off"
+              class="input input-bordered input-sm font-mono"
+            />
+          </div>
+          <div class="form-control">
+            <label class="label" for="source_branch">
+              <span class="label-text text-xs tracking-wider uppercase">Branch</span>
+            </label>
+            <input
+              id="source_branch"
+              type="text"
+              name="source[branch]"
+              value={@project.branch}
+              autocomplete="off"
+              class="input input-bordered input-sm font-mono"
+            />
+          </div>
+        </div>
+        <p :if={@error} class="text-error text-xs mt-2">{@error}</p>
+        <button type="submit" class="btn btn-sm btn-outline mt-3 tracking-wider">REVIEW</button>
+      </.form>
+
+      <div :if={@review} id="repo-review" class="text-sm space-y-2">
+        <div class="grid grid-cols-[auto_1fr] gap-x-4 gap-y-1 font-mono text-xs">
+          <span class="text-base-content/60">from</span>
+          <span>{@project.repo} @ {@project.branch}</span>
+          <span class="text-base-content/60">to</span>
+          <span>{@review.repo} @ {@review.branch}</span>
+        </div>
+        <p class="text-xs">
+          Saving does not deploy: the running version stays. The next push or build deploys
+          code from the new address, with this project's secrets and database.
+        </p>
+        <p :if={@error} class="text-error text-xs">{@error}</p>
+        <div class="flex gap-2">
+          <button
+            id="repo-confirm"
+            phx-click="confirm_repo"
+            class="btn btn-sm btn-warning tracking-wider"
+          >
+            CONFIRM
+          </button>
+          <button phx-click="cancel_repo" class="btn btn-sm btn-ghost tracking-wider">CANCEL</button>
+        </div>
+      </div>
     </div>
     """
   end

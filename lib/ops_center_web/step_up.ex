@@ -21,6 +21,7 @@ defmodule OpsCenterWeb.StepUp do
 
   import Phoenix.LiveView, only: [attach_hook: 4, put_flash: 3, redirect: 2]
 
+  alias OpsCenterWeb.MissionLive
   alias OpsCenterWeb.SecretsLive
   alias OpsCenterWeb.SecurityLive
   alias OpsCenterWeb.SettingsLive
@@ -30,7 +31,9 @@ defmodule OpsCenterWeb.StepUp do
     SecretsLive => ~w(save_secret toggle_secret delete_secret save_binding toggle_binding delete_binding resolve_secrets),
     UsersLive => ~w(create_user approve_user reject_user set_role),
     SettingsLive => ~w(revoke_fleet_key disconnect_github save_addon toggle_addon delete_addon),
-    SecurityLive => ~w(create_api_key)
+    SecurityLive => ~w(create_api_key),
+    # B-30: where a project is built from decides which code gets its secrets.
+    MissionLive => ~w(confirm_repo)
   }
 
   @doc "The guarded events, per LiveView."
