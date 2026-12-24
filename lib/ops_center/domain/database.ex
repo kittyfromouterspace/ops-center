@@ -136,8 +136,11 @@ defmodule OpsCenter.Domain.Database do
     # run reported overall success while silently omitting example_app and
     # ops_center for two weeks — an aggregate "backup ok" flag would have
     # reproduced exactly that lie.
+    # B-45: `engine` (default :postgresql) picks the (engine, name) row, so a
+    # MySQL dump from the db voter never lands on a PostgreSQL row of the same
+    # name.
     create :record_backup do
-      accept [:name, :last_backup_at]
+      accept [:name, :engine, :last_backup_at]
 
       upsert? true
       upsert_identity :unique_name

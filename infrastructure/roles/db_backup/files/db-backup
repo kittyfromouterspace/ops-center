@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 #
-# db-backup — dump all PostgreSQL databases, keep local copies, upload to Tarsnap
+# db-backup — dump all PostgreSQL databases (and, when enabled, every database
+# of the local MySQL/MariaDB member), keep local copies, upload to Tarsnap
 #
 # Configuration is loaded from /etc/db-backup/db-backup.env
 # Intended to run via systemd timer or manually.
@@ -34,9 +35,15 @@ LOG_DIR="${LOG_DIR:-/var/log/db-backup}"
 # `<database>.<schema>.<table>` entries, e.g.
 # "ops_center.public.metrics coding_agent_memory.public.session_events".
 DUMP_EXCLUDE_TABLE_DATA="${DUMP_EXCLUDE_TABLE_DATA:-}"
+# B-45: dump PostgreSQL (default) and/or the local MySQL member. The MySQL
+# pass runs on the db voter: a member that never takes writes, so the dump
+# never slows the primary down.
+PG_BACKUP_ENABLED="${PG_BACKUP_ENABLED:-true}"
+MYSQL_BACKUP_ENABLED="${MYSQL_BACKUP_ENABLED:-false}"
+MYSQL_CONTAINER="${MYSQL_CONTAINER:-mariadb}"
 
 # --- Load config ---
-ENV_FILE="/etc/db-backup/db-backup.env"
+ENV_FILE="${DB_BACKUP_ENV_FILE:-/etc/db-backup/db-backup.env}"
 if [[ -f "$ENV_FILE" ]]; then
     # shellcheck source=/dev/null
     source "$ENV_FILE"
@@ -52,6 +59,9 @@ DATABASES=()
 # write_status before the loop is reached without tripping `set -u`.
 SUCCEEDED=()
 FAILED=()
+SQL_DATABASES=()
+SQL_SUCCEEDED=()
+SQL_ENGINE=""
 
 # --- Helper functions ---
 
@@ -91,6 +101,11 @@ write_status() {
         failed_json="[$(printf '"%s",' "${FAILED[@]}" | sed 's/,$//')]"
     fi
 
+    local sql_json="[]"
+    if [[ ${#SQL_SUCCEEDED[@]} -gt 0 ]]; then
+        sql_json="[$(printf '"%s",' "${SQL_SUCCEEDED[@]}" | sed 's/,$//')]"
+    fi
+
     local attempted_json="[]"
     if [[ ${#DATABASES[@]} -gt 0 ]]; then
         attempted_json="[$(printf '"%s",' "${DATABASES[@]}" | sed 's/,$//')]"
@@ -104,6 +119,8 @@ write_status() {
   "databases": ${db_json},
   "failed": ${failed_json},
   "attempted": ${attempted_json},
+  "sql_engine": "${SQL_ENGINE}",
+  "sql_databases": ${sql_json},
   "local_size_bytes": ${total_size},
   "tarsnap_enabled": ${TARSNAP_ENABLED}
 }
@@ -129,7 +146,7 @@ report_status() {
 
     # Nothing succeeded — there is nothing to record, and the endpoint rejects an
     # empty set on purpose. Staleness alerting covers this case.
-    if [[ ${#SUCCEEDED[@]} -eq 0 ]]; then
+    if [[ ${#SUCCEEDED[@]} -eq 0 && ${#SQL_SUCCEEDED[@]} -eq 0 ]]; then
         return 0
     fi
 
@@ -137,7 +154,7 @@ report_status() {
         -H "Authorization: Bearer ${INTERNAL_API_TOKEN}" \
         -H 'Content-Type: application/json' \
         --data-binary @"$STATUS_FILE" >/dev/null 2>&1; then
-        log "  Reported backup status to ops_center (${#SUCCEEDED[@]} databases)"
+        log "  Reported backup status to ops_center (${#SUCCEEDED[@]} PostgreSQL, ${#SQL_SUCCEEDED[@]} ${SQL_ENGINE:-sql} databases)"
     else
         log "  WARNING: could not report backup status to ops_center"
     fi
@@ -148,6 +165,86 @@ report_status() {
 get_databases() {
     sudo -u postgres psql -Atq -c \
         "SELECT datname FROM pg_database WHERE datistemplate = false AND datname NOT IN ('postgres') ORDER BY datname;"
+}
+
+# B-45: everything MySQL-side runs inside the member's container, through one
+# helper. The root password comes from the container's own environment and is
+# handed to the client as MYSQL_PWD: it never appears on a command line, here
+# or in `podman exec`'s arguments.
+#   engine        mysql | mariadb
+#   query <sql>   one statement, tab-separated rows, no header
+#   dump <db>     a consistent dump of one database on stdout
+# --single-transaction: an InnoDB snapshot, no table locks.
+# --set-gtid-purged=OFF (MySQL): restoring into a running group must create
+# new GTIDs on the primary instead of claiming the old ones.
+SQL_HELPER='
+MYSQL_PWD="${MYSQL_ROOT_PASSWORD:-${MARIADB_ROOT_PASSWORD:-}}"; export MYSQL_PWD
+if command -v mariadb-dump >/dev/null 2>&1; then
+  engine=mariadb; cli=mariadb; dump=mariadb-dump; gtid=""
+else
+  engine=mysql; cli=mysql; dump=mysqldump; gtid="--set-gtid-purged=OFF"
+fi
+case "$1" in
+  engine) echo "$engine" ;;
+  query) exec "$cli" -uroot -N -B -e "$2" ;;
+  dump) exec "$dump" -uroot --single-transaction --quick --routines --triggers --events $gtid --databases "$2" ;;
+  *) exit 2 ;;
+esac'
+
+sql() {
+    podman exec -i "$MYSQL_CONTAINER" sh -c "$SQL_HELPER" _ "$@"
+}
+
+# Is the local member fit to be dumped? ONLINE in its group, or in no group
+# (NONE). RECOVERING, OFFLINE, ERROR or UNREACHABLE may be behind: dumping it
+# would be a stale backup that looks fresh.
+sql_member_state() {
+    if [[ "$SQL_ENGINE" == "mariadb" ]]; then
+        echo NONE
+        return 0
+    fi
+    sql query "SELECT IFNULL((SELECT MEMBER_STATE FROM performance_schema.replication_group_members WHERE MEMBER_ID=@@server_uuid), 'NONE')"
+}
+
+backup_sql() {
+    if ! podman container exists "$MYSQL_CONTAINER" 2>/dev/null; then
+        log "MySQL: no container ${MYSQL_CONTAINER} on this host; nothing dumped"
+        FAILED+=("mysql:*")
+        return 0
+    fi
+
+    if ! SQL_ENGINE=$(sql engine 2>>"$LOG_FILE"); then
+        log "MySQL: ${MYSQL_CONTAINER} does not answer; nothing dumped"
+        SQL_ENGINE=""
+        FAILED+=("mysql:*")
+        return 0
+    fi
+
+    local state
+    state=$(sql_member_state 2>>"$LOG_FILE" || echo UNREACHABLE)
+    if [[ "$state" != "ONLINE" && "$state" != "NONE" ]]; then
+        log "MySQL: local member is ${state}, not ONLINE; not dumping a member that may be behind"
+        FAILED+=("mysql:*")
+        return 0
+    fi
+
+    mapfile -t SQL_DATABASES < <(sql query "SELECT schema_name FROM information_schema.schemata WHERE schema_name NOT IN ('mysql','sys','information_schema','performance_schema') ORDER BY schema_name" 2>>"$LOG_FILE")
+    log "MySQL (${SQL_ENGINE}, member ${state}): ${SQL_DATABASES[*]:-no databases}"
+
+    local db dump_file size
+    for db in "${SQL_DATABASES[@]}"; do
+        dump_file="${BACKUP_DIR}/mysql-${db}_${TIMESTAMP}.sql.gz"
+        log "Dumping ${SQL_ENGINE} ${db} ..."
+        if sql dump "$db" 2>>"$LOG_FILE" | gzip -6 --rsyncable > "$dump_file"; then
+            size=$(stat --format='%s' "$dump_file")
+            log "  OK: ${SQL_ENGINE} ${db} ($(numfmt --to=iec "$size"))"
+            SQL_SUCCEEDED+=("$db")
+        else
+            log "  FAILED: ${SQL_ENGINE} ${db}"
+            FAILED+=("mysql:${db}")
+            rm -f "$dump_file"
+        fi
+    done
 }
 
 prune_tarsnap() {
@@ -189,13 +286,13 @@ prune_tarsnap() {
 
 log "=== Database backup started ==="
 
-mapfile -t DATABASES < <(get_databases)
-
-if [[ ${#DATABASES[@]} -eq 0 ]]; then
-    die "No databases found to back up"
+if [[ "$PG_BACKUP_ENABLED" == "true" ]]; then
+    mapfile -t DATABASES < <(get_databases)
+    if [[ ${#DATABASES[@]} -eq 0 ]]; then
+        die "No databases found to back up"
+    fi
+    log "Databases to back up: ${DATABASES[*]}"
 fi
-
-log "Databases to back up: ${DATABASES[*]}"
 
 # --- Dump each database ---
 FAILED=()
@@ -236,7 +333,11 @@ for db in "${DATABASES[@]}"; do
     fi
 done
 
-log "Dump complete: ${#SUCCEEDED[@]} succeeded, ${#FAILED[@]} failed"
+if [[ "$MYSQL_BACKUP_ENABLED" == "true" ]]; then
+    backup_sql
+fi
+
+log "Dump complete: $(( ${#SUCCEEDED[@]} + ${#SQL_SUCCEEDED[@]} )) succeeded, ${#FAILED[@]} failed"
 
 # --- Upload to Tarsnap (leader only) ---
 # Patroni leader check: only the writable leader uploads, so replicas
@@ -265,6 +366,9 @@ elif [[ "$TARSNAP_ENABLED" == "true" ]]; then
         tarsnap_files=()
         for db in "${SUCCEEDED[@]}"; do
             tarsnap_files+=("${BACKUP_DIR}/${db}_${TIMESTAMP}.sql.gz")
+        done
+        for db in "${SQL_SUCCEEDED[@]}"; do
+            tarsnap_files+=("${BACKUP_DIR}/mysql-${db}_${TIMESTAMP}.sql.gz")
         done
 
         # Attempt the upload. On Patroni failover the new leader's
@@ -325,6 +429,6 @@ if [[ ${#FAILED[@]} -gt 0 ]]; then
     log "=== Backup completed with errors ==="
     exit 1
 else
-    write_status "completed" "All ${#SUCCEEDED[@]} databases backed up successfully"
+    write_status "completed" "All $(( ${#SUCCEEDED[@]} + ${#SQL_SUCCEEDED[@]} )) databases backed up successfully"
     log "=== Backup completed successfully ==="
 fi

@@ -124,4 +124,68 @@ defmodule OpsCenterWeb.Api.BackupStatusControllerTest do
     conn = conn |> authed() |> post(@path, %{"timestamp" => "yesterday", "databases" => ["blog"]})
     assert json_response(conn, 400)["error"] =~ "timestamp"
   end
+
+  describe "B-45: MySQL databases from the voter" do
+    defp fetch(name, engine) do
+      Database
+      |> Ash.Query.filter(name == ^name and engine == ^engine)
+      |> Ash.read_one!(authorize?: false)
+    end
+
+    test "records sql_databases against the MySQL row, not a PostgreSQL one", %{conn: conn} do
+      name = unique("shop")
+
+      Database.create!(%{name: name, engine: :mysql}, authorize?: false)
+
+      conn =
+        conn
+        |> authed()
+        |> post(@path, %{
+          "timestamp" => "20260730T090406Z",
+          "databases" => [],
+          "sql_engine" => "mysql",
+          "sql_databases" => [name]
+        })
+
+      assert json_response(conn, 200)["recorded"] == ["mysql:" <> name]
+      assert fetch(name, :mysql).last_backup_at == ~U[2026-07-30 09:04:06Z]
+      assert is_nil(fetch(name, :postgresql))
+    end
+
+    test "a PostgreSQL and a MySQL database of the same name are kept apart", %{conn: conn} do
+      name = unique("both")
+
+      conn =
+        conn
+        |> authed()
+        |> post(@path, %{
+          "timestamp" => "20260730T090406Z",
+          "databases" => [name],
+          "sql_engine" => "mariadb",
+          "sql_databases" => [name]
+        })
+
+      assert json_response(conn, 200)
+      assert fetch(name, :postgresql).last_backup_at
+      assert fetch(name, :mariadb).last_backup_at
+    end
+
+    test "an unknown sql_engine is refused", %{conn: conn} do
+      conn =
+        conn
+        |> authed()
+        |> post(@path, %{"databases" => [], "sql_engine" => "oracle", "sql_databases" => ["x"]})
+
+      assert json_response(conn, 400)["error"] =~ "sql_engine"
+    end
+
+    test "nothing dumped on either engine is still a 400", %{conn: conn} do
+      conn =
+        conn
+        |> authed()
+        |> post(@path, %{"databases" => [], "sql_engine" => "mysql", "sql_databases" => []})
+
+      assert json_response(conn, 400)["error"] =~ "databases"
+    end
+  end
 end
