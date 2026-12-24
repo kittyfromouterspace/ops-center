@@ -44,7 +44,17 @@ No database migrations. The Elixir libraries stay at v1.1.0.
   It needs a builder from v1.1.10 or later: an older builder ignores
   `verify_tag`, and the channel refuses its builds as unverified.
 
-## Unreleased
+## v1.1.38
+
+Upgrade core, ops-center-host and ops-center-builder together (the release
+channel does this). Core needs host v1.1.38 for command crons (B-44), background
+processes (B-46) and reboot waves (B-47), and builder v1.1.38 for the
+repository cron file (B-43).
+
+Migrations, all additive: the cron batch (below), `b46_background_processes`,
+`b5299_actuation_leases` (new table `actuation_leases`) and
+`b35_public_endpoint_status_error_text` (`public_endpoint_status.error`
+becomes `text`).
 
 - **Cron batch (B-21, B-42, B-43, B-44): migrations.** Four migrations,
   all additive: `crons` gains `alert_on_skip` (B-21), `grace_s` and a nullable `path` (B-42),
@@ -104,6 +114,54 @@ No database migrations. The Elixir libraries stay at v1.1.0.
     `mysql_facts_unreadable`, and a Sentinel-only fleet's wave cannot see Redis
     and would not move its master first.
     Runbook: `sql-redis-failover.md`, section "Reboot waves (B-47)".
+- **Edge access logs keep paths, not query strings (B-33).** The HAProxy
+  template logs `%HP` (path) instead of the full request line, and only the
+  part of the Referer before `?`. Tokens in URLs no longer land in the edge log
+  or VictoriaLogs. This is an Ansible role change: it takes effect when the
+  `haproxy` role runs, not with the release channel's rollout.
+- **Redis eviction policy is a role variable (B-50).** `redis_maxmemory_policy`
+  (default `volatile-lru`, unchanged). Fleets with job queues on Redis should
+  set `noeviction`. Changing it restarts Redis, so roll it like any Redis
+  change.
+- **Rollouts no longer stall behind a slow config apply (B-5299).** Core: a
+  host RPC no longer runs inside a database transaction; a lease row in
+  `actuation_leases` keeps two actuations of one placement apart, and an RPC
+  timeout now backs off after its first occurrence, so other projects get
+  turns. Host: control-plane locks are no longer force-released at 120 s (they
+  hold up to 15 min), a config apply's restart is bounded at 240 s, and the
+  generic (non-Elixir) restart now runs `bin/migrate` with a 480 s limit, the
+  prestart hook with 240 s, and the daemon start with 60 s, with output in the
+  release's tmp dir. **A generic app whose migrations take longer than 8
+  minutes now fails the restart instead of hanging; run long migrations
+  separately.** Otherwise nothing to do.
+- **Config-only applies skip `bin/migrate` (B-51)** unless a database setting
+  changed: a key starting with `DATABASE_`, `DB_`, `MYSQL_`, `MARIADB_`,
+  `POSTGRES_` or `PG` that differs, appears or vanishes, or there's no readable
+  previous env. Core sends the prefixes and the host agent decides, so both need
+  v1.1.38; an older host migrates as before. Nothing to do. If an app keeps its
+  database setting under another key name, its config changes won't migrate:
+  add the prefix in core (`@db_env_prefixes`).
+- **Head poller skips platform projects pinned to a release tag (B-5301).**
+  The `GitHubHeadPoller: checked N project(s), 3 failed` warning every five
+  minutes on release-channel installs stops. Nothing to do.
+- **The builder reports an app's `.opscenter/anonymise.yml` with each build
+  (B-5263).** Core stores it from v1.1.39 on; until then nothing reads it, and
+  apps without the file are unaffected. Nothing to do.
+- **The Agents add-on can get narrow GitHub tokens from OpsCenter's GitHub
+  App (B-54).** `POST /api/internal/github-token`, for one repo that some
+  project uses, with contents, pull_requests or statuses at read/write and
+  metadata at read. App mode only. Off until an add-on project sets
+  `GITHUB_TOKEN_MINT=enabled` (it then gets `OPS_CENTER_GITHUB_TOKEN_GRANT`).
+  The App doesn't request contents, pull_requests or statuses write yet, so a
+  write token is refused at GitHub (`mint_failed`) until a later release adds
+  those permissions.
+- **Probe errors longer than 255 characters are recorded (B-35).** They were
+  dropped with "failed to record status"; now kept, cut at 1000 characters.
+- **Jira: the OpsCenter footer is stripped after a description is edited in
+  the Jira UI (B-48).**
+- **Memory search survives an embedding-provider outage (B-56).** Recollect
+  1.0.3: search falls back to keywords instead of failing when the embedding
+  provider refuses (402, 429, timeout). No migration.
 
 ## v1.1.37
 
