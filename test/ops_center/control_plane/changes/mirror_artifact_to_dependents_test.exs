@@ -50,6 +50,28 @@ defmodule OpsCenter.ControlPlane.Changes.MirrorArtifactToDependentsTest do
     assert m.present_on_servers == ["server4", "server5"]
   end
 
+  test "B-5263: the anonymisation rules travel with the mirror" do
+    {source, dep} = source_and_dependent()
+    hash = String.duplicate("e", 64)
+    rules = "version: 1\ntables:\n  sessions: truncate_table\n"
+
+    BuildArtifact
+    |> Ash.Changeset.for_create(
+      :create,
+      %{
+        project_id: source.id,
+        artifact_hash: hash,
+        artifact_kind: :tarball,
+        anonymise_rules: rules,
+        status: :ready
+      },
+      authorize?: false
+    )
+    |> Ash.create!()
+
+    assert {:ok, %BuildArtifact{anonymise_rules: ^rules}} = mirrored(dep.id, hash)
+  end
+
   test "mirrors on the :mark_status → :ready transition too" do
     {source, dep} = source_and_dependent()
     hash = String.duplicate("b", 64)

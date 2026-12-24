@@ -63,7 +63,8 @@ defmodule OpsCenter.Domain.BuildArtifact do
         :build_started_at,
         :build_finished_at,
         :build_log_excerpt,
-        :cron_file
+        :cron_file,
+        :anonymise_rules
       ]
 
       change PromoteIntentOnReadyArtifact
@@ -359,6 +360,15 @@ defmodule OpsCenter.Domain.BuildArtifact do
     attribute :build_finished_at, :utc_datetime_usec do
       description "Build completion timestamp. Single writer: build_agent."
       public? true
+    end
+
+    # B-5263: the app's .opscenter/anonymise.yml at this build's commit, as
+    # the builder read it (nil: the repo has none). Read when checking
+    # coverage and at refresh time, so the rules match this build's schema.
+    attribute :anonymise_rules, :string do
+      allow_nil? true
+      public? true
+      constraints max_length: 262_144, trim?: false, allow_empty?: true
     end
 
     attribute :build_log_excerpt, :string do

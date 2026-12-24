@@ -119,6 +119,31 @@ defmodule OpsCenter.Infrastructure.MariaDBAdmin do
   end
 
   @doc """
+  B-5263: the columns of one database, read-only from information_schema:
+  `[%{table, column, data_type}]`, in table and column order. Views are
+  left out (they hold no data of their own).
+  """
+  @spec columns(String.t(), String.t()) :: {:ok, [map()]} | {:error, term()}
+  def columns(server, database) do
+    with {:ok, cfg} <- host_config(server),
+         {:ok, rows} <-
+           query(
+             cfg,
+             """
+             SELECT c.TABLE_NAME AS t, c.COLUMN_NAME AS c, c.DATA_TYPE AS d
+             FROM information_schema.COLUMNS c
+             JOIN information_schema.TABLES tb
+               ON tb.TABLE_SCHEMA = c.TABLE_SCHEMA AND tb.TABLE_NAME = c.TABLE_NAME
+             WHERE c.TABLE_SCHEMA = ? AND tb.TABLE_TYPE = 'BASE TABLE'
+             ORDER BY c.TABLE_NAME, c.ORDINAL_POSITION
+             """,
+             [database]
+           ) do
+      {:ok, Enum.map(rows, &%{table: &1["t"], column: &1["c"], data_type: &1["d"]})}
+    end
+  end
+
+  @doc """
   Idempotently create a database + app user (+ optional read-only user).
   Identifiers are validated, passwords must be in the safe generated
   alphabet (they are interpolated as literals — parameterised DDL is

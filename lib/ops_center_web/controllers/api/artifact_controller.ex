@@ -88,6 +88,7 @@ defmodule OpsCenterWeb.Api.ArtifactController do
   def create(conn, params) do
     with {:ok, project_slug} <- fetch_string(params, "project_slug"),
          {:ok, artifact_hash} <- fetch_string(params, "artifact_hash"),
+         :ok <- check_rules_size(params["anonymise_rules"]),
          {:ok, project} <- get_project(project_slug) do
       attrs = %{
         project_id: project.id,
@@ -108,7 +109,9 @@ defmodule OpsCenterWeb.Api.ArtifactController do
         status: parse_status(params["status"], :pending),
         build_started_at: parse_timestamp(params["build_started_at"]),
         build_finished_at: parse_timestamp(params["build_finished_at"]),
-        build_log_excerpt: params["build_log_excerpt"]
+        build_log_excerpt: params["build_log_excerpt"],
+        # B-5263: the app's .opscenter/anonymise.yml at this commit.
+        anonymise_rules: params["anonymise_rules"]
       }
 
       # B-43: the builder's normalised `.opscenter/cron.yml` (nil = no file).
@@ -285,6 +288,13 @@ defmodule OpsCenterWeb.Api.ArtifactController do
   # B-738: nil must survive as nil — it means "range unknown", which is a
   # different fact from an empty list ("range known, nothing changed").
   # Deliberately NOT List.wrap/1, which would collapse the two.
+  @max_rules_bytes 262_144
+
+  defp check_rules_size(rules) when is_binary(rules) and byte_size(rules) > @max_rules_bytes,
+    do: {:error, "anonymise_rules larger than #{@max_rules_bytes} bytes"}
+
+  defp check_rules_size(_), do: :ok
+
   defp parse_changed_paths(nil), do: nil
 
   defp parse_changed_paths(paths) when is_list(paths) do

@@ -134,6 +134,8 @@ defmodule OpsCenterWeb.MissionLive do
               |> assign(:current_user, socket.assigns.current_user)
               |> assign(:database, nil)
               |> assign(:database_loaded, false)
+              # B-5263: anonymisation coverage (DATABASE, and PIPELINE on test).
+              |> assign(:anonymise, nil)
               |> assign(:sigint_logs, [])
               |> assign(:sigint_hits, %{})
               |> assign(:sigint_loading, false)
@@ -257,7 +259,10 @@ defmodule OpsCenterWeb.MissionLive do
   defp maybe_load_tab(socket, :database) do
     if connected?(socket) and !socket.assigns.database_loaded do
       project = socket.assigns.project
-      tab_load_async(socket, :database, fn -> load_database(project.database_name) end)
+
+      socket
+      |> tab_load_async(:database, fn -> load_database(project.database_name) end)
+      |> load_anonymise_async()
     else
       socket
     end
@@ -280,6 +285,7 @@ defmodule OpsCenterWeb.MissionLive do
       |> load_pipeline_queue_async()
       |> assign(:pipeline_errors_loading, true)
       |> load_pipeline_errors_async()
+      |> then(&if(&1.assigns.project.environment == :test, do: load_anonymise_async(&1), else: &1))
     else
       socket
     end
@@ -479,7 +485,23 @@ defmodule OpsCenterWeb.MissionLive do
     assign(socket, :database_loaded, true)
   end
 
+  defp apply_tab_result(socket, :anonymise, {:ok, result}), do: assign(socket, :anonymise, result)
+
+  defp apply_tab_result(socket, :anonymise, {:error, reason}) do
+    Logger.warning("MissionLive anonymise load failed: #{inspect(reason)}")
+    socket
+  end
+
   defp apply_tab_result(socket, _key, _result), do: socket
+
+  # B-5263: reads the database schema (column names only), so off-process.
+  defp load_anonymise_async(socket) do
+    project = socket.assigns.project
+
+    tab_load_async(socket, :anonymise, fn -> OpsCenter.Anonymise.coverage_for(project) end, [
+      :dedupe
+    ])
+  end
 
   @impl true
   def handle_event("metrics_refresh", _params, socket), do: {:noreply, load_app_metrics_async(socket)}
@@ -1647,6 +1669,10 @@ defmodule OpsCenterWeb.MissionLive do
         pipeline_errors_loading={@pipeline_errors_loading}
         pipeline_errors_error={@pipeline_errors_error}
       />
+      <OpsCenterWeb.Components.AnonymisePanel.panel
+        :if={@project.environment == :test}
+        result={@anonymise}
+      />
     </div>
 
     <div :if={@active_tab == :settings}>
@@ -1673,6 +1699,7 @@ defmodule OpsCenterWeb.MissionLive do
         database={@database}
         project={@project}
       />
+      <OpsCenterWeb.Components.AnonymisePanel.panel result={@anonymise} />
     </div>
 
     <div :if={@active_tab == :domains}>
