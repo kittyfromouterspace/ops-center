@@ -74,6 +74,7 @@ defmodule OpsCenterWeb.Api.DevSecretsController do
   end
 
   defp fetch(conn, slug, grant) do
+    # authz: caller holds a :dev_secrets_reader grant with :read_dev_secrets (checked in create/2); the read only resolves the slug
     case Project |> Ash.Query.filter(slug == ^slug) |> Ash.read_one(authorize?: false) do
       {:ok, nil} ->
         conn |> put_status(404) |> json(%{error: "unknown_project"})
@@ -102,6 +103,7 @@ defmodule OpsCenterWeb.Api.DevSecretsController do
 
     Secret
     |> Ash.Query.filter(service == ^service and is_active == true)
+    # authz: :dev_secrets_reader grant checked in create/2; the filter pins the dev/<slug> service, never a production one
     |> Ash.read!(authorize?: false)
     |> Enum.reduce({%{}, []}, fn secret, {env, skipped} ->
       with true <- Regex.match?(@env_name, secret.key),
@@ -117,8 +119,10 @@ defmodule OpsCenterWeb.Api.DevSecretsController do
   defp audit(project, grant, keys) do
     reason = "dev secrets fetched by #{grant.subject}: #{Enum.join(keys, ", ")}"
 
+    # authz: system-written audit row for a grant-authenticated fetch; there is no user actor
     case OperatorAction.record(:dev_secrets_fetched, project.id, nil, nil, reason, nil, authorize?: false) do
       {:ok, row} ->
+        # authz: completes the audit row written just above
         OperatorAction.update_outcome(row, :ok, nil, authorize?: false)
 
       {:error, e} ->
