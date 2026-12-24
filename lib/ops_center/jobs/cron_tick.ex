@@ -49,6 +49,10 @@ defmodule OpsCenter.Jobs.CronTick do
     end)
   end
 
+  # B-42: the app runs a check-in cron itself. Never enqueue or record it;
+  # keep the cursor current so the scheduler never looks behind for it.
+  defp act(%{kind: :checkin} = cron, decision, _now) when is_tuple(decision), do: advance(cron, elem(decision, 1))
+
   defp act(cron, :idle, _now) do
     case Schedule.validate(cron.schedule, cron.timezone) do
       :ok ->

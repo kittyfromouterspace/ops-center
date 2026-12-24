@@ -2,7 +2,7 @@
 
 The control plane runs project crons (B-21). A cron is a row in ops_center. On each slot, the leader sends one HTTP request to one healthy replica of the project and records the result. Nothing is scheduled inside a VM, so a stopped VM, a swap or a host reboot does not stop a project's crons. It works the same for every stack: the job is an ordinary route in the app (Laravel, Next.js, Phoenix or Python).
 
-Design: [plans/cron-design.md](plans/cron-design.md). This page is phase 1, kind A (HTTP). Check-ins (kind C), a repository file (`.opscenter/cron.yml`) and commands in the VM (kind B) come in later phases.
+Design: [plans/cron-design.md](plans/cron-design.md). This page covers kind A (HTTP, the control plane runs the job) and kind C (check-ins, the app runs the job and OpsCenter watches; see [Check-ins](#check-ins-kind-checkin)). A repository file (`.opscenter/cron.yml`) and commands in the VM (kind B) come in later phases.
 
 ## Declaring a cron
 
@@ -46,6 +46,42 @@ A cron path is not served through the public edge unless the cron is `public: tr
 - **Rollout:** the `haproxy` role seeds the map file and adds the rule (`haproxy_cron_deny: true` by default). Run the role on every edge, one host at a time (`--tags haproxy`, check `--list-tasks` first), then open /drift: the "Edge: cron paths refused" panel must show each edge in sync. Until the role has run, the map file is written but HAProxy does not use it, and /drift shows the edge as not enforcing.
 - `set_cron` and `delete_cron` push the map at once. The regular edge-map sync (`HAProxyConfigSync.sync_domain_maps/0`) also keeps it current, for example after a domain change.
 
+## Check-ins (kind `checkin`)
+
+Some jobs stay in the app: an in-app scheduler (for example `schedule:work`), a queue's repeatable job, APScheduler. Declare them as check-in crons. The app runs the job and reports each run; OpsCenter records it and alerts when a run is late or fails. OpsCenter never runs a check-in cron, so unlike kind `http` it cannot keep the job running while every VM is down: it can only report the miss.
+
+```
+set_cron(project: "example_app", name: "nightly-export", kind: "checkin",
+         schedule: "0 3 * * *", timezone: "Europe/Rome", grace_s: 1800)
+```
+
+- **`grace_s`** (default 900, 60 to 86400): how long after a slot a `success` may arrive. Set it above the job's real duration.
+- No `path`, no `secret_env`, no edge rule, and no `run_cron_now`: the app owns the job.
+
+The app reports to `POST /api/internal/crons/<name>/checkin` with its runtime grant (`HEARTBEAT_TOKEN`, the same credential as heartbeats and metrics; the shared fleet bearer is refused):
+
+```sh
+curl -fsS -X POST "${HEARTBEAT_ENDPOINT%/heartbeat}/crons/nightly-export/checkin" \
+  -H "Authorization: Bearer $HEARTBEAT_TOKEN" -H 'Content-Type: application/json' \
+  -d '{"status": "success", "duration_ms": 1234}'
+```
+
+```js
+// Node without the runtime package
+await fetch(process.env.HEARTBEAT_ENDPOINT.replace(/\/heartbeat$/, '/crons/nightly-export/checkin'), {
+  method: 'POST',
+  headers: { Authorization: `Bearer ${process.env.HEARTBEAT_TOKEN}`, 'Content-Type': 'application/json' },
+  body: JSON.stringify({ status: 'start' }),
+});
+```
+
+The runtime packages wrap this: PHP `CronCheckin` (including `hooks($event, $name)` for Laravel's scheduler), Python `checkin` / `with_checkin`, Node `cronCheckin` / `withCronCheckin`.
+
+- **`status`**: `start`, `success` or `fail`. `duration_ms` is optional; without it a `success` after a `start` is timed from the start.
+- **`error`**: optional, kept only if it is a short class name such as `PDOException` (`[A-Za-z0-9_.:-]{1,64}`). Nothing else from the body is stored or logged, because an app may echo personal data.
+- **Slots**: a ping belongs to the newest slot at or before its arrival plus one minute. One run row per slot, so repeated pings are idempotent. A `success`/`fail` closes the newest open (`running`) check-in of the last 24 hours, so a long job's result lands on the slot it started on.
+- **Answers**: `202` recorded; `403` without a runtime grant; `404 unknown_cron` for a name that is not a check-in cron of the grant's own project; `422` for another status; `429` past 120 pings a minute per grant.
+
 ## Tools and UI
 
 | Tool | Does |
@@ -67,8 +103,9 @@ All the write tools are admin only, and each writes an `OperatorAction` row (`cr
 | `CronMissed` | The scheduler has not acted on a due slot for 5 minutes, or the newest slot was `skipped_missed` | `cron-missed.md` |
 | `CronOverrun` | A run is still `running` past its timeout plus 2 minutes, or the newest slot was `skipped_overlap` | `cron-overrun.md` |
 | `CronNoReplica` | The newest run found no serving replica | `cron-no-replica.md` |
+| `CronCheckinLate` | Check-in crons only: the newest slot older than `grace_s` has no `success`, or the newest check-in reported `fail` | `cron-checkin-late.md` |
 
-All four notify. They are in shadow until 2027-01-07, while the first projects adopt crons. Paused crons never alert.
+The first four skip check-in crons, so one problem raises one alert. All five notify. They are in shadow until 2027-01-07, while the first projects adopt crons. Paused crons never alert.
 
 ## Adopting it
 
@@ -76,3 +113,5 @@ All four notify. They are in shadow until 2027-01-07, while the first projects a
 2. Put the secret in a binding: `set_secret` + `set_binding`, or reuse the app's existing one.
 3. `set_cron` for each job, then `run_cron_now` and `cron_runs` to confirm.
 4. Remove the old scheduler, such as a host crontab or the platform's own scheduler, only after the first scheduled runs succeed. Otherwise both run the job.
+
+For a job the app keeps scheduling itself: declare a check-in cron with the app's own schedule, wire the runtime helper (or the snippet above) around the job, deploy, and check `cron_runs` after the first slot.

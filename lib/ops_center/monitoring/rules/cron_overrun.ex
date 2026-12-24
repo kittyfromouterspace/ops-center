@@ -40,7 +40,10 @@ defmodule OpsCenter.Monitoring.Rules.CronOverrun do
   def evaluate, do: findings(Health.snapshot(), DateTime.utc_now())
 
   def findings(entries, now) do
-    for %{cron: %{paused: false} = c} = e <- entries, reason = reason(e, now), reason != nil do
+    for %{cron: %{paused: false} = c} = e <- entries,
+        Health.run_by_control_plane?(c),
+        reason = reason(e, now),
+        reason != nil do
       %Finding{
         rule_module: __MODULE__,
         scope_key: Health.scope(e),

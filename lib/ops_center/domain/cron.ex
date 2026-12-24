@@ -13,6 +13,11 @@ defmodule OpsCenter.Domain.Cron do
   server-side and sends it as `Authorization: Bearer <value>`, or raw in
   `auth_header` when that names another header.
 
+  B-42 adds kind `:checkin`: the app schedules and runs the job itself and
+  reports each run (`OpsCenter.Crons.Checkin`); the tick never runs it, and
+  `grace_s` is how long after a slot a success may arrive before
+  `CronCheckinLate` fires. A check-in cron has no `path`.
+
   The source of truth is MCP/UI (`set_cron`, owner decision 2026-12-23); a
   repository file comes later (design phase 3, docs/plans/cron-design.md).
   `last_slot_at` is the scheduler's cursor and is written only by the tick.
@@ -41,7 +46,8 @@ defmodule OpsCenter.Domain.Cron do
     :catch_up_window_s,
     :retry,
     :paused,
-    :public
+    :public,
+    :grace_s
   ]
 
   @doc "The fields an operator sets (everything but the cursor)."
@@ -112,7 +118,12 @@ defmodule OpsCenter.Domain.Cron do
       message "lowercase letters, digits, '-' and '_', at most 63 characters"
     end
 
+    validate present(:path),
+      where: [attribute_equals(:kind, :http)],
+      message: "an http cron needs a path"
+
     validate match(:path, ~r/\A\/[A-Za-z0-9\/._~%!$&'()*+,;=:@-]*(\?[^\s#]*)?\z/) do
+      where present(:path)
       message "an absolute path on the app (starts with /, no scheme, host or spaces)"
     end
 
@@ -152,8 +163,9 @@ defmodule OpsCenter.Domain.Cron do
       allow_nil? false
       public? true
       default :http
-      constraints one_of: [:http]
-      description "Phase 1: :http only (commands in a VM are a later phase)."
+      constraints one_of: [:http, :checkin]
+
+      description ":http — the control plane calls `path` on a replica; :checkin — the app runs the job and reports each run (B-42)."
     end
 
     attribute :method, :atom do
@@ -164,9 +176,10 @@ defmodule OpsCenter.Domain.Cron do
     end
 
     attribute :path, :string do
-      allow_nil? false
+      allow_nil? true
       public? true
-      description "Path on the app, e.g. /api/cron/cleanup."
+
+      description "Path on the app, e.g. /api/cron/cleanup. Required for :http, none for :checkin."
     end
 
     attribute :secret_env, :string do
@@ -233,6 +246,15 @@ defmodule OpsCenter.Domain.Cron do
       public? true
       default false
       description "false (default): the public edge refuses this path from outside."
+    end
+
+    attribute :grace_s, :integer do
+      allow_nil? false
+      public? true
+      default 900
+      constraints min: 60, max: 86_400
+
+      description ":checkin only: how long after a slot a success check-in may arrive before CronCheckinLate."
     end
 
     attribute :last_slot_at, :utc_datetime_usec do

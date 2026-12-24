@@ -67,6 +67,7 @@ defmodule OpsCenterWeb.Plugs.GrantRouteScope do
   def policy({Api.HeartbeatController, :heartbeat}), do: :self_checked
   def policy({Api.MetricsIngestController, :create}), do: :self_checked
   def policy({Api.AnalyticsIngestController, :create}), do: :self_checked
+  def policy({Api.CronCheckinController, :create}), do: :self_checked
   def policy({Api.ProjectDomainsController, _}), do: :self_checked
   def policy({Api.StepTimingsController, _}), do: :self_checked
   def policy({Api.InternalController, :ssh_cert}), do: :self_checked
