@@ -15,6 +15,8 @@ defmodule OpsCenter.Monitoring.Rules.AppHeartbeatStaleTest do
       # B-654: the app's own liveness self-report. Default nil (never posted a status
       # → judged on the clock, the pre-B-654 behavior).
       app_status: opts[:app_status],
+      app_probe_status: opts[:probe],
+      app_probe_at: opts[:probe_at],
       metadata: opts[:metadata] || %{"server_name" => "server4"}
     }
   end
@@ -216,6 +218,69 @@ defmodule OpsCenter.Monitoring.Rules.AppHeartbeatStaleTest do
     test "quiet for an unknown project (no project row)" do
       dead = [replica([])]
       assert [] = Rule.findings(dead, %{"p1" => 1}, %{}, MapSet.new(), MapSet.new(), @now)
+    end
+  end
+
+  describe "B-38: an app that never reported" do
+    defp never(opts), do: replica(Keyword.merge([app_last_heartbeat_at: nil], opts))
+
+    test "a fresh no_ip probe makes it app-dead" do
+      assert Rule.app_dead?(
+               never(probe: "no_ip", probe_at: DateTime.shift(@now, second: -30)),
+               desired(),
+               @now
+             )
+    end
+
+    test "a fresh http_error probe makes it app-dead" do
+      assert Rule.app_dead?(
+               never(probe: "http_error", probe_at: DateTime.shift(@now, second: -30)),
+               desired(),
+               @now
+             )
+    end
+
+    test "unreachable alone is not app-dead: a worker without a listener reads that way" do
+      refute Rule.app_dead?(
+               never(probe: "unreachable", probe_at: DateTime.shift(@now, second: -30)),
+               desired(),
+               @now
+             )
+    end
+
+    test "a stale probe reading or an ok probe is not app-dead" do
+      refute Rule.app_dead?(
+               never(probe: "no_ip", probe_at: DateTime.shift(@now, minute: -10)),
+               desired(),
+               @now
+             )
+
+      refute Rule.app_dead?(
+               never(probe: "ok", probe_at: DateTime.shift(@now, second: -30)),
+               desired(),
+               @now
+             )
+
+      refute Rule.app_dead?(never([]), desired(), @now)
+    end
+
+    test "not while the VM is down or the version drifts" do
+      probe = [probe: "no_ip", probe_at: DateTime.shift(@now, second: -30)]
+      refute Rule.app_dead?(never([health: :down] ++ probe), desired(), @now)
+      refute Rule.app_dead?(never(probe), desired(desired_version: "art-v2"), @now)
+    end
+
+    test "findings name the probe and are quiet mid-deploy" do
+      dead = [never(probe: "no_ip", probe_at: DateTime.shift(@now, second: -30))]
+      projects = %{"p1" => %{id: "p1", slug: "app_c"}}
+
+      assert [f] = Rule.findings(dead, %{"p1" => 2}, projects, MapSet.new(), MapSet.new(), @now)
+      assert f.severity == :warning
+      assert f.message =~ "never reported"
+      assert f.message =~ "no_ip"
+
+      assert [] ==
+               Rule.findings(dead, %{"p1" => 2}, projects, MapSet.new(), MapSet.new(["p1"]), @now)
     end
   end
 
