@@ -17,6 +17,7 @@ defmodule OpsCenter.Jobs.GitHubHeadPoller do
   alias OpsCenter.Domain.ProjectIntent
   alias OpsCenter.Infrastructure.GitHubClient
   alias OpsCenter.Infrastructure.GitHubToken
+  alias OpsCenter.ReleaseChannel.Versions
 
   require Ash.Query
   require Logger
@@ -65,10 +66,20 @@ defmodule OpsCenter.Jobs.GitHubHeadPoller do
     |> Ash.Query.filter(branch != ^OpsCenter.ControlPlane.LatestTag.ref())
     |> SafeRead.read(authorize?: false)
     |> case do
-      {:ok, list} -> list
+      {:ok, list} -> Enum.reject(list, &release_pinned?/1)
       _ -> []
     end
   end
+
+  # B-5301: the release channel pins a platform project by setting its
+  # `branch` to the release tag (Rollout.ensure_pinned → :adopt_as_system).
+  # A tag has no refs/heads entry, so polling it failed every run. The tag
+  # form is the channel's own (Versions.parse/1); an app project on a branch
+  # that merely looks like a version is still polled.
+  @doc false
+  def release_pinned?(%{system: true, branch: branch}), do: match?({:ok, _}, Versions.parse(branch))
+
+  def release_pinned?(_), do: false
 
   defp poll_project(token, project) do
     # Normalise any SSH or HTTPS remote URL to bare "owner/repo".
