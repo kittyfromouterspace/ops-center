@@ -61,3 +61,29 @@ added it. The classifier errs towards flagging; a false positive costs one
 `keep` line.
 
 MySQL/MariaDB databases are covered first; Postgres follows.
+
+## Refreshing test from live
+
+On the environments page of a linked pair (`/missions/<slug>/environments`),
+or with the MCP tool `refresh_test_from_live`, a fleet operator files a
+refresh. Nothing happens until a person approves it on /approvals. Then:
+
+1. Live's database is dumped (`mariadb-dump --single-transaction`), from a
+   replica when one is running and caught up.
+2. The dump is loaded into a scratch database (`<test db>__refresh_<n>`) on
+   test's data host. No app user has access to it.
+3. Coverage is checked again against the schema just loaded, and the rules
+   are applied: truncates first, then the updates in one transaction. Fake
+   values come from a keyed hash with a fresh random key for each refresh,
+   never stored, so joins and unique indexes survive.
+4. Checks run on the result: no email-like column may hold an address
+   outside `example.invalid`, and no kept personal or free-text column may
+   hold email-shaped values. Only counts leave the database.
+5. One `RENAME TABLE` swaps the anonymised tables into test's database.
+6. Test's migrations are requested and one test VM is recycled, so a test
+   that is ahead of live migrates the refreshed data.
+7. The old tables, the scratch database and the dump are dropped.
+
+Any failure before the swap drops the scratch database, and test keeps its
+data. Views, routines, triggers and events in live's database are refused
+for now. The refresh's writes replicate like any other write.

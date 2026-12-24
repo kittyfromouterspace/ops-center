@@ -513,7 +513,7 @@ defmodule OpsCenter.ControlPlane.Reconciler.Actuators.Fusebox do
       # Deciding is a control-plane call (manifest §2.8 — fusebox is a library
       # of host primitives, not a controller), so it is computed here and
       # fusebox merely obeys.
-      run_migrations: run_migrations?(project, server, intent, placement_name)
+      run_migrations: migrate_on_start?(project, server, intent, placement_name)
     ]
 
     boot = issue_boot_token(project, server, intent, vm_name)
@@ -566,6 +566,37 @@ defmodule OpsCenter.ControlPlane.Reconciler.Actuators.Fusebox do
     end
   end
 
+  # The start path: decide, and consume a one-shot request it honours.
+  defp migrate_on_start?(project, server, intent, placement_name) do
+    decision = run_migrations?(project, server, intent, placement_name)
+    if decision, do: consume_migration_request(intent)
+    decision
+  end
+
+  @doc """
+  B-5264: clear a one-shot migration request once a VM start honoured it.
+  Only clears the request this start saw (a newer one stays). Best-effort:
+  a request left behind costs one redundant migrate, never a skipped one.
+  """
+  @spec consume_migration_request(map()) :: :consumed | :none
+  def consume_migration_request(%{id: id, migrate_requested_at: %DateTime{} = at}) do
+    OpsCenter.Domain.ProjectIntent
+    |> Ash.Query.filter(id == ^id and migrate_requested_at == ^at)
+    |> Ash.bulk_update(:clear_migration_request, %{},
+      authorize?: false,
+      strategy: [:atomic, :stream]
+    )
+
+    :consumed
+  rescue
+    e ->
+      Logger.warning("Actuators.Fusebox: migration request of intent #{id} not cleared: #{Exception.message(e)}")
+
+      :consumed
+  end
+
+  def consume_migration_request(_intent), do: :none
+
   @doc """
   B-445 §C9: should this VM start run `bin/migrate`?
 
@@ -612,6 +643,10 @@ defmodule OpsCenter.ControlPlane.Reconciler.Actuators.Fusebox do
   unreachable from here.
   """
   @spec run_migrations?(map(), map(), map(), String.t()) :: boolean()
+  # B-5264: a one-shot request (an anonymised refresh replaced the database
+  # under an unchanged version) wins over any peer evidence.
+  def run_migrations?(_project, _server, %{migrate_requested_at: %DateTime{}}, _placement_name), do: true
+
   def run_migrations?(project, server, intent, placement_name) do
     # `authorize?: false` is REQUIRED. The actuator runs with NO ACTOR and
     # ReplicaState's read policy is actor-gated, so an authorized read returns

@@ -58,6 +58,7 @@ defmodule OpsCenter.Agent.McpToolSurfaceTest do
     promote_to_live: "deployment_status",
     # B-57: the APP_ENV line in get_env shows the effect.
     set_project_environment: "get_env",
+    refresh_test_from_live: "get_project_by_slug",
     provision_project: "get_project_by_slug",
     build_project: "active_builds",
     # B-24: the deploy key shows on build_agent's env (DEPLOY_KEY_<SLUG> fingerprint).

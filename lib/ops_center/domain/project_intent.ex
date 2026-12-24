@@ -40,6 +40,7 @@ defmodule OpsCenter.Domain.ProjectIntent do
     define :upsert_for_project
     define :pause, args: [:project_id]
     define :resume, args: [:project_id]
+    define :request_migrations
   end
 
   actions do
@@ -139,6 +140,19 @@ defmodule OpsCenter.Domain.ProjectIntent do
       filter expr(project_id == ^arg(:project_id))
     end
 
+    # B-5264: the next VM start of this project runs bin/migrate whatever its
+    # peers prove (a refresh replaced the database under an unchanged
+    # version). The actuator consumes it (:clear_migration_request).
+    update :request_migrations do
+      accept []
+      change set_attribute(:migrate_requested_at, &DateTime.utc_now/0)
+    end
+
+    update :clear_migration_request do
+      accept []
+      change set_attribute(:migrate_requested_at, nil)
+    end
+
     action :pause, :string do
       argument :project_id, :uuid, allow_nil?: false
 
@@ -233,6 +247,18 @@ defmodule OpsCenter.Domain.ProjectIntent do
 
     attribute :source_branch, :string do
       description "Branch the most recent webhook fired for. Single writer: GithubWebhookController."
+      public? true
+    end
+
+    attribute :migrate_requested_at, :utc_datetime_usec do
+      description """
+      B-5264: a one-shot request that the next VM start runs bin/migrate even
+      when a healthy peer already proved this version's migrations (an
+      anonymised refresh replaced test's data under the same version). Set by
+      the refresh, consumed by the actuator.
+      """
+
+      allow_nil? true
       public? true
     end
 

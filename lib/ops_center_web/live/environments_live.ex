@@ -18,6 +18,7 @@ defmodule OpsCenterWeb.EnvironmentsLive do
   alias OpsCenter.Environments.GoLive
   alias OpsCenter.Environments.Plan
   alias OpsCenter.Environments.Promote
+  alias OpsCenter.Environments.Refresh
   alias OpsCenter.Infrastructure.FirecrackerManager
 
   @impl true
@@ -78,10 +79,27 @@ defmodule OpsCenterWeb.EnvironmentsLive do
   defp load_promote(socket) do
     live = socket.assigns.live
 
-    assign(socket,
+    socket
+    |> load_refresh()
+    |> assign(
       candidates: Promote.candidates(live),
       drift: Promote.drift(live),
       promote_pending: Promote.pending(live.slug)
+    )
+  end
+
+  # B-5264: the button needs rules on live's build; the full coverage check
+  # (it reads live's schema) runs when the request is filed.
+  defp load_refresh(socket) do
+    rules =
+      case OpsCenter.Anonymise.running_rules(socket.assigns.live) do
+        {:ok, r} -> {:ok, r}
+        {:error, _reason, message} -> {:error, message}
+      end
+
+    assign(socket,
+      refresh_rules: rules,
+      refresh_pending: Refresh.pending(socket.assigns.test.slug)
     )
   end
 
@@ -121,6 +139,22 @@ defmodule OpsCenterWeb.EnvironmentsLive do
 
   @impl true
   def handle_event("change", %{"plan" => params}, socket), do: {:noreply, put_plan(socket, from_form(socket, params))}
+
+  def handle_event("refresh", _params, socket) do
+    case Refresh.request(socket.assigns.test, socket.assigns.current_user) do
+      {:ok, _} ->
+        {:noreply,
+         socket
+         |> load_refresh()
+         |> put_flash(
+           :info,
+           "Filed for approval. Test's data changes once a person approves it on /approvals."
+         )}
+
+      {:error, message} ->
+        {:noreply, socket |> load_refresh() |> put_flash(:error, message)}
+    end
+  end
 
   def handle_event("promote", %{"hash" => hash}, socket) do
     case Promote.request(socket.assigns.live, hash, socket.assigns.current_user) do
@@ -215,6 +249,36 @@ defmodule OpsCenterWeb.EnvironmentsLive do
           </li>
         </ul>
         <p :if={@checklist.complete?} class="mt-4 text-success">Everything is in place.</p>
+
+        <section data-refresh class="mt-8">
+          <h2 class="mb-1 text-base font-semibold uppercase tracking-wider">
+            Refresh test from live
+          </h2>
+          <p class="mb-3 opacity-70">
+            Replaces {@test.slug}'s data with {@live.slug}'s, anonymised by the rules in <code>.opscenter/anonymise.yml</code>. Refused unless every personal column has a rule. Waits for
+            approval on <.link navigate="/approvals" class="underline">/approvals</.link>.
+          </p>
+          <div :if={@refresh_pending} class="mb-3 rounded border border-info/40 px-3 py-2">
+            A refresh is {status_text(@refresh_pending.status)}.
+          </div>
+          <p :if={match?({:ok, _}, @refresh_rules)} class="mb-2 opacity-70">
+            Rules of {@live.slug}'s build {String.slice(elem(@refresh_rules, 1).version, 0, 12)} (digest {elem(
+              @refresh_rules,
+              1
+            ).digest}).
+          </p>
+          <p :if={match?({:error, _}, @refresh_rules)} class="mb-2 text-warning">
+            {elem(@refresh_rules, 1)}
+          </p>
+          <button
+            type="button"
+            phx-click="refresh"
+            disabled={!match?({:ok, _}, @refresh_rules)}
+            class="btn btn-sm btn-warning"
+          >
+            Refresh test from live
+          </button>
+        </section>
 
         <h2 class="mt-8 mb-1 text-base font-semibold uppercase tracking-wider">
           Promote to {@live.slug}

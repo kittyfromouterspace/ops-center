@@ -249,6 +249,8 @@ config :ops_center, Oban,
        {"*/2 * * * *", OpsCenter.ControlPlane.LatestTagWorker},
        # B-5261: apply go-live / add-test proposals a person approved.
        {"* * * * *", OpsCenter.Environments.GoLiveWorker},
+       # B-5264: refresh test from live (approved by a person), anonymised.
+       {"* * * * *", OpsCenter.Environments.RefreshWorker},
        # B-1816: the restart_units rung, one unit per tick, offset from the
        # reboot campaign (off unless UNIT_RESTART_CAMPAIGN_MODE=propose).
        {"5-55/10 * * * *", OpsCenter.Maintenance.UnitRestartCampaign},
