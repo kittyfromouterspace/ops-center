@@ -44,7 +44,17 @@ No database migrations. The Elixir libraries stay at v1.1.0.
   It needs a builder from v1.1.10 or later: an older builder ignores
   `verify_tag`, and the channel refuses its builds as unverified.
 
-## Unreleased
+## v1.1.38
+
+Upgrade core, ops-center-host and ops-center-builder together (the release
+channel does this). Core needs host v1.1.38 for command crons (B-44), background
+processes (B-46) and reboot waves (B-47), and builder v1.1.38 for the
+repository cron file (B-43).
+
+Migrations, all additive: the cron batch (below), `b46_background_processes`,
+`b5299_actuation_leases` (new table `actuation_leases`) and
+`b35_public_endpoint_status_error_text` (`public_endpoint_status.error`
+becomes `text`).
 
 - **Cron batch (B-21, B-42, B-43, B-44): migrations.** Four migrations,
   all additive: `crons` gains `alert_on_skip` (B-21), `grace_s` and a nullable `path` (B-42),
@@ -104,6 +114,30 @@ No database migrations. The Elixir libraries stay at v1.1.0.
     `mysql_facts_unreadable`, and a Sentinel-only fleet's wave cannot see Redis
     and would not move its master first.
     Runbook: `sql-redis-failover.md`, section "Reboot waves (B-47)".
+- **Edge access logs keep paths, not query strings (B-33).** The HAProxy
+  template logs `%HP` (path) instead of the full request line, and only the
+  part of the Referer before `?`. Tokens in URLs no longer land in the edge log
+  or VictoriaLogs. This is an Ansible role change: it takes effect when the
+  `haproxy` role runs, not with the release channel's rollout.
+- **Redis eviction policy is a role variable (B-50).** `redis_maxmemory_policy`
+  (default `volatile-lru`, unchanged). Fleets with job queues on Redis should
+  set `noeviction`. Changing it restarts Redis, so roll it like any Redis
+  change.
+- **Reconciler actuation leases (B-5299).** A host RPC no longer runs inside a
+  database transaction; a lease row in `actuation_leases` keeps two actuations
+  of one replica apart. Nothing to do.
+- **Config-only applies skip `bin/migrate` (B-51)** unless the database
+  settings changed. Nothing to do.
+- **Head poller skips platform projects pinned to a release tag (B-5301).**
+- **The Agents add-on can get narrow GitHub tokens from OpsCenter's GitHub
+  App (B-54).** Off until an add-on project sets `GITHUB_TOKEN_MINT=enabled`.
+- **Probe errors longer than 255 characters are recorded (B-35).** They were
+  dropped with "failed to record status"; now kept, cut at 1000 characters.
+- **Jira: the OpsCenter footer is stripped after a description is edited in
+  the Jira UI (B-48).**
+- **Memory search survives an embedding-provider outage (B-56).** Recollect
+  1.0.3: search falls back to keywords instead of failing when the embedding
+  provider refuses (402, 429, timeout). No migration.
 
 ## v1.1.37
 
