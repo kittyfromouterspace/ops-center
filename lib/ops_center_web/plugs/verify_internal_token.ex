@@ -36,7 +36,7 @@ defmodule OpsCenterWeb.Plugs.VerifyInternalToken do
     case get_req_header(conn, "authorization") do
       ["Bearer " <> token] when byte_size(token) > 0 ->
         if configured? and shared_bearer?(token, expected_token) do
-          conn
+          shared_bearer(conn)
         else
           verify_grant(conn, token, configured?)
         end
@@ -55,6 +55,73 @@ defmodule OpsCenterWeb.Plugs.VerifyInternalToken do
 
     Plug.Crypto.secure_compare(token, expected_token) or
       (is_binary(previous) and previous != "" and Plug.Crypto.secure_compare(token, previous))
+  end
+
+  # B-39: the shared bearer is being retired. Each use is logged once per
+  # (route, caller IP, clock hour), so the remaining callers can be found,
+  # and `INTERNAL_API_SHARED_BEARER=refuse` turns it away once that log is
+  # quiet. Grants are unaffected.
+  defp shared_bearer(conn) do
+    if Application.get_env(:ops_center, :internal_api_shared_bearer, "allow") == "refuse" do
+      Logger.warning(
+        "Internal API request rejected — shared bearer refused route=#{conn.request_path} ip=#{calling_ip(conn)}"
+      )
+
+      reject(conn)
+    else
+      log_shared_bearer_use(conn)
+      conn
+    end
+  end
+
+  @shared_log :ops_center_shared_bearer_log
+
+  defp log_shared_bearer_use(conn) do
+    route = route_label(conn)
+    ip = calling_ip(conn)
+    hour = div(System.system_time(:second), 3600)
+
+    if first_use?({route, ip, hour}) do
+      Logger.warning("internal shared bearer used route=#{route} ip=#{ip}")
+      # Keep only the current hour's keys, so the table stays small.
+      :ets.select_delete(@shared_log, [{{{:_, :_, :"$1"}}, [{:<, :"$1", hour}], [true]}])
+    end
+
+    :ok
+  rescue
+    _ -> :ok
+  end
+
+  defp first_use?(key) do
+    table =
+      case :ets.whereis(@shared_log) do
+        :undefined ->
+          try do
+            :ets.new(@shared_log, [:named_table, :public, :set, read_concurrency: true])
+          rescue
+            ArgumentError -> @shared_log
+          end
+
+        _ ->
+          @shared_log
+      end
+
+    :ets.insert_new(table, {key})
+  end
+
+  # The route pattern, not the raw path: `/deployments/:id/log` is one route.
+  defp route_label(conn) do
+    case Phoenix.Router.route_info(OpsCenterWeb.Router, conn.method, conn.request_path, conn.host) do
+      %{route: route} -> "#{conn.method} #{route}"
+      _ -> "#{conn.method} #{conn.request_path}"
+    end
+  end
+
+  @doc false
+  # Tests: forget which shared-bearer uses were already logged.
+  def reset_shared_bearer_log do
+    if :ets.whereis(@shared_log) != :undefined, do: :ets.delete_all_objects(@shared_log)
+    :ok
   end
 
   defp verify_grant(conn, token, configured?) do

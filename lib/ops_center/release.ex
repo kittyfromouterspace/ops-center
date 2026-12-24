@@ -229,6 +229,28 @@ defmodule OpsCenter.Release do
   end
 
   @doc """
+  B-39: seat `server`'s host grant from the SHA-256 hex of its token, for
+  installs without MCP:
+
+      bin/ops_center eval 'OpsCenter.Release.register_host_grant("server1", "<sha256 hex>")'
+
+  Pass the hash, never the token.
+  """
+  def register_host_grant(server, sha256_hex) do
+    load_app()
+
+    Ecto.Migrator.with_repo(OpsCenter.Repo, fn _repo ->
+      case OpsCenter.ControlPlane.CapabilityGrants.register_host_observation(server, sha256_hex) do
+        {:ok, grant} ->
+          IO.puts("#{server}: host grant seated (generation #{grant.rotation_generation})")
+
+        {:error, reason} ->
+          IO.puts("ERROR: #{server}: #{inspect(reason)}")
+      end
+    end)
+  end
+
+  @doc """
   B-024 data migration: flip sensitive ContainerBinding rows from
   via: :env_file to via: :bundle. Idempotent — safe to run on every deploy.
 

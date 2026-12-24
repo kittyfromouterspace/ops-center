@@ -203,6 +203,11 @@ defmodule OpsCenter.Domain do
 
     # B-5260: test/live environments of one product (B-5259 design).
     # B-57: environment of an existing project; drives APP_ENV for laravel/php_plain.
+    # B-39: a host's own internal-API credential, registered from its hash.
+    tool :register_host_grant, FleetControl, :register_host_grant,
+      description:
+        "Seat a host's own internal-API credential from the SHA-256 hex of its token (admin, B-39). Never pass the token itself. The same hash again changes nothing; a new hash re-keys the seat and the old token stops working. Args: server, token_sha256. The host uses it once its role delivers the token; verify with host_facts (the host's reports keep arriving)."
+
     tool :set_project_environment, FleetControl, :set_project_environment,
       description:
         ~s{Mark an existing project test, live or neither (admin, B-57). For laravel/php_plain this sets APP_ENV: test runs as "staging" (or name), live and unset as "production"; the change rolls out through the normal config apply. Refused when it would break a test/live link (unlink_environments first). Args: project, environment ("test"|"live"|null), optional name (only with "test"). Verify with get_env (APP_ENV line) and get_project_by_slug.}

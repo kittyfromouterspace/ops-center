@@ -159,6 +159,21 @@ defmodule OpsCenterWeb.Api.HeartbeatController do
       nil ->
         :ok
 
+      # B-39: fusebox's pump posts every local VM's heartbeat, so a host grant
+      # may heartbeat any project, but only on its own server.
+      %{grant_type: :host_observation} = grant ->
+        if :heartbeat_write in (grant.capabilities || []) and is_binary(grant.server_name) and
+             grant.server_name == params["server_name"] do
+          :ok
+        else
+          Logger.warning(
+            "heartbeat grant scope mismatch reason=host_grant_scope subject=#{grant.subject} " <>
+              "asserted=#{params["project_slug"]}@#{params["server_name"]}"
+          )
+
+          {:error, {:grant_scope, :server_mismatch}}
+        end
+
       grant ->
         requested_slug = params["project_slug"]
         requested_server = params["server_name"]

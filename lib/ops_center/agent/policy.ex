@@ -182,6 +182,8 @@ defmodule OpsCenter.Agent.Policy do
     # B-57: a project's environment (APP_ENV for laravel/php_plain), audited.
     :set_project_environment,
     :refresh_test_from_live,
+    # B-39: a host's internal-API credential from its hash (FleetControl, admin).
+    :register_host_grant,
     # B-24: GitHub deploy key + webhook through the connected account (admin).
     :setup_github,
     # B-5130: bounded cpu/memory/disk change (FleetControl, admin).

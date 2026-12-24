@@ -16,6 +16,8 @@ defmodule OpsCenterWeb.Plugs.VerifyInternalTokenTest do
 
   import ExUnit.CaptureLog
 
+  alias OpsCenter.ControlPlane.CapabilityGrants
+  alias OpsCenter.Factory
   alias OpsCenterWeb.Plugs.VerifyInternalToken
 
   @current "current-shared-value-for-test"
@@ -81,6 +83,62 @@ defmodule OpsCenterWeb.Plugs.VerifyInternalTokenTest do
 
       assert log =~ "ip=192.0.2.10"
       refute log =~ "203.0.113.99"
+    end
+  end
+
+  describe "B-39: retiring the shared bearer" do
+    setup do
+      saved = Application.fetch_env(:ops_center, :internal_api_shared_bearer)
+      VerifyInternalToken.reset_shared_bearer_log()
+
+      on_exit(fn ->
+        case saved do
+          {:ok, v} -> Application.put_env(:ops_center, :internal_api_shared_bearer, v)
+          :error -> Application.delete_env(:ops_center, :internal_api_shared_bearer)
+        end
+      end)
+    end
+
+    defp shared(conn, path) do
+      conn
+      |> put_req_header("authorization", "Bearer #{@current}")
+      |> put_req_header("content-type", "application/json")
+      |> post(path, %{"events" => []})
+    end
+
+    test "each shared-bearer use is logged once per route, caller and hour", %{conn: conn} do
+      log =
+        capture_log(fn ->
+          shared(conn, "/api/internal/security/events")
+          shared(build_conn(), "/api/internal/security/events")
+        end)
+
+      assert [_one] = Regex.scan(~r/internal shared bearer used route=/, log)
+      assert log =~ "security/events"
+      refute log =~ @current
+    end
+
+    test "refuse turns the shared bearer away; a grant still works", %{conn: conn} do
+      Application.put_env(:ops_center, :internal_api_shared_bearer, "refuse")
+
+      assert shared(conn, "/api/internal/security/events").status == 401
+
+      Factory.create!(:server, %{name: "vit-host"})
+      token = Base.url_encode64(:crypto.strong_rand_bytes(32), padding: false)
+
+      {:ok, _} =
+        CapabilityGrants.register_host_observation(
+          "vit-host",
+          CapabilityGrants.hash_token(token)
+        )
+
+      resp =
+        build_conn()
+        |> put_req_header("authorization", "Bearer #{token}")
+        |> put_req_header("content-type", "application/json")
+        |> post("/api/internal/security/events", %{"events" => []})
+
+      assert resp.status == 200
     end
   end
 end

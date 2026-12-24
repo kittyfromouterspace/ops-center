@@ -406,6 +406,76 @@ defmodule OpsCenter.ControlPlane.CapabilityGrants do
   end
 
   @doc """
+  B-39: seat `server_name`'s `:host_observation` grant from the SHA-256 hex
+  of its token. OpsCenter never sees the plaintext: the deployment's secret
+  store holds it and the host role delivers it. The same hash again is a
+  no-op. A different hash re-keys the seat in place, so the old token stops
+  verifying at once. The server must be registered.
+
+  Returns `{:ok, grant}` or `{:error, :invalid_hash | :unknown_server | term}`.
+  """
+  def register_host_observation(server_name, sha256_hex) when is_binary(server_name) do
+    hash = if is_binary(sha256_hex), do: String.trim(sha256_hex)
+
+    with true <-
+           (is_binary(hash) and Regex.match?(~r/\A[0-9a-f]{64}\z/, hash)) ||
+             {:error, :invalid_hash},
+         {:ok, _server} <- known_server(server_name) do
+      subject = %{
+        grant_type: :host_observation,
+        slug: nil,
+        server_name: server_name,
+        placement_name: nil
+      }
+
+      case Repo.transaction(fn ->
+             SQL.query!(Repo, "SELECT pg_advisory_xact_lock(hashtext($1::text))", [
+               seat_lock_key(subject)
+             ])
+
+             seat_host_grant(subject, hash)
+           end) do
+        {:ok, result} -> result
+        {:error, error} -> {:error, error}
+      end
+    end
+  end
+
+  defp known_server(name) do
+    case OpsCenter.Domain.Server.by_name(name, authorize?: false) do
+      {:ok, %{} = server} -> {:ok, server}
+      _ -> {:error, :unknown_server}
+    end
+  end
+
+  defp seat_host_grant(subject, hash) do
+    case find_active(subject) do
+      {:ok, %CapabilityGrant{token_hash: ^hash} = grant} ->
+        {:ok, grant}
+
+      {:ok, %CapabilityGrant{} = grant} ->
+        CapabilityGrant.reissue_token(
+          grant,
+          %{token_hash: hash, token_sealed: nil, issued_at: DateTime.utc_now(), expires_at: nil},
+          authorize?: false
+        )
+
+      _ ->
+        CapabilityGrant.create(
+          %{
+            grant_type: :host_observation,
+            subject: "host:#{subject.server_name}",
+            server_name: subject.server_name,
+            capabilities: [:host_report, :heartbeat_write],
+            token_hash: hash,
+            issued_at: DateTime.utc_now()
+          },
+          authorize?: false
+        )
+    end
+  end
+
+  @doc """
   Verify a presented bearer token. Returns `{:ok, grant}` or
   `{:error, :not_found | :revoked | :expired}`. Never logs or returns
   the presented material.

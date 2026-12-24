@@ -9,6 +9,7 @@ defmodule OpsCenterWeb.Plugs.GrantRouteScopeTest do
   import ExUnit.CaptureLog
 
   alias OpsCenter.ControlPlane.CapabilityGrants
+  alias OpsCenter.Factory
   alias OpsCenterWeb.Plugs.GrantRouteScope
 
   @token "test-internal-token"
@@ -65,7 +66,8 @@ defmodule OpsCenterWeb.Plugs.GrantRouteScopeTest do
         resp =
           conn |> bearer(token) |> post("/api/internal/host_facts", %{"server_name" => "server4"})
 
-        assert %{"error" => "grant_not_allowed", "reason" => "route_not_open_to_grants"} =
+        # B-39: host routes take host grants only; a tenant's is the wrong type.
+        assert %{"error" => "grant_not_allowed", "reason" => "grant_type_not_allowed"} =
                  json_response(resp, 403)
       end)
 
@@ -164,10 +166,20 @@ defmodule OpsCenterWeb.Plugs.GrantRouteScopeTest do
     "POST /api/internal/artifacts" => :self_checked,
     "POST /api/internal/artifacts/:hash/status" => :self_checked,
     "POST /api/internal/artifacts/:hash/present_on" => :self_checked,
-    "POST /api/internal/deployments/:id/log" => {:grant_types, [:build_worker]},
-    "POST /api/internal/deployments/:id/status" => {:grant_types, [:build_worker]},
-    "POST /api/internal/deployments/:id/telemetry" => {:grant_types, [:build_worker]},
+    "POST /api/internal/deployments/:id/log" => {:grant_types, [:build_worker, :host_observation]},
+    "POST /api/internal/deployments/:id/status" => {:grant_types, [:build_worker, :host_observation]},
+    "POST /api/internal/deployments/:id/telemetry" => {:grant_types, [:build_worker, :host_observation]},
     "GET /api/internal/fleet/:slug" => {:runtime_project, "slug"},
+    # B-39: host grants, bound to their own server where the route names one.
+    "POST /api/internal/host_facts" => {:host_server, "server_name"},
+    "GET /api/internal/watched_units/:server_name" => {:host_server, "server_name"},
+    "GET /api/internal/network-pools/:project_slug/:server_name" => {:host_server, "server_name"},
+    "POST /api/internal/artifacts/inventory" => {:host_server, "host"},
+    "POST /api/internal/security/events" => {:grant_types, [:host_observation]},
+    "POST /api/internal/probe-results" => {:grant_types, [:host_observation]},
+    "POST /api/internal/telemetry" => {:grant_types, [:host_observation]},
+    "GET /api/internal/host-admins" => {:grant_types, [:host_observation]},
+    "POST /api/internal/backup_status" => {:grant_types, [:host_observation]},
     "POST /api/internal/project_node_status" => {:runtime_project, "project_slug"}
   }
 
@@ -191,9 +203,99 @@ defmodule OpsCenterWeb.Plugs.GrantRouteScopeTest do
     end
 
     # The shared-bearer-only routes really are refused, not merely unlisted.
-    assert actual["POST /api/internal/host_facts"] == :deny
-    assert actual["POST /api/internal/security/events"] == :deny
-    assert actual["POST /api/internal/artifacts/inventory"] == :deny
-    assert actual["GET /api/internal/host-admins"] == :deny
+    assert actual["POST /api/internal/victorialogs/select-password"] == :deny
+  end
+
+  describe "B-39: host grants" do
+    defp host_grant(server) do
+      token = Base.url_encode64(:crypto.strong_rand_bytes(32), padding: false)
+      Factory.create!(:server, %{name: server})
+
+      {:ok, _} =
+        CapabilityGrants.register_host_observation(server, CapabilityGrants.hash_token(token))
+
+      token
+    end
+
+    test "host routes take the host's own grant, for its own server only", %{conn: conn} do
+      token = host_grant("server4")
+      Factory.create!(:server, %{name: "server5"})
+
+      own =
+        build_conn()
+        |> bearer(token)
+        |> post("/api/internal/host_facts", %{"server_name" => "server4"})
+
+      refute refused_by_scope?(own)
+
+      log =
+        capture_log(fn ->
+          other =
+            conn
+            |> bearer(token)
+            |> post("/api/internal/host_facts", %{"server_name" => "server5"})
+
+          assert %{"reason" => "server_mismatch"} = json_response(other, 403)
+        end)
+
+      assert log =~ "subject=host:server4"
+      refute log =~ token
+
+      refute refused_by_scope?(
+               build_conn()
+               |> bearer(token)
+               |> get("/api/internal/watched_units/server4")
+             )
+
+      assert refused_by_scope?(
+               build_conn()
+               |> bearer(token)
+               |> get("/api/internal/watched_units/server5")
+             )
+
+      inv = %{"host" => "server4", "artifacts" => []}
+
+      refute refused_by_scope?(
+               build_conn()
+               |> bearer(token)
+               |> post("/api/internal/artifacts/inventory", inv)
+             )
+
+      inv5 = %{"host" => "server5", "artifacts" => []}
+
+      assert refused_by_scope?(
+               build_conn()
+               |> bearer(token)
+               |> post("/api/internal/artifacts/inventory", inv5)
+             )
+    end
+
+    test "fleet-wide host reports take any host grant", %{conn: conn} do
+      token = host_grant("server6")
+
+      resp = conn |> bearer(token) |> post("/api/internal/security/events", %{"events" => []})
+      refute refused_by_scope?(resp)
+
+      resp =
+        build_conn() |> bearer(token) |> post("/api/internal/probe-results", %{"results" => []})
+
+      refute refused_by_scope?(resp)
+    end
+
+    test "deploy callbacks take a host grant too", %{conn: conn} do
+      token = host_grant("server7")
+      id = Ecto.UUID.generate()
+
+      resp =
+        conn |> bearer(token) |> post("/api/internal/deployments/#{id}/log", %{"line" => "x"})
+
+      refute refused_by_scope?(resp)
+    end
+
+    test "operator lookups stay closed to host grants", %{conn: conn} do
+      token = host_grant("server8")
+      resp = conn |> bearer(token) |> post("/api/internal/victorialogs/select-password", %{})
+      assert refused_by_scope?(resp)
+    end
   end
 end

@@ -36,6 +36,7 @@ defmodule OpsCenter.Domain.FleetControl do
     authorizers: [Ash.Policy.Authorizer]
 
   alias OpsCenter.ControlPlane.BuildIntake
+  alias OpsCenter.ControlPlane.CapabilityGrants
   alias OpsCenter.ControlPlane.EnvBuilder
   alias OpsCenter.ControlPlane.Reconciler.Actuators.Fusebox, as: FuseboxActuator
   alias OpsCenter.ControlPlane.Reconciler.Loop
@@ -410,6 +411,18 @@ defmodule OpsCenter.Domain.FleetControl do
       run fn input, _context -> add_project(input.arguments) end
     end
 
+    action :register_host_grant, :string do
+      description ~s{B-39: seat a host's own internal-API credential from the SHA-256 hex of its token (admin). OpsCenter never sees the plaintext; the deployment's secret store holds it and the host role delivers it. The same hash again changes nothing; a new hash re-keys the seat and the old token stops working.}
+
+      argument :server, :string, allow_nil?: false, description: "Registered server name."
+
+      argument :token_sha256, :string,
+        allow_nil?: false,
+        description: "SHA-256 of the host's token, 64 lowercase hex characters. Never the token itself."
+
+      run fn input, context -> register_host_grant(input.arguments, context.actor) end
+    end
+
     action :set_project_environment, :string do
       description ~s{Mark an existing project as the test or live environment of a product, or neither (B-57). For laravel and php_plain it sets APP_ENV: a test project runs as "staging" (or its name), live and unset as "production"; the change rolls out like any config change. Refused when it would break a test/live link (unlink_environments first). Leaving test clears the name. Audited (OperatorAction project_environment_set).}
 
@@ -539,6 +552,30 @@ defmodule OpsCenter.Domain.FleetControl do
     policy always() do
       access_type :strict
       authorize_if actor_attribute_equals(:platform_role, :admin)
+    end
+  end
+
+  # --- B-39: host grants -----------------------------------------------------
+
+  defp register_host_grant(args, actor) do
+    who = if actor, do: Map.get(actor, :email), else: "system"
+
+    case CapabilityGrants.register_host_observation(args.server, args.token_sha256) do
+      {:ok, grant} ->
+        Logger.info("register_host_grant server=#{args.server} generation=#{grant.rotation_generation} by=#{who}")
+
+        {:ok,
+         "#{args.server}: host grant seated (#{grant.subject}, generation #{grant.rotation_generation}). " <>
+           "The host uses it once its role delivers the token as OPS_CENTER_HOST_GRANT."}
+
+      {:error, :invalid_hash} ->
+        {:error, "token_sha256 must be 64 lowercase hex characters (the hash, never the token)"}
+
+      {:error, :unknown_server} ->
+        {:error, "#{args.server} is not a registered server"}
+
+      {:error, other} ->
+        {:error, "#{args.server}: #{inspect(other)}"}
     end
   end
 
