@@ -14,7 +14,7 @@ dir /data
 appendonly yes
 appendfilename appendonly.aof
 maxmemory {{ redis_maxmemory }}
-maxmemory-policy volatile-lru
+maxmemory-policy {{ redis_maxmemory_policy }}
 # Users (admin, replication, one per project) live here; ACL SAVE writes it.
 aclfile /data/users.acl
 {% if redis_sentinel | bool %}
