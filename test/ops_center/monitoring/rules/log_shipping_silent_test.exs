@@ -62,4 +62,38 @@ defmodule OpsCenter.Monitoring.Rules.LogShippingSilentTest do
     assert [{:app, "coding_agent", 120}] =
              Rule.silent_sources("server5", day, [], MapSet.new(["coding_agent"]))
   end
+
+  describe "B-49: a VM's boot console is not app log shipping" do
+    @console "fusebox@10.0.0.5"
+
+    test "a quiet app whose only lines are boot console does not fire" do
+      day = [%{"service" => "quiet_app", "node" => @console, "lines" => "130"}]
+
+      assert Rule.silent_sources("server5", day, [], MapSet.new(~w(quiet_app))) == []
+    end
+
+    test "an app that shipped its own lines and stopped still fires, counting only its own" do
+      day = [
+        %{"service" => "example_app", "node" => @console, "lines" => "130"},
+        %{"service" => "example_app", "node" => "example_app@10.0.0.9", "lines" => "400"}
+      ]
+
+      assert [{:app, "example_app", 400}] =
+               Rule.silent_sources("server5", day, [], MapSet.new(~w(example_app)))
+    end
+
+    test "boot console in the last window does not hide an app that stopped" do
+      day = [%{"service" => "example_app", "lines" => "400"}]
+      recent = [%{"service" => "example_app", "node" => @console, "lines" => "90"}]
+
+      assert [{:app, "example_app", 400}] =
+               Rule.silent_sources("server5", day, recent, MapSet.new(~w(example_app)))
+    end
+
+    test "host syslog counting is unchanged by the node field" do
+      day = [%{"hostname" => "server5", "node" => @console, "lines" => "500"}]
+
+      assert [{:host, "server5", 500}] = Rule.silent_sources("server5", day, [], MapSet.new())
+    end
+  end
 end
