@@ -15,8 +15,8 @@ defmodule OpsCenter.Jobs.GitHubHeadPoller do
   alias OpsCenter.Domain.Project
   alias OpsCenter.Domain.ProjectGitState
   alias OpsCenter.Domain.ProjectIntent
-  alias OpsCenter.Domain.Secret
   alias OpsCenter.Infrastructure.GitHubClient
+  alias OpsCenter.Infrastructure.GitHubToken
 
   require Ash.Query
   require Logger
@@ -28,21 +28,25 @@ defmodule OpsCenter.Jobs.GitHubHeadPoller do
 
   @impl true
   def perform(%Oban.Job{}) do
-    case Secret.get_by_service_and_key("github", "access_token",
-           authorize?: false,
-           not_found_error?: false
-         ) do
-      {:ok, %{encrypted_value: enc, is_active: true}} when not is_nil(enc) ->
-        token = OpsCenter.Vault.decrypt!(enc)
-
+    # B-5293: the installation token or the stored OAuth token
+    case GitHubToken.get() do
+      {:ok, token} ->
         projects = load_projects()
 
-        Enum.each(projects, fn project ->
-          poll_project(token, project)
-          Process.sleep(1_000)
-        end)
+        results =
+          Enum.map(projects, fn project ->
+            result = poll_project(token, project)
+            Process.sleep(poll_pause_ms())
+            result
+          end)
 
-        Logger.info("GitHubHeadPoller: checked #{length(projects)} project(s)")
+        failed = Enum.count(results, &match?({:error, _}, &1))
+        msg = "GitHubHeadPoller: checked #{length(projects)} project(s), #{failed} failed"
+        if failed > 0, do: Logger.warning(msg), else: Logger.info(msg)
+
+        # Every project refused: the token is dead, not one repo's access.
+        if projects != [] and Enum.all?(results, &match?({:error, {401, _}}, &1)),
+          do: GitHubToken.rejected(:head_poller, 401)
 
       _ ->
         Logger.warning("GitHubHeadPoller: no GitHub token available")
@@ -50,6 +54,8 @@ defmodule OpsCenter.Jobs.GitHubHeadPoller do
 
     :ok
   end
+
+  defp poll_pause_ms, do: Application.get_env(:ops_center, :github_head_poll_pause_ms, 1_000)
 
   defp load_projects do
     Project
@@ -79,9 +85,11 @@ defmodule OpsCenter.Jobs.GitHubHeadPoller do
         upsert_success(project.id, sha)
 
         check_drift(project, sha)
+        :ok
 
-      {:error, reason} ->
+      {:error, reason} = err ->
         upsert_error(project.id, reason)
+        err
     end
   end
 

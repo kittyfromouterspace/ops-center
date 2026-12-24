@@ -105,6 +105,9 @@ defmodule OpsCenterWeb.GitHubOAuthController do
         # authz: admin-only (checked above); integration secret has no project owner
         Secret.set_secret("github", "access_token", token, "GitHub OAuth access token", authorize?: false)
 
+        # B-5293: a fresh token; forget the last check and any cached token
+        OpsCenter.Infrastructure.GitHubToken.reset_cache()
+
         # Fetch and store the username
         case GitHubClient.get_user(token) do
           {:ok, %{"login" => username}} ->

@@ -74,3 +74,26 @@ can only be set by hand, so app mode is dormant on existing installs.
 
 Manifest creation and the installation callback (B-5294), the app webhook
 (B-5295), rollout and docs (B-5296).
+
+## Decisions during the build
+
+- The JWT is signed with OTP's `:public_key` (PKCS#1 or PKCS#8 PEM). No new
+  dependency.
+- `iss` is the app id as an integer when it is numeric; a client id (`Iv…`)
+  is sent as a string, which GitHub also accepts.
+- The cached installation token is keyed by a hash of app id, installation id
+  and key, so storing new credentials drops it without a restart.
+- A malformed private key is reported as `{:bad_private_key, ExceptionModule}`;
+  the key never reaches a log, a finding or an error reason.
+- The head poller logs `checked N project(s), M failed` at warning level when
+  M > 0, and at info otherwise. The alert fires only when every project
+  answered 401 (one repo the credential cannot see is not a dead token).
+- `setup/2` maps a 401 from any GitHub step to `:github_token_rejected`; other
+  step errors are unchanged. `deprovision` and the coding-agent write-key task
+  keep their behaviour (best effort and console output); they get their token
+  from the provider.
+- *Disconnect GitHub* still removes only the OAuth token and username. Removing
+  app credentials belongs with the app setup screen (B-5294).
+- The OAuth callback drops the cached token and status, so a reconnect shows
+  at once.
+- The runbook `github-token-rejected.md` lists the new sources and modes.

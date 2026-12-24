@@ -8,6 +8,7 @@ defmodule OpsCenterWeb.SettingsLive do
   alias OpsCenter.Domain.Secret
   alias OpsCenter.Infrastructure.GitHubClient
   alias OpsCenter.Infrastructure.GitHubProvisioner
+  alias OpsCenter.Infrastructure.GitHubToken
 
   require Ash.Query
 
@@ -25,6 +26,8 @@ defmodule OpsCenterWeb.SettingsLive do
          page_title: "Sys Config",
          active_tab: :general,
          github_connected: GitHubProvisioner.github_connected?(),
+         # B-5293: checked against GitHub (cached); only once connected
+         github_status: if(connected?(socket), do: GitHubToken.status()),
          github_username: GitHubProvisioner.github_username(),
          github_configured: github_oauth_configured?(),
          llm_save_flash: nil,
@@ -87,9 +90,15 @@ defmodule OpsCenterWeb.SettingsLive do
       end
     end
 
+    GitHubToken.reset_cache()
+
     {:noreply,
      socket
-     |> assign(github_connected: false, github_username: nil)
+     |> assign(
+       github_connected: GitHubProvisioner.github_connected?(),
+       github_username: nil,
+       github_status: GitHubToken.status()
+     )
      |> put_flash(:info, "GitHub disconnected")}
   end
 
@@ -164,10 +173,16 @@ defmodule OpsCenterWeb.SettingsLive do
       <div class="grid grid-cols-1 md:grid-cols-2 gap-4">
         <.dossier_card title="GitHub Integration" subtitle="OAuth + deploy automation">
           <:field label="Status">
-            <span :if={@github_connected} class="text-success">
+            <span :if={@github_connected && app_mode?(@github_status)} class="text-success">
+              Connected via GitHub App
+            </span>
+            <span :if={@github_connected && !app_mode?(@github_status)} class="text-success">
               Connected as {@github_username || "unknown"}
             </span>
             <span :if={!@github_connected} class="text-warning">Not connected</span>
+            <p :if={@github_connected && rejected?(@github_status)} class="text-error text-xs mt-1">
+              GitHub refuses the token: reconnect GitHub.
+            </p>
           </:field>
           <:field :if={@github_connected} label="Capabilities">
             Deploy key creation, webhook management
@@ -670,6 +685,12 @@ defmodule OpsCenterWeb.SettingsLive do
 
   defp is_admin?(%{platform_role: :admin}), do: true
   defp is_admin?(_), do: false
+
+  defp app_mode?(%{mode: :app}), do: true
+  defp app_mode?(_), do: false
+
+  defp rejected?(%{ok?: false}), do: true
+  defp rejected?(_), do: false
 
   defp github_oauth_configured? do
     GitHubClient.configured?()

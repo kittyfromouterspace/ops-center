@@ -2,11 +2,12 @@ defmodule OpsCenter.Monitoring.Rules.GithubTokenRejected do
   @moduledoc """
   B-41: **GitHub refused the stored GitHub token.**
 
-  Raised by `OpsCenter.ReleaseChannel.TagSource.GitHub` when a request sent
-  with the stored token (service `github`, key `access_token`) answers 401. The
-  release channel then lists tags without the token (the platform repos are
-  public), so releases keep arriving, but anything else that relies on the
-  token is failing too until GitHub is reconnected.
+  Raised through `OpsCenter.Infrastructure.GitHubToken.rejected/2` (B-5293)
+  when GitHub answers 401 to a request made with OpsCenter's GitHub
+  credential: the release channel (which then lists tags without it, B-41),
+  the head poller, the provisioner, the Settings check, or a failed
+  installation-token mint. Everything that relies on the credential fails
+  until GitHub is reconnected.
 
   Scope `github/access_token`. Event rule like `CloudflareRangesRefresh`: it is
   re-raised on every release check (every 10 minutes) while the token stays
@@ -41,17 +42,29 @@ defmodule OpsCenter.Monitoring.Rules.GithubTokenRejected do
   @impl true
   def evaluate, do: []
 
-  @doc "The finding for a refused token. Never carries the token."
-  @spec finding(pos_integer()) :: Finding.t()
-  def finding(status) do
+  @doc """
+  The finding for a refused token. Never carries the token. `source` is the
+  caller that saw the refusal (B-5293: release channel, head poller,
+  provisioner, settings, token mint); `mode` is how OpsCenter reaches GitHub
+  (`:app` or `:oauth`).
+  """
+  @spec finding(pos_integer() | nil, keyword()) :: Finding.t()
+  def finding(status, opts \\ []) do
+    source = opts |> Keyword.get(:source, :release_channel) |> to_string()
+    mode = Keyword.get(opts, :mode)
+
     %Finding{
       rule_module: __MODULE__,
       scope_key: "github/access_token",
       severity: :warning,
       message:
-        "GitHub refused the stored GitHub token (HTTP #{status}). The release channel " <>
-          "now checks tags without it; reconnect GitHub in OpsCenter.",
-      metadata: %{"status" => status, "source" => "release_channel"}
+        "GitHub refused OpsCenter's GitHub credential (HTTP #{status || "n/a"}, seen by #{source}); " <>
+          "reconnect GitHub in OpsCenter (Settings → GitHub).",
+      metadata:
+        then(
+          %{"status" => status, "source" => source},
+          &if(mode, do: Map.put(&1, "mode", to_string(mode)), else: &1)
+        )
     }
   end
 end

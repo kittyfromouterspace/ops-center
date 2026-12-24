@@ -41,15 +41,19 @@ defmodule OpsCenter.Infrastructure.GitHubClient do
   def exchange_code_for_token(code) do
     {:ok, client_id, client_secret} = get_oauth_credentials()
 
-    case Req.post("#{@oauth_base}/login/oauth/access_token",
-           json: %{
-             client_id: client_id,
-             client_secret: client_secret,
-             code: code
-           },
-           headers: [{"accept", "application/json"}]
+    case Req.post(
+           "#{@oauth_base}/login/oauth/access_token",
+           [
+             json: %{
+               client_id: client_id,
+               client_secret: client_secret,
+               code: code
+             },
+             headers: [{"accept", "application/json"}]
+           ] ++ http_opts()
          ) do
       {:ok, %{status: 200, body: %{"access_token" => token} = body}} ->
+        warn_if_expiring(body)
         {:ok, token, Map.get(body, "scope", "")}
 
       {:ok, %{body: %{"error" => error, "error_description" => desc}}} ->
@@ -62,6 +66,21 @@ defmodule OpsCenter.Infrastructure.GitHubClient do
         {:error, "HTTP error: #{inspect(reason)}"}
     end
   end
+
+  # B-5293: a GitHub App with user-token expiry on answers with `expires_in`
+  # (8 h by default). OpsCenter keeps only the access token and cannot renew
+  # it, so say so at connect time. Only the lifetime is logged.
+  defp warn_if_expiring(%{"expires_in" => seconds}) when is_integer(seconds) do
+    require Logger
+
+    Logger.warning(
+      "GitHub: the connected token expires in #{seconds} s and OpsCenter cannot renew it. " <>
+        "Turn off user-token expiry in the GitHub App's settings, or install it as a GitHub App " <>
+        "(installation tokens), then reconnect."
+    )
+  end
+
+  defp warn_if_expiring(_), do: :ok
 
   # ── User Info ────────────────────────────────────────────────────────
 

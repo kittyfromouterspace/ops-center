@@ -33,7 +33,7 @@ defmodule OpsCenter.ReleaseChannel.TagSource do
     @moduledoc false
     @behaviour OpsCenter.ReleaseChannel.TagSource
 
-    alias OpsCenter.Monitoring.Rules.GithubTokenRejected
+    alias OpsCenter.Infrastructure.GitHubToken
 
     require Logger
 
@@ -116,7 +116,8 @@ defmodule OpsCenter.ReleaseChannel.TagSource do
     defp report_rejected(status) do
       Logger.warning("release channel: GitHub refused the stored token (#{status}); listing tags without it")
 
-      OpsCenter.Monitoring.AlertManager.submit_findings([GithubTokenRejected.finding(status)])
+      # B-5293: drops the cached token and raises GithubTokenRejected
+      GitHubToken.rejected(:release_channel, status)
     end
 
     defp headers(token) do
@@ -131,16 +132,11 @@ defmodule OpsCenter.ReleaseChannel.TagSource do
       end
     end
 
+    # B-5293: the installation token or the stored OAuth token
     defp token do
-      case OpsCenter.Domain.Secret.get_by_service_and_key("github", "access_token",
-             authorize?: false,
-             not_found_error?: false
-           ) do
-        {:ok, %{encrypted_value: enc, is_active: true}} when not is_nil(enc) ->
-          OpsCenter.Vault.decrypt!(enc)
-
-        _ ->
-          nil
+      case GitHubToken.get() do
+        {:ok, token} -> token
+        _ -> nil
       end
     rescue
       _ -> nil
