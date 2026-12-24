@@ -1,0 +1,145 @@
+#!/usr/bin/env bash
+# gate-claim: have the agent harness gate this commit (B-54).
+#
+# ops-center-agent checks out exactly the pushed HEAD of your branch, runs
+# the repository's own gate, and posts `ops-center/quality-gate` as a GitHub
+# App. A status you post yourself does not count once branch protection
+# expects the App's.
+#
+#   scripts/gate-claim --harness-only   # no local gate: the harness runs it
+#   scripts/gate-claim                  # reuse this commit's green local report
+#                                       # (or run scripts/quality.sh gate), then claim
+#   scripts/gate-claim --no-wait        # submit and return
+#   scripts/gate-claim --project NAME   # the agent's project for this repo
+#                                       # (default: the origin repo's name)
+#
+# Run it from any checkout the agent gates (it acts on the repo you're in).
+# Needs: the branch pushed, a clean tree, jq and curl,
+#   OPS_CENTER_AGENT_URL  the agent's base URL (its API is under /api)
+#   OPS_API_KEY           your ops-center key (sent as X-OpsCenter-Key)
+# Exit 0 only when the harness gate is green.
+set -euo pipefail
+
+WAIT=true
+HARNESS_ONLY=false
+PROJECT="${GATE_CLAIM_PROJECT:-}"
+POLL_S="${GATE_CLAIM_POLL_S:-20}"
+MAX_WAIT_S=$((90 * 60))
+
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --no-wait) WAIT=false ;;
+    --harness-only) HARNESS_ONLY=true ;;
+    --project) shift; PROJECT="${1:-}" ;;
+    -h | --help) sed -n '2,/^set -euo/p' "$0" | grep '^#' | sed 's/^# \{0,1\}//'; exit 0 ;;
+    *) echo "unknown arg: $1" >&2; exit 2 ;;
+  esac
+  shift
+done
+
+die() { echo "gate-claim: $*" >&2; exit 1; }
+command -v jq >/dev/null || die "jq is required"
+command -v curl >/dev/null || die "curl is required"
+
+URL="${OPS_CENTER_AGENT_URL:-}"
+URL="${URL%/}"
+[ -n "$URL" ] || die "set OPS_CENTER_AGENT_URL to the agent's base URL"
+KEY="${OPS_API_KEY:-}"
+[ -n "$KEY" ] || die "set OPS_API_KEY to your ops-center key"
+
+cd "$(git rev-parse --show-toplevel)"
+
+# --- the commit ------------------------------------------------------------
+[ -z "$(git status --porcelain --untracked-files=no)" ] ||
+  die "uncommitted changes: the harness gates the commit, not your working tree. Commit first."
+BRANCH="$(git symbolic-ref --quiet --short HEAD)" || die "detached HEAD: check out your PR branch"
+DEFAULT="$(git symbolic-ref --quiet --short refs/remotes/origin/HEAD 2>/dev/null | sed 's#^origin/##')"
+[ "$BRANCH" != "${DEFAULT:-main}" ] || die "claims are for PR branches, not $BRANCH"
+SHA="$(git rev-parse HEAD)"
+git fetch --quiet origin "$BRANCH" 2>/dev/null || die "origin/$BRANCH not found: git push -u origin $BRANCH"
+git merge-base --is-ancestor "$SHA" "origin/$BRANCH" ||
+  die "HEAD ${SHA:0:12} is not pushed: git push"
+
+if [ -z "$PROJECT" ]; then
+  PROJECT="$(basename "$(git remote get-url origin)" .git)"
+fi
+
+# --- the local gate (unless --harness-only) ---------------------------------
+TESTS=""
+if $HARNESS_ONLY; then
+  LOCAL=none
+else
+  LOCAL=ok
+  find_report() {
+    local f
+    for f in "${TMPDIR:-/tmp}"/quality-gate/*/gate-report.json; do
+      [ -f "$f" ] && [ "$(jq -r .sha "$f" 2>/dev/null)" = "$SHA" ] && { echo "$f"; return 0; }
+    done
+    return 1
+  }
+
+  REPORT="$(find_report || true)"
+  if [ -z "$REPORT" ]; then
+    echo "→ no gate report for ${SHA:0:12}; running scripts/quality.sh gate"
+    scripts/quality.sh gate || die "the local gate is red: fix it before claiming"
+    REPORT="$(find_report)" || die "the gate ran but left no report for ${SHA:0:12}"
+  fi
+
+  [ "$(jq -r .status "$REPORT")" = ok ] || die "the local gate report for ${SHA:0:12} is not green"
+  [ "$(jq -r .dirty "$REPORT")" != true ] || die "that gate ran on a dirty tree: commit and re-run"
+  TEST_LOG="$(jq -r '[.steps[] | select(.name == "test") | .log // ""][0] // ""' "$REPORT")"
+  TESTS="$( { jq -r '[.steps[] | select(.name == "test") | .summary // ""][0] // ""' "$REPORT"
+    [ -f "$TEST_LOG" ] && tail -50 "$TEST_LOG"; } |
+    grep -oE 'Result: [0-9]+ passed|[0-9]+ tests?' | grep -oE '[0-9]+' | head -1 || true)"
+fi
+
+# --- claim -----------------------------------------------------------------
+BODY="$(jq -cn --arg p "$PROJECT" --arg s "$SHA" --arg b "$BRANCH" --arg l "$LOCAL" --arg t "$TESTS" \
+  '{project: $p, sha: $s, branch: $b, local_status: $l}
+   + (if $t == "" then {} else {local_test_count: ($t | tonumber)} end)')"
+
+RESP="$(curl -sS -w '\n%{http_code}' -X POST "$URL/api/gate_claims" \
+  -H "content-type: application/json" -H "x-opscenter-key: $KEY" -d "$BODY")"
+CODE="${RESP##*$'\n'}"
+RESP="${RESP%$'\n'*}"
+case "$CODE" in
+  200 | 201 | 202) ;;
+  *) die "claim refused ($CODE): $(jq -r '.error // .' <<<"$RESP" 2>/dev/null || echo "$RESP")" ;;
+esac
+if $HARNESS_ONLY; then
+  echo "→ claimed ${SHA:0:12} on $BRANCH ($PROJECT, no local gate); the harness runs the gate"
+else
+  echo "→ claimed ${SHA:0:12} on $BRANCH ($PROJECT, ${TESTS:-?} tests locally); the harness re-runs the gate"
+fi
+
+$WAIT || { echo "  follow it on the PR's ops-center/quality-gate status"; exit 0; }
+
+# --- wait for the harness ----------------------------------------------------
+waited=0
+shown_deadline=""
+while [ "$waited" -le "$MAX_WAIT_S" ]; do
+  sleep "$POLL_S"
+  waited=$((waited + POLL_S + 1))
+  C="$(curl -sS "$URL/api/gate_claims/$PROJECT/$SHA" -H "x-opscenter-key: $KEY" | jq -c '.claim // {}' 2>/dev/null || echo '{}')"
+  # the harness sizes each gate's deadline from past gate timings
+  deadline="$(jq -r '.deadline // ""' <<<"$C")"
+  if [ -n "$deadline" ] && [ -z "$shown_deadline" ]; then
+    shown_deadline=1
+    printf '\n  harness %s\n' "$deadline"
+    m="$(sed -nE 's/^deadline ([0-9]+)m.*/\1/p' <<<"$deadline")"
+    [ -n "$m" ] && [ $(((m + 20) * 60 + waited)) -gt "$MAX_WAIT_S" ] && MAX_WAIT_S=$(((m + 20) * 60 + waited))
+  fi
+  case "$(jq -r '.state // ""' <<<"$C")" in
+    done)
+      if [ "$(jq -r .harness_status <<<"$C")" = ok ]; then
+        echo "✓ harness gate green ($(jq -r '.harness_test_count // "?"' <<<"$C") tests): ops-center/quality-gate posted"
+        [ "$(jq -r .mismatch <<<"$C")" = true ] && echo "  note: your local test count differed from the harness's"
+        exit 0
+      fi
+      die "harness gate $(jq -r .harness_status <<<"$C"): $(jq -r '.reason // "see the PR status"' <<<"$C")"
+      ;;
+    rejected | error) die "claim $(jq -r .state <<<"$C"): $(jq -r '.reason // ""' <<<"$C")" ;;
+    *) printf '.' ;;
+  esac
+done
+die "still running after $((MAX_WAIT_S / 60)) min; check the PR's ops-center/quality-gate status"
