@@ -9,7 +9,8 @@ defmodule OpsCenter.Monitoring.Rules.CronMissed do
       past it and `catch_up` is none or the window passed), and nothing has
       run since.
 
-  Paused crons never alert. Resolves once a run happens or the cursor
+  A cron with `alert_on_skip: false` raises only the first shape. Paused
+  crons never alert. Resolves once a run happens or the cursor
   catches up.
   """
 
@@ -59,6 +60,10 @@ defmodule OpsCenter.Monitoring.Rules.CronMissed do
 
   defp reason(%{behind?: true, cron: c}),
     do: "the scheduler has not acted on a due slot for over 5 minutes (cursor #{fmt(c.last_slot_at)})."
+
+  # alert_on_skip: false means a missed slot is expected (e.g. a job that may
+  # sleep through maintenance); only the scheduler-behind shape above alerts.
+  defp reason(%{cron: %{alert_on_skip: false}}), do: nil
 
   defp reason(%{runs: runs}) do
     case Enum.reject(runs, &(&1.status in [:running, :skipped_overlap])) do

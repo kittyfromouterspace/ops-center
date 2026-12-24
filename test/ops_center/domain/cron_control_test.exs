@@ -93,6 +93,45 @@ defmodule OpsCenter.Domain.CronControlTest do
     assert %{timeout_s: 300, catch_up: :latest, schedule: "*/2 * * * *"} = cron_named(p, "j")
   end
 
+  test "set_cron sets alert_on_skip, keeps it on partial updates, and list_crons flags it", %{
+    admin: a,
+    project: p
+  } do
+    {:ok, _} =
+      run(:set_cron, %{project: p.slug, name: "j", schedule: "* * * * *", path: "/x"}, a)
+
+    assert %{alert_on_skip: true} = cron_named(p, "j")
+
+    {:ok, _} =
+      run(
+        :set_cron,
+        %{project: p.slug, name: "j", schedule: "* * * * *", path: "/x", alert_on_skip: false},
+        a
+      )
+
+    assert %{alert_on_skip: false} = cron_named(p, "j")
+
+    {:ok, _} =
+      run(:set_cron, %{project: p.slug, name: "j", schedule: "*/5 * * * *", path: "/x"}, a)
+
+    assert %{alert_on_skip: false, schedule: "*/5 * * * *"} = cron_named(p, "j")
+
+    assert {:ok, out} = run(:list_crons, %{project: p.slug}, a)
+    assert out =~ "skips quiet"
+  end
+
+  test "set_cron can turn a public cron back to non-public (false is a value, not 'unset')", %{
+    admin: a,
+    project: p
+  } do
+    base = %{project: p.slug, name: "j", schedule: "* * * * *", path: "/x"}
+    {:ok, _} = run(:set_cron, Map.merge(base, %{public: true, retry: true}), a)
+    assert %{public: true, retry: true} = cron_named(p, "j")
+
+    {:ok, _} = run(:set_cron, Map.merge(base, %{public: false, retry: false}), a)
+    assert %{public: false, retry: false} = cron_named(p, "j")
+  end
+
   test "set_cron refuses an invalid spec with the reason", %{admin: a, project: p} do
     assert {:error, err} =
              run(:set_cron, %{project: p.slug, name: "j", schedule: "often", path: "/x"}, a)

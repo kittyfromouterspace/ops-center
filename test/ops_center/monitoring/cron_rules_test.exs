@@ -114,6 +114,20 @@ defmodule OpsCenter.Monitoring.CronRulesTest do
       assert scopes(CronMissed) == []
     end
 
+    test "alert_on_skip false: a skipped_missed slot stays quiet", %{project: p} do
+      c = p |> cron!(%{name: "j", schedule: "0 3 * * *", alert_on_skip: false}) |> up_to_date()
+      run!(c, :succeeded, 90_000)
+      run!(c, :skipped_missed, 3600)
+      assert scopes(CronMissed) == []
+    end
+
+    test "alert_on_skip false: a scheduler that stopped ticking still alerts", %{project: p} do
+      c = cron!(p, %{name: "j", schedule: "*/5 * * * *", alert_on_skip: false})
+      Cron.advance!(c, DateTime.shift(DateTime.utc_now(), hour: -1), authorize?: false)
+      assert [f] = CronMissed.evaluate()
+      assert f.message =~ "scheduler"
+    end
+
     test "quiet for an up-to-date cron and for a paused one", %{project: p} do
       p |> cron!(%{name: "ok", schedule: "*/5 * * * *"}) |> up_to_date()
       c = cron!(p, %{name: "held", schedule: "*/5 * * * *", paused: true})
@@ -136,6 +150,20 @@ defmodule OpsCenter.Monitoring.CronRulesTest do
       run!(c, :skipped_overlap, 60)
       assert [f] = CronOverrun.evaluate()
       assert f.message =~ "overlap"
+    end
+
+    test "alert_on_skip false: a slot skipped for overlap stays quiet", %{project: p} do
+      c = p |> cron!(%{name: "j", alert_on_skip: false}) |> up_to_date()
+      run!(c, :succeeded, 600)
+      run!(c, :skipped_overlap, 60)
+      assert scopes(CronOverrun) == []
+    end
+
+    test "alert_on_skip false: a run stuck past its timeout still alerts", %{project: p} do
+      c = p |> cron!(%{name: "j", timeout_s: 60, alert_on_skip: false}) |> up_to_date()
+      run!(c, :running, 600)
+      assert [f] = CronOverrun.evaluate()
+      assert f.message =~ "still running"
     end
 
     test "a run inside its timeout is fine", %{project: p} do

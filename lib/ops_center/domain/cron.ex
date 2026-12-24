@@ -47,7 +47,8 @@ defmodule OpsCenter.Domain.Cron do
     :retry,
     :paused,
     :public,
-    :grace_s
+    :grace_s,
+    :alert_on_skip
   ]
 
   @doc "The fields an operator sets (everything but the cursor)."
@@ -257,11 +258,20 @@ defmodule OpsCenter.Domain.Cron do
       description ":checkin only: how long after a slot a success check-in may arrive before CronCheckinLate."
     end
 
-    attribute :last_slot_at, :utc_datetime_usec do
-      allow_nil? true
+    attribute :alert_on_skip, :boolean do
+      allow_nil? false
       public? true
-      description "Scheduler cursor: the newest slot the tick acted on."
+      default true
+
+      description "false: a slot skipped on purpose (skipped_missed, skipped_overlap) raises no alert. " <>
+                    "A stopped scheduler or a stuck run still alerts."
     end
+
+    attribute :last_slot_at, :utc_datetime_usec do
+    allow_nil? true
+    public? true
+    description "Scheduler cursor: the newest slot the tick acted on."
+  end
 
     create_timestamp :inserted_at
     update_timestamp :updated_at

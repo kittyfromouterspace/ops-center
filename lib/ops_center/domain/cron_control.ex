@@ -45,7 +45,8 @@ defmodule OpsCenter.Domain.CronControl do
     :paused,
     :public,
     :kind,
-    :grace_s
+    :grace_s,
+    :alert_on_skip
   ]
 
   actions do
@@ -106,6 +107,9 @@ defmodule OpsCenter.Domain.CronControl do
 
       argument :public, :boolean,
         description: "true lets the public edge serve this path (default: refused from outside)."
+
+      argument :alert_on_skip, :boolean,
+        description: "false: skipped slots (scheduler down past one, or overlap) raise no alert (default true)."
 
       run fn input, ctx -> set_cron(input.arguments, ctx.actor) end
     end
@@ -222,8 +226,15 @@ defmodule OpsCenter.Domain.CronControl do
   end
 
   defp attrs(args, existing) do
+    # `false` is a value (public: false must be settable), so filter on nil
+    # only: in a comprehension a bare `v = Map.get(...)` is a filter that also
+    # drops false.
     given =
-      for f <- @optional, v = Map.get(args, f), not is_nil(v), into: %{}, do: {f, cast(f, v)}
+      for f <- @optional,
+          {:ok, v} <- [Map.fetch(args, f)],
+          not is_nil(v),
+          into: %{},
+          do: {f, cast(f, v)}
 
     kept = if existing, do: Map.take(existing, @optional), else: %{}
     Map.merge(kept, given)
@@ -318,6 +329,7 @@ defmodule OpsCenter.Domain.CronControl do
               [
                 c.paused && "PAUSED",
                 c.public && "public",
+                !c.alert_on_skip && "skips quiet",
                 c.secret_env && "secret #{c.secret_env}"
               ]
               |> Enum.filter(& &1)

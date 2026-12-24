@@ -7,7 +7,8 @@ defmodule OpsCenter.Monitoring.Rules.CronOverrun do
     * the newest scheduled slot was `skipped_overlap`: the previous run was
       still in flight when the next slot came (overlap: skip).
 
-  A run that hits its timeout and is recorded as `timeout` is CronFailed's.
+  A cron with `alert_on_skip: false` raises only the first shape. A run that
+  hits its timeout and is recorded as `timeout` is CronFailed's.
   """
 
   use OpsCenter.Monitoring.Rule
@@ -69,7 +70,7 @@ defmodule OpsCenter.Monitoring.Rules.CronOverrun do
         "the run for #{DateTime.to_iso8601(stuck.slot_at)} is still running " <>
           "#{DateTime.diff(now, stuck.started_at)}s after it started (timeout #{c.timeout_s}s)."
 
-      match?(%{status: :skipped_overlap}, newest_scheduled) ->
+      c.alert_on_skip and match?(%{status: :skipped_overlap}, newest_scheduled) ->
         "the slot at #{DateTime.to_iso8601(newest_scheduled.slot_at)} was skipped for overlap: " <>
           "the previous run was still in flight."
 

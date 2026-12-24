@@ -264,11 +264,11 @@ defmodule OpsCenter.Domain do
 
     tool :cron_runs, CronControl, :cron_runs,
       description:
-        "Recent runs of one project cron, newest first: slot, trigger (schedule/catch_up/manual), status, HTTP status, replica, duration, bounded error. Kept 30 days; response bodies are in VictoriaLogs (component:cron project:<slug> cron:<name>). Args: project, cron, limit (optional)."
+        "Recent runs of one project cron, newest first: slot, trigger (schedule/catch_up/manual), status, HTTP status, replica, duration, bounded error. Kept 30 days. Response bodies are never stored or logged (an app may echo personal data); the run's log line in VictoriaLogs (component:cron project:<slug> cron:<name>) has the same fields. Args: project, cron, limit (optional)."
 
     tool :set_cron, CronControl, :set_cron,
       description:
-        "Create or update a project cron by name. The control plane sends `method path` to a healthy replica on each slot of `schedule` (in `timezone`), failing over only when the request never reached the app. The trigger secret is a REFERENCE: secret_env names one of the project's bindings (e.g. CRON_SECRET); never pass a value. Optional fields keep their value on update. Defaults: timezone Etc/UTC, method post, timeout_s 60, overlap skip, catch_up none, public false (edge refuses the path). Args: project, name, schedule, path, timezone, method, secret_env, auth_header, timeout_s, overlap, catch_up, catch_up_window_s, retry, paused, public. Verify with `list_crons`."
+        "Create or update a project cron by name. The control plane sends `method path` to a healthy replica on each slot of `schedule` (in `timezone`), failing over only when the request never reached the app. The trigger secret is a REFERENCE: secret_env names one of the project's bindings (e.g. CRON_SECRET); never pass a value. Optional fields keep their value on update. Defaults: timezone Etc/UTC, method post, timeout_s 60, overlap skip, catch_up none, public false (edge refuses the path), alert_on_skip true (false: skipped slots raise no alert; a stopped scheduler or stuck run still does). Args: project, name, schedule, path, timezone, method, secret_env, auth_header, timeout_s, overlap, catch_up, catch_up_window_s, retry, paused, public, alert_on_skip. Verify with `list_crons`."
 
     tool :delete_cron, CronControl, :delete_cron,
       description: "Delete a project cron and its run history. Args: project, cron. Verify with `list_crons`."

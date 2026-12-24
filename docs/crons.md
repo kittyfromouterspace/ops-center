@@ -22,8 +22,9 @@ set_cron(project: "example_app", name: "cleanup-sessions",
 - **`catch_up`**: `none` (default) records slots missed while the scheduler was down as `skipped_missed`. `latest` runs the newest missed slot once, if it is within `catch_up_window_s` (default 3600). There is never a burst.
 - **`retry`**: `true` retries a failed or timed-out run up to 3 attempts on the same row. Use it only for idempotent jobs.
 - **`public`**: `false` (default) means the public edge refuses the path from outside (see [The public edge](#the-public-edge)). Only the control plane reaches it, over the internal network. Set it to `true` only for a path that must also be public.
+- **`alert_on_skip`**: `true` (default) raises an alert when a slot is skipped: `CronMissed` for a `skipped_missed` slot, `CronOverrun` for a `skipped_overlap` one. Set it to `false` for a job where a skipped slot is expected, for example one that often outlasts its interval on purpose. A scheduler that stopped acting on due slots, or a run stuck past its timeout, still alerts.
 
-Optional fields keep their current value when `set_cron` updates a cron.
+Optional fields keep their current value when `set_cron` updates a cron. `false` counts as a value: `public: false` turns a public cron back to edge-refused.
 
 ## Running
 
@@ -93,7 +94,9 @@ The runtime packages wrap this: PHP `CronCheckin` (including `hooks($event, $nam
 | `run_cron_now(project, cron)` | Queue one manual run |
 | `pause_cron` / `resume_cron` | Pause or resume |
 
-All the write tools are admin only, and each writes an `OperatorAction` row (`cron_set`, `cron_delete`, `cron_pause`, `cron_resume`, `cron_run_now`). The project page has a **CRONS** tab with the same list. Admins also get Run now, Pause and Resume buttons there, and they go through the same actions.
+All the write tools are admin only, and each writes an `OperatorAction` row (`cron_set`, `cron_delete`, `cron_pause`, `cron_resume`, `cron_run_now`).
+
+The project page has a **CRONS** tab with the same list. Everyone who can open the project sees each cron and its run history (the last 20 runs: slot, trigger, start, duration, status, HTTP status, replica, attempts, error class). Admins also create, edit and delete crons there (a form with every `set_cron` field) and run, pause and resume them. Every change goes through the same actions as the MCP tools, so it is held to the same admin policy and audited the same way. `set_cron`'s warnings appear above the table; a refusal keeps the form open with the reason.
 
 ## Alerts
 
@@ -105,7 +108,7 @@ All the write tools are admin only, and each writes an `OperatorAction` row (`cr
 | `CronNoReplica` | The newest run found no serving replica | `cron-no-replica.md` |
 | `CronCheckinLate` | Check-in crons only: the newest slot older than `grace_s` has no `success`, or the newest check-in reported `fail` | `cron-checkin-late.md` |
 
-The first four skip check-in crons, so one problem raises one alert. All five notify. They are in shadow until 2027-01-07, while the first projects adopt crons. Paused crons never alert.
+The first four skip check-in crons, so one problem raises one alert. All five notify. They are in shadow until 2027-01-07, while the first projects adopt crons. Paused crons never alert. A cron with `alert_on_skip: false` raises neither skipped-slot shape (see above).
 
 ## Adopting it
 

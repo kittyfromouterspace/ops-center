@@ -12,8 +12,12 @@ defmodule OpsCenterWeb.MissionCronsTabTest do
 
   alias OpsCenter.Domain.Cron
   alias OpsCenter.Domain.CronRun
+  alias OpsCenter.Domain.OperatorAction
+  alias OpsCenter.Domain.ProjectMembership
   alias OpsCenter.Factory
   alias OpsCenter.Jobs.CronRunner
+
+  require Ash.Query
 
   setup do
     project = project!()
@@ -73,6 +77,219 @@ defmodule OpsCenterWeb.MissionCronsTabTest do
     {:ok, _view, html} =
       conn |> log_in_user(Factory.create!(:admin)) |> live(~p"/missions/#{other.slug}?tab=crons")
 
+    assert html =~ "No crons yet"
     assert html =~ "set_cron"
+    assert html =~ "New cron"
+  end
+
+  describe "administration" do
+    setup %{conn: conn, project: p} do
+      {:ok, view, _} =
+        conn |> log_in_user(Factory.create!(:admin)) |> live(~p"/missions/#{p.slug}?tab=crons")
+
+      %{view: view}
+    end
+
+    defp audit_types(project) do
+      OperatorAction
+      |> Ash.Query.filter(project_id == ^project.id)
+      |> Ash.read!(authorize?: false)
+      |> Enum.map(& &1.action_type)
+    end
+
+    test "an admin creates a cron with every field; audited like MCP", %{view: view, project: p} do
+      view |> element("button[phx-click=cron_new]") |> render_click()
+      assert has_element?(view, "#cron-form")
+
+      html =
+        view
+        |> form("#cron-form",
+          cron: %{
+            name: "report",
+            schedule: "30 6 * * 1",
+            timezone: "Europe/Berlin",
+            method: "get",
+            path: "/api/cron/report",
+            secret_env: "",
+            auth_header: "x-cron-key",
+            timeout_s: "120",
+            overlap: "allow",
+            catch_up: "latest",
+            catch_up_window_s: "7200",
+            retry: "true",
+            paused: "false",
+            public: "true",
+            alert_on_skip: "false"
+          }
+        )
+        |> render_submit()
+
+      assert %{
+               schedule: "30 6 * * 1",
+               timezone: "Europe/Berlin",
+               method: :get,
+               path: "/api/cron/report",
+               secret_env: nil,
+               auth_header: "x-cron-key",
+               timeout_s: 120,
+               overlap: :allow,
+               catch_up: :latest,
+               catch_up_window_s: 7200,
+               retry: true,
+               paused: false,
+               public: true,
+               alert_on_skip: false
+             } = cron_named(p, "report")
+
+      assert html =~ "report created"
+      refute has_element?(view, "#cron-form")
+      assert html =~ "/api/cron/report"
+      assert html =~ "skips quiet"
+      assert :cron_set in audit_types(p)
+    end
+
+    test "editing prefills the form, keeps the name and saves changes", %{view: view, cron: c} do
+      view |> element("button[phx-click=cron_edit][phx-value-name=nightly]") |> render_click()
+
+      assert view |> element("#cron-form input[name='cron[schedule]']") |> render() =~ "0 3 * * *"
+      assert view |> element("#cron-form input[name='cron[name]'][readonly]") |> has_element?()
+
+      view
+      |> form("#cron-form", cron: %{schedule: "15 4 * * *", timeout_s: "90"})
+      |> render_submit()
+
+      assert %{schedule: "15 4 * * *", timeout_s: 90, timezone: "Europe/Rome"} =
+               Ash.get!(Cron, c.id, authorize?: false)
+    end
+
+    test "set_cron's warnings show as a warning flash", %{view: view} do
+      view |> element("button[phx-click=cron_new]") |> render_click()
+
+      html =
+        view
+        |> form("#cron-form",
+          cron: %{name: "nosecret", schedule: "* * * * *", path: "/api/cron/x"}
+        )
+        |> render_submit()
+
+      assert html =~ "no secret_env"
+    end
+
+    test "a refusal keeps the form open and shows the reason", %{view: view, project: p} do
+      view |> element("button[phx-click=cron_new]") |> render_click()
+
+      html =
+        view
+        |> form("#cron-form", cron: %{name: "bad", schedule: "often", path: "/api/cron/x"})
+        |> render_submit()
+
+      assert html =~ "set_cron refused"
+      assert has_element?(view, "#cron-form")
+      assert cron_named(p, "bad") == nil
+    end
+
+    test "delete asks for confirmation and removes the cron; audited", %{
+      view: view,
+      project: p,
+      cron: c
+    } do
+      button = element(view, "button[phx-click=cron_delete][phx-value-name=nightly]")
+      assert render(button) =~ "data-confirm"
+      render_click(button)
+
+      assert Cron |> Ash.get(c.id, authorize?: false) |> elem(0) == :error
+      refute render(view) =~ "/api/cron/nightly"
+      assert :cron_delete in audit_types(p)
+    end
+
+    test "history lists recent runs without response bodies", %{view: view, cron: c} do
+      run =
+        CronRun.start!(
+          %{
+            cron_id: c.id,
+            project_id: c.project_id,
+            slot_at: ~U[2026-12-22 02:00:00Z],
+            status: :running,
+            started_at: ~U[2026-12-22 02:00:01Z]
+          },
+          authorize?: false
+        )
+
+      CronRun.finish!(run, %{status: :failed, http_status: 503, error: "http 503"}, authorize?: false)
+
+      html =
+        view
+        |> element("button[phx-click=cron_history][phx-value-name=nightly]")
+        |> render_click()
+
+      assert has_element?(view, "#cron-history-nightly")
+      history = view |> element("#cron-history-nightly") |> render()
+      assert history =~ "2026-12-22 02:00"
+      assert history =~ "503"
+      assert history =~ "http 503"
+      assert history =~ "2026-12-23 02:00"
+      refute html =~ "response body"
+
+      view |> element("button[phx-click=cron_history][phx-value-name=nightly]") |> render_click()
+      refute has_element?(view, "#cron-history-nightly")
+    end
+  end
+
+  describe "a project member who is not an admin" do
+    setup %{conn: conn, project: p} do
+      user =
+        :user
+        |> Factory.create!()
+        |> Ash.Changeset.for_update(:set_role, %{platform_role: :mission_user}, authorize?: false)
+        |> Ash.update!()
+
+      ProjectMembership.add_member!(%{project_id: p.id, user_id: user.id, role: :member},
+        authorize?: false
+      )
+
+      {:ok, view, html} = conn |> log_in_user(user) |> live(~p"/missions/#{p.slug}?tab=crons")
+      %{view: view, html: html}
+    end
+
+    test "sees crons and history but no controls", %{view: view, html: html} do
+      assert html =~ "nightly"
+      refute html =~ "New cron"
+      refute has_element?(view, "button[phx-click=cron_edit]")
+      refute has_element?(view, "button[phx-click=cron_delete]")
+      refute has_element?(view, "button[phx-click=cron_run_now]")
+
+      view |> element("button[phx-click=cron_history][phx-value-name=nightly]") |> render_click()
+      assert has_element?(view, "#cron-history-nightly")
+    end
+
+    test "a forged write event is refused by the CronControl policy", %{
+      view: view,
+      project: p,
+      cron: c
+    } do
+      html =
+        view
+        |> with_target("#mission-crons")
+        |> render_click("cron_delete", %{"name" => "nightly"})
+
+      assert html =~ "Only admins can change crons."
+      assert {:ok, _} = Ash.get(Cron, c.id, authorize?: false)
+
+      html =
+        view
+        |> with_target("#mission-crons")
+        |> render_submit("cron_save", %{
+          "cron" => %{"name" => "sneaky", "schedule" => "* * * * *", "path" => "/x"}
+        })
+
+      assert html =~ "Only admins can change crons."
+      assert cron_named(p, "sneaky") == nil
+    end
+  end
+
+  defp cron_named(project, name) do
+    Cron
+    |> Ash.Query.filter(project_id == ^project.id and name == ^name)
+    |> Ash.read_one!(authorize?: false)
   end
 end
