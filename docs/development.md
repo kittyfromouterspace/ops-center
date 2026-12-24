@@ -80,6 +80,17 @@ The public repositories run no hosted CI (GitHub Actions is disabled: a CI
 that runs on pull requests executes untrusted code). The gate runs locally;
 if your fork wants CI, run the same command on infrastructure you control.
 
+With ops-center-agent installed, its harness can run the gate for you instead
+(B-54): push your branch and run `scripts/gate-claim --harness-only`. The
+agent checks out exactly that commit, runs this repository's gate, and posts
+`ops-center/quality-gate` as a GitHub App. Set `OPS_CENTER_AGENT_URL` (the
+agent's base URL) and `OPS_API_KEY` (your ops-center key). Without
+`--harness-only` the script reuses your green local report for the commit
+(or runs the gate) and the harness re-checks it. `--project` names the
+agent's project when it differs from the repository's name. The script acts
+on the repository you run it in, so host and builder checkouts can use
+core's copy.
+
 Note: Colocated Phoenix hooks (in `lib/`) require `mix compile` before `mix assets.deploy` to generate the hook JS files.
 
 ## Project Structure
