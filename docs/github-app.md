@@ -81,6 +81,11 @@ has no API to change an app's permissions, so Settings → GITHUB →
 Until both are done, the token endpoint answers a write request with 409
 `permission_not_granted` and names the permission.
 
+The add-on's project gets its grant (`OPS_CENTER_GITHUB_TOKEN_GRANT`) only
+with `GITHUB_MINT=enabled` in its config, set on the project page or with
+`set_config_key`. `GITHUB_TOKEN_MINT=enabled`, the name in v1.1.38, still
+works.
+
 Event: `push`. The app is private: only its owner can install it.
 
 ## Rotate the private key

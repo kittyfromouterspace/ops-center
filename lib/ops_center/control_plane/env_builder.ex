@@ -639,10 +639,15 @@ defmodule OpsCenter.ControlPlane.EnvBuilder do
   # B-54: `POST /api/internal/github-token` hands out narrow GitHub tokens from
   # OpsCenter's App, so it accepts ONLY a `:github_token_minter` grant,
   # delivered as OPS_CENTER_GITHUB_TOKEN_GRANT to projects that opt in
-  # (`"GITHUB_TOKEN_MINT" => "enabled"`, the Agents add-on). Every other
-  # project's map is byte-identical (B-815).
+  # (`"GITHUB_MINT" => "enabled"`, the Agents add-on). Every other project's
+  # map is byte-identical (B-815). B-5306: renamed from GITHUB_TOKEN_MINT,
+  # which set_config_key refuses as secret-shaped; the old name still works.
+  @github_mint_keys ["GITHUB_MINT", "GITHUB_TOKEN_MINT"]
+
   defp github_token_map(project) do
-    if Map.get(project.config || %{}, "GITHUB_TOKEN_MINT") == "enabled" do
+    config = project.config || %{}
+
+    if Enum.any?(@github_mint_keys, &(Map.get(config, &1) == "enabled")) do
       maybe_put_value(
         %{},
         "OPS_CENTER_GITHUB_TOKEN_GRANT",
