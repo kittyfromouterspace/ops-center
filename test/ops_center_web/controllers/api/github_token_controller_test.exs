@@ -185,6 +185,23 @@ defmodule OpsCenterWeb.Api.GitHubTokenControllerTest do
     refute log =~ "\nFAKE LOG LINE"
   end
 
+  test "a permission the installation hasn't accepted is a 409 naming it", %{conn: conn} do
+    app!()
+
+    Req.Test.stub(@stub, fn
+      %{method: "GET"} = conn -> Req.Test.json(conn, %{"permissions" => %{"contents" => "read"}})
+      conn -> conn |> Plug.Conn.put_status(500) |> Req.Test.json(%{})
+    end)
+
+    assert %{"error" => "permission_not_granted", "permission" => "statuses"} =
+             conn
+             |> call(grant(), %{
+               "repo" => "acme/widgets",
+               "permissions" => %{"statuses" => "write"}
+             })
+             |> json_response(409)
+  end
+
   test "without the App (OAuth or nothing) there is nothing narrow to hand out", %{conn: conn} do
     assert %{"error" => "not_app_mode"} = conn |> call(grant()) |> json_response(409)
   end

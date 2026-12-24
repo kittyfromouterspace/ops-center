@@ -46,6 +46,14 @@ defmodule OpsCenter.Infrastructure.GitHubAppTest do
 
   describe "manifest/2" do
     test "a private app with least privilege, pointing back at this OpsCenter" do
+      # without the Agents add-on (B-54 adds its permissions; see github_app_permissions_test)
+      previous = Application.fetch_env(:ops_center, :coding_agent_url)
+      Application.delete_env(:ops_center, :coding_agent_url)
+
+      on_exit(fn ->
+        with {:ok, v} <- previous, do: Application.put_env(:ops_center, :coding_agent_url, v)
+      end)
+
       m = GitHubApp.manifest("https://ops.example.test", "OpsCenter example")
 
       assert m["name"] == "OpsCenter example"

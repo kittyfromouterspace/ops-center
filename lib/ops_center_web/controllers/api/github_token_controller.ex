@@ -13,7 +13,8 @@ defmodule OpsCenterWeb.Api.GitHubTokenController do
   `INTERNAL_API_TOKEN` every VM holds is refused with 403.
 
   Errors: 400 for a malformed repo or a permission outside the allowlist, 403
-  for a repo outside the installation's account or one no project uses, 409 when OpsCenter isn't in
+  for a repo outside the installation's account or one no project uses, 409 when the installation hasn't granted a permission (`permission`
+  names it) or OpsCenter isn't in
   App mode (an OAuth token can't be narrowed), 502 when GitHub refuses the
   mint (for example the App lacks the permission).
 
@@ -62,7 +63,7 @@ defmodule OpsCenterWeb.Api.GitHubTokenController do
             "permissions=#{describe(perms)} reason=#{code}"
         )
 
-        conn |> put_status(status) |> json(%{error: code})
+        conn |> put_status(status) |> json(Map.merge(%{error: code}, detail(reason)))
     end
   end
 
@@ -74,7 +75,12 @@ defmodule OpsCenterWeb.Api.GitHubTokenController do
   defp error(:repo_not_managed), do: {403, "repo_not_managed"}
   defp error(:not_app_mode), do: {409, "not_app_mode"}
   defp error(:installation_account_unknown), do: {409, "installation_account_unknown"}
+  defp error({:permission_not_granted, _}), do: {409, "permission_not_granted"}
   defp error(_), do: {502, "mint_failed"}
+
+  # the one allowlisted permission name, so the caller knows what to ask for
+  defp detail({:permission_not_granted, k}), do: %{permission: k}
+  defp detail(_), do: %{}
 
   # Caller-supplied: inspect, so a nested value can't crash the log line and
   # a newline in a key can't forge one (B-54 review).

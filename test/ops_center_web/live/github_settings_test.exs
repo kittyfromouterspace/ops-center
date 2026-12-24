@@ -116,4 +116,91 @@ defmodule OpsCenterWeb.GitHubSettingsTest do
       assert OpsCenter.Infrastructure.GitHubApp.info() == nil
     end
   end
+
+  describe "GitHub App permissions (B-54)" do
+    @base %{
+      "contents" => "read",
+      "metadata" => "read",
+      "administration" => "write",
+      "repository_hooks" => "write",
+      "issues" => "write"
+    }
+
+    defp installed_app!(app_perms, inst_perms) do
+      key = :public_key.generate_key({:rsa, 2048, 65_537})
+      pem = :public_key.pem_encode([:public_key.pem_entry_encode(:RSAPrivateKey, key)])
+
+      for {k, v} <- [
+            {"app_id", "4242"},
+            {"app_private_key", pem},
+            {"app_installation_id", "777"},
+            {"app_slug", "opscenter-test"},
+            {"app_account", "Acme"}
+          ],
+          do: :ok = Secret.set_secret("github", k, v, "test", authorize?: false)
+
+      Req.Test.stub(@stub, fn conn ->
+        case {conn.method, conn.request_path} do
+          {"GET", "/app"} ->
+            Req.Test.json(conn, %{
+              "slug" => "opscenter-test",
+              "owner" => %{"login" => "Acme", "type" => "Organization"},
+              "permissions" => app_perms
+            })
+
+          {"GET", "/app/installations/777"} ->
+            Req.Test.json(conn, %{
+              "html_url" => "https://github.com/organizations/Acme/settings/installations/777",
+              "permissions" => inst_perms
+            })
+
+          {"POST", "/app/installations/777/access_tokens"} ->
+            expires = DateTime.utc_now() |> DateTime.shift(hour: 1) |> DateTime.to_iso8601()
+
+            conn
+            |> Plug.Conn.put_status(201)
+            |> Req.Test.json(%{"token" => "ghs_x", "expires_at" => expires})
+
+          {"GET", "/installation/repositories"} ->
+            Req.Test.json(conn, %{"total_count" => 0, "repositories" => []})
+        end
+      end)
+    end
+
+    # test config enables the Agents add-on (config/test.exs coding_agent_url)
+    @agents %{
+      "contents" => "write",
+      "pull_requests" => "write",
+      "statuses" => "write",
+      "checks" => "read"
+    }
+
+    test "the App doesn't ask for the add-on's permissions: link to its permissions page", %{
+      conn: conn
+    } do
+      installed_app!(@base, @base)
+      html = github_tab(conn)
+
+      assert html =~
+               "The App doesn&#39;t ask for checks: read, contents: write, pull_requests: write, statuses: write yet"
+
+      assert html =~
+               "https://github.com/organizations/Acme/settings/apps/opscenter-test/permissions"
+    end
+
+    test "asked but not accepted: link to the installation", %{conn: conn} do
+      installed_app!(Map.merge(@base, @agents), @base)
+      html = github_tab(conn)
+
+      assert html =~ "accept"
+      assert html =~ "https://github.com/organizations/Acme/settings/installations/777"
+    end
+
+    test "everything granted", %{conn: conn} do
+      all = Map.merge(@base, @agents)
+      installed_app!(all, all)
+
+      assert github_tab(conn) =~ "All granted"
+    end
+  end
 end
