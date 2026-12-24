@@ -59,6 +59,29 @@ No database migrations. The Elixir libraries stay at v1.1.0.
   and would not move its master first.
   Runbook: `sql-redis-failover.md`, section "Reboot waves (B-47)".
 
+## v1.1.37
+
+No migration. Builder and host have version-only changes.
+
+- **GitHub access through a GitHub App (B-5292).** Settings → GitHub can
+  register this installation's own GitHub App from a manifest and adopt its
+  installation. OpsCenter then uses one-hour installation tokens that belong
+  to the app's installation, not to a person. Nothing changes until an admin
+  sets the app up: existing installs keep their OAuth token. With the app
+  installed, new projects get no per-repository webhook (the app's webhook
+  delivers pushes); deploy keys are unchanged and existing hooks keep working.
+  See `docs/github-app.md`.
+- **A GitHub credential that GitHub refuses is reported everywhere.** The
+  release channel, the head poller, project setup and the Settings check raise
+  `github_token_rejected` (runbook `github-token-rejected.md`), and Settings
+  shows "GitHub refuses the token: reconnect GitHub". Connecting GitHub logs a
+  warning when GitHub hands out an expiring token (a GitHub App with
+  user-token expiry on: 8 hours).
+- Release channel: when GitHub refuses the stored token (401), the tag check
+  retries without it on the public repos and raises a `github_token_rejected`
+  alert (runbook `github-token-rejected.md`) instead of failing silently.
+  (B-41)
+
 ## v1.1.36
 
 No migration. Builder and host should be updated together, as with every
