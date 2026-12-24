@@ -143,7 +143,6 @@ defmodule OpsCenter.Domain.CronControl do
 
     action :resume_cron, :string do
       description "Resume a paused cron from its next slot."
-      # --- set ----------------------------------------------------------------------
       argument :project, :string, allow_nil?: false
       argument :cron, :string, allow_nil?: false
       run fn input, ctx -> set_paused(input.arguments, false, ctx.actor) end
@@ -156,6 +155,8 @@ defmodule OpsCenter.Domain.CronControl do
       authorize_if actor_attribute_equals(:platform_role, :admin)
     end
   end
+
+  # --- set ----------------------------------------------------------------------
 
   defp set_cron(args, actor) do
     with {:ok, p} <- project(args.project),
@@ -240,7 +241,6 @@ defmodule OpsCenter.Domain.CronControl do
     active? =
       p.slug
       |> ContainerBinding.list_for_project!(authorize?: false)
-      # --- read ---------------------------------------------------------------------
       |> Enum.any?(&(&1.env_var_name == env and &1.is_active))
 
     if !active?,
@@ -260,6 +260,8 @@ defmodule OpsCenter.Domain.CronControl do
       end)
     end
   end
+
+  # --- read ---------------------------------------------------------------------
 
   defp list(p) do
     now = DateTime.utc_now()
@@ -295,8 +297,6 @@ defmodule OpsCenter.Domain.CronControl do
     end
   end
 
-  # --- helpers ------------------------------------------------------------------
-
   defp runs(c, limit) do
     case CronRun.for_cron!(c.id, authorize?: false, query: [limit: limit]) do
       [] ->
@@ -317,6 +317,8 @@ defmodule OpsCenter.Domain.CronControl do
         )
     end
   end
+
+  # --- helpers ------------------------------------------------------------------
 
   defp project(slug) do
     case Project |> Ash.Query.filter(slug == ^slug) |> Ash.read_one(authorize?: false) do
