@@ -17,6 +17,7 @@ defmodule OpsCenterWeb.EnvironmentsLive do
   alias OpsCenter.Environments.Checklist
   alias OpsCenter.Environments.GoLive
   alias OpsCenter.Environments.Plan
+  alias OpsCenter.Environments.Promote
   alias OpsCenter.Infrastructure.FirecrackerManager
 
   @impl true
@@ -52,7 +53,10 @@ defmodule OpsCenterWeb.EnvironmentsLive do
       {%{} = test, %{} = live} ->
         other = if current.id == test.id, do: live, else: test
 
-        assign(socket,
+        socket
+        |> assign(live: live, test: test)
+        |> load_promote()
+        |> assign(
           mode: :pair,
           project: current,
           other: other,
@@ -68,6 +72,17 @@ defmodule OpsCenterWeb.EnvironmentsLive do
       {nil, nil} ->
         start_wizard(socket, :go_live, current)
     end
+  end
+
+  # B-5262: what live can be promoted to, what it lacks, what is waiting.
+  defp load_promote(socket) do
+    live = socket.assigns.live
+
+    assign(socket,
+      candidates: Promote.candidates(live),
+      drift: Promote.drift(live),
+      promote_pending: Promote.pending(live.slug)
+    )
   end
 
   defp start_wizard(socket, kind, source) do
@@ -106,6 +121,22 @@ defmodule OpsCenterWeb.EnvironmentsLive do
 
   @impl true
   def handle_event("change", %{"plan" => params}, socket), do: {:noreply, put_plan(socket, from_form(socket, params))}
+
+  def handle_event("promote", %{"hash" => hash}, socket) do
+    case Promote.request(socket.assigns.live, hash, socket.assigns.current_user) do
+      {:ok, _proposal} ->
+        {:noreply,
+         socket
+         |> load_promote()
+         |> put_flash(
+           :info,
+           "Filed for approval. Live moves once a person approves it on /approvals."
+         )}
+
+      {:error, message} ->
+        {:noreply, socket |> load_promote() |> put_flash(:error, message)}
+    end
+  end
 
   def handle_event("submit", %{"plan" => params}, socket) do
     plan = from_form(socket, params)
@@ -184,6 +215,67 @@ defmodule OpsCenterWeb.EnvironmentsLive do
           </li>
         </ul>
         <p :if={@checklist.complete?} class="mt-4 text-success">Everything is in place.</p>
+
+        <h2 class="mt-8 mb-1 text-base font-semibold uppercase tracking-wider">
+          Promote to {@live.slug}
+        </h2>
+        <p class="mb-3 opacity-70">
+          Builds {@test.slug} ran healthily. Promoting an older one rolls live back. Each promote waits for
+          approval on <.link navigate="/approvals" class="underline">/approvals</.link>.
+        </p>
+
+        <div
+          :if={@promote_pending}
+          data-promote-pending
+          class="mb-3 rounded border border-info/40 px-3 py-2"
+        >
+          A promote is {status_text(@promote_pending.status)}: {@promote_pending.proposed_action}
+        </div>
+
+        <div
+          :if={@drift.blocking? or @drift.config_missing != []}
+          data-drift
+          class="mb-3 rounded border border-warning/40 px-3 py-2"
+        >
+          <p :if={@drift.bindings_missing != []} class="text-warning">
+            Secrets {@test.slug} has and {@live.slug} lacks: {Enum.join(@drift.bindings_missing, ", ")}
+          </p>
+          <p :if={@drift.bindings_inactive != []} class="text-warning">
+            Secrets not active on {@live.slug}: {Enum.join(@drift.bindings_inactive, ", ")}
+          </p>
+          <p :if={@drift.config_missing != []} class="opacity-80">
+            Config keys only on {@test.slug}: {Enum.join(@drift.config_missing, ", ")}
+          </p>
+          <p :if={@drift.blocking?} class="mt-1">Set the secrets on live before promoting.</p>
+        </div>
+
+        <p :if={@candidates == []} class="opacity-70">{@test.slug} has not run a build yet.</p>
+        <ul class="space-y-1">
+          <li
+            :for={c <- @candidates}
+            data-candidate={c.hash}
+            class={[
+              "flex items-center gap-3 rounded border px-3 py-2",
+              (c.live? && "border-primary") || "border-base-content/10"
+            ]}
+          >
+            <span class="w-28 shrink-0">{String.slice(c.hash, 0, 12)}</span>
+            <span class="w-24 shrink-0 opacity-80">{c.release_tag ||
+              String.slice(c.source_ref || "", 0, 8)}</span>
+            <span class="opacity-60">ran {Calendar.strftime(c.converged_at, "%Y-%m-%d %H:%M")}</span>
+            <span :if={c.live?} class="ml-auto text-primary">LIVE</span>
+            <button
+              :if={!c.live?}
+              type="button"
+              phx-click="promote"
+              phx-value-hash={c.hash}
+              disabled={@drift.blocking?}
+              class="btn btn-xs btn-primary ml-auto"
+            >
+              Promote
+            </button>
+          </li>
+        </ul>
       </div>
 
       <div :if={@mode in [:go_live, :add_test]}>

@@ -65,7 +65,11 @@ defmodule OpsCenter.ControlPlane.Changes.MirrorArtifactToDependents do
     end
   end
 
-  defp mirror_to(dep, source, artifact) do
+  @doc """
+  B-5262: mirror one artifact to one dependent now (promote to live picks a
+  build test made before the pair was linked). Idempotent.
+  """
+  def mirror_to(dep, source, artifact) do
     case BuildArtifact.for_hash(dep.id, artifact.artifact_hash,
            authorize?: false,
            not_found_error?: false

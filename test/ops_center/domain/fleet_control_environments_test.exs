@@ -79,4 +79,40 @@ defmodule OpsCenter.Domain.FleetControlEnvironmentsTest do
       assert Exception.message(error) =~ "same project"
     end
   end
+
+  describe "promote_to_live" do
+    test "files the approval for test's newest run build; users are refused", %{
+      admin: admin,
+      user: user,
+      server: server
+    } do
+      t = Factory.create!(:project)
+      l = Factory.create!(:project)
+      {:ok, _} = OpsCenter.Environments.link(t.slug, l.slug)
+      hash = String.duplicate("d", 64)
+
+      OpsCenter.Domain.BuildArtifact.create!(
+        %{project_id: t.id, artifact_hash: hash, artifact_kind: :tarball, status: :ready},
+        authorize?: false
+      )
+
+      OpsCenter.Domain.SwapAttempt
+      |> Ash.Changeset.for_create(
+        :start,
+        %{project_id: t.id, server_id: server.id, placement_name: "web", target_version: hash},
+        authorize?: false
+      )
+      |> Ash.create!()
+      |> Ash.Changeset.for_update(:end_attempt, %{outcome: :converged}, authorize?: false)
+      |> Ash.update!()
+
+      assert {:error, %Forbidden{}} = run(:promote_to_live, %{project: l.slug}, user)
+
+      assert {:ok, message} = run(:promote_to_live, %{project: l.slug}, admin)
+      assert message =~ "approval"
+      assert message =~ String.slice(hash, 0, 12)
+
+      assert {:error, _} = run(:promote_to_live, %{project: t.slug}, admin)
+    end
+  end
 end

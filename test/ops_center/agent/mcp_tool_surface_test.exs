@@ -55,6 +55,7 @@ defmodule OpsCenter.Agent.McpToolSurfaceTest do
     # B-5260: environment / environment_of on both project rows.
     link_environments: "get_project_by_slug",
     unlink_environments: "get_project_by_slug",
+    promote_to_live: "deployment_status",
     provision_project: "get_project_by_slug",
     build_project: "active_builds",
     # B-24: the deploy key shows on build_agent's env (DEPLOY_KEY_<SLUG> fingerprint).
