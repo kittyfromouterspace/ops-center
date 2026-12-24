@@ -37,6 +37,22 @@ defmodule OpsCenterWeb.Api.GitHubWebhookController do
     json(conn, %{status: "pong"})
   end
 
+  # B-5295: the GitHub App's own lifecycle. A removed or suspended
+  # installation of this app is forgotten, and the alert says GitHub access is
+  # gone, instead of token mints failing later.
+  defp handle_event(conn, "installation", %{"action" => action, "installation" => %{"id" => id}})
+       when action in ["deleted", "suspend"] do
+    if OpsCenter.Infrastructure.GitHubApp.forget_installation(id) do
+      json(conn, %{status: "installation_removed"})
+    else
+      json(conn, %{status: "ignored", reason: "not this app's installation"})
+    end
+  end
+
+  defp handle_event(conn, event, _params) when event in ["installation", "installation_repositories"] do
+    json(conn, %{status: "acknowledged"})
+  end
+
   defp handle_event(conn, event, _params) do
     json(conn, %{status: "ignored", reason: "unhandled event: #{event}"})
   end

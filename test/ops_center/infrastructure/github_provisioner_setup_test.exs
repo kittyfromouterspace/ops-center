@@ -309,6 +309,31 @@ defmodule OpsCenter.Infrastructure.GitHubProvisionerSetupTest do
     refute Enum.any?(state(gh).requests, fn {_, path, _} -> String.contains?(path, "/hooks") end)
   end
 
+  describe "with the GitHub App delivering pushes (B-5295)" do
+    setup do
+      :ok = Secret.set_secret("github", "app_webhook_secret", "app-wh", "test", authorize?: false)
+      :ok = Secret.set_secret("github", "app_installation_id", "777", "test", authorize?: false)
+      :ok
+    end
+
+    test "no per-repo hook is made, and the result says so", %{gh: gh, project: project} do
+      connect!()
+      assert {:ok, result} = GitHubProvisioner.setup(project)
+      assert result.webhook == :app
+
+      refute Enum.any?(state(gh).requests, fn {_, path, _} -> String.contains?(path, "/hooks") end)
+    end
+
+    test "webhook: true still makes one", %{gh: gh, project: project} do
+      connect!()
+      assert {:ok, %{webhook: {:created, _}}} = GitHubProvisioner.setup(project, webhook: true)
+
+      assert Enum.any?(state(gh).requests, fn {m, path, _} ->
+               m == "POST" and String.ends_with?(path, "/hooks")
+             end)
+    end
+  end
+
   test "a failed vault write is an error, and the next run recovers", %{gh: gh, project: project} do
     connect!()
     failing = fn _svc, _key, _val, _desc, _opts -> {:error, :vault_down} end

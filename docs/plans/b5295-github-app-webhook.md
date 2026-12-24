@@ -41,3 +41,19 @@ intent for the same commit and the build queue deduplicates by source ref.
   changes nothing.
 - Provisioner: in app mode setup reports `webhook: :app` and makes no hook
   request; `webhook: true` still creates one.
+
+## Decisions during the build
+
+- "The app delivers pushes" means the app's webhook secret and its
+  installation id are both stored (`GitHubApp.delivers_pushes?/0`); it needs
+  no token, so the decision costs no GitHub request.
+- An explicit `webhook:` choice always wins: `webhook: false` still reports
+  `:skipped`, `webhook: true` still makes the hook. Only the default changes
+  to `:app`. `setup_github`'s `webhook` argument lost its `default: true` so
+  that the default can be decided by `setup/2`; its summary reads "delivered
+  by the GitHub App (no per-repo hook)".
+- `installation` with `deleted` or `suspend` for the stored installation
+  forgets it and raises `github_token_rejected` with source `installation`.
+  `unsuspend`, `new_permissions_accepted` and `installation_repositories` are
+  acknowledged only; a reinstall is adopted through Settings or the setup
+  redirect.

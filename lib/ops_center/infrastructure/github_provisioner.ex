@@ -10,6 +10,7 @@ defmodule OpsCenter.Infrastructure.GitHubProvisioner do
   alias OpsCenter.Domain.ContainerBinding
   alias OpsCenter.Domain.Project
   alias OpsCenter.Domain.Secret
+  alias OpsCenter.Infrastructure.GitHubApp
   alias OpsCenter.Infrastructure.GitHubClient
   alias OpsCenter.Infrastructure.GitHubToken
 
@@ -102,7 +103,10 @@ defmodule OpsCenter.Infrastructure.GitHubProvisioner do
   def setup(project, opts \\ []) do
     rotate? = Keyword.get(opts, :rotate_key, false)
     prune? = Keyword.get(opts, :prune_previous, false)
-    webhook? = Keyword.get(opts, :webhook, true)
+    # B-5295: the GitHub App's webhook delivers pushes for every repo it is
+    # installed on, so a per-repo hook is only made when asked for.
+    app_hook? = GitHubApp.delivers_pushes?()
+    webhook? = Keyword.get(opts, :webhook, not app_hook?)
     # Test seam: the vault write (Secret.set_secret/5).
     store = Keyword.get(opts, :store_fun, &Secret.set_secret/5)
 
@@ -114,6 +118,12 @@ defmodule OpsCenter.Infrastructure.GitHubProvisioner do
          {:ok, hooks} <-
            maybe_ensure_webhook(webhook?, token, project, owner_repo, rotate?, prune?, store) do
       binding = ensure_build_agent_binding(project.slug)
+
+      hooks =
+        if app_hook? and not Keyword.has_key?(opts, :webhook),
+          do: %{hooks | webhook: :app},
+          else: hooks
+
       webhook = hooks.webhook
 
       Logger.info(

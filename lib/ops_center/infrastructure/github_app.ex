@@ -130,6 +130,38 @@ defmodule OpsCenter.Infrastructure.GitHubApp do
     end
   end
 
+  @doc """
+  B-5295: whether the app's webhook delivers pushes (installed, with its
+  webhook secret stored), so per-repo hooks are not needed.
+  """
+  @spec delivers_pushes?() :: boolean()
+  def delivers_pushes? do
+    match?({:ok, _}, load("app_webhook_secret")) and match?({:ok, _}, load("app_installation_id"))
+  end
+
+  @doc """
+  B-5295: GitHub reported installation `id` removed or suspended. When it is the
+  stored one, forget it and raise `github_token_rejected` (source
+  `installation`). Returns whether it was ours.
+  """
+  @spec forget_installation(integer() | String.t()) :: boolean()
+  def forget_installation(id) do
+    case load("app_installation_id") do
+      {:ok, stored} when is_binary(stored) ->
+        if String.trim(stored) == to_string(id) do
+          forget(["app_installation_id", "app_account"])
+          GitHubToken.rejected(:installation, 401)
+          Logger.warning("GitHub App installation #{id} was removed on GitHub; forgotten")
+          true
+        else
+          false
+        end
+
+      _ ->
+        false
+    end
+  end
+
   @doc "What Settings shows about the app (no secret), or nil without one."
   @spec info() :: map() | nil
   def info do
