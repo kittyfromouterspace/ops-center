@@ -1,13 +1,18 @@
 defmodule OpsCenter.Environments.RefreshDb do
   @moduledoc """
   B-5264: the database primitives a refresh of test from live needs. The
-  MariaDB implementation is `OpsCenter.Infrastructure.MariaDBRefresh`; tests
+  MariaDB implementation is `OpsCenter.Infrastructure.MariaDBRefresh`, the
+  Postgres one `OpsCenter.Infrastructure.PostgresRefresh` (B-5302); tests
   use a fake, so the refresh's order, refusals and cleanup are checked
   without a server.
 
-  Every function takes a data-host name (as in `MariaDBAdmin.hosts/0`) and
-  validated database identifiers.
+  Every function takes a data-host name (a MariaDB host as in
+  `MariaDBAdmin.hosts/0`, or the Patroni leader's host) and validated
+  database identifiers.
   """
+
+  @doc "The SQL dialect `Anonymise.Sql` and `Anonymise.Verify` write for this driver (B-5302)."
+  @callback dialect() :: :mysql | :postgres
 
   @doc "Where to dump live from: a replica when there is one, else its home host."
   @callback source_server(live :: map()) :: {:ok, String.t()} | {:error, term()}
@@ -41,7 +46,11 @@ defmodule OpsCenter.Environments.RefreshDb do
   @callback counts(server :: String.t(), db :: String.t(), queries :: [map()]) ::
               {:ok, [%{label: String.t(), n: non_neg_integer()}]} | {:error, term()}
 
-  @doc "In one RENAME TABLE: target's tables to `old` (created), scratch's tables into target."
+  @doc """
+  Replace target's data with scratch's, keeping target's under `old`:
+  MariaDB moves the tables in one RENAME TABLE, Postgres renames the
+  databases (B-5302).
+  """
   @callback swap(
               server :: String.t(),
               target :: String.t(),

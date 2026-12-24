@@ -60,7 +60,9 @@ test project, so a new column without a rule shows up next to the build that
 added it. The classifier errs towards flagging; a false positive costs one
 `keep` line.
 
-MySQL/MariaDB databases are covered first; Postgres follows.
+MySQL/MariaDB and Postgres databases are covered (Postgres: B-5302). On
+Postgres the schema is read from the `public` schema; tables in other
+schemas are refused by the refresh.
 
 ## Refreshing test from live
 
@@ -68,10 +70,14 @@ On the environments page of a linked pair (`/missions/<slug>/environments`),
 or with the MCP tool `refresh_test_from_live`, a fleet operator files a
 refresh. Nothing happens until a person approves it on /approvals. Then:
 
-1. Live's database is dumped (`mariadb-dump --single-transaction`), from a
-   replica when one is running and caught up.
+1. Live's database is dumped. MySQL/MariaDB: `mariadb-dump
+   --single-transaction`, from a replica when one is running and caught up.
+   Postgres: `pg_dump -Fc --no-owner --no-privileges`, run as `postgres` on
+   the Patroni leader over SSH, into a 0600 file under the postgres home; the
+   dump never leaves that host.
 2. The dump is loaded into a scratch database (`<test db>__refresh_<n>`) on
-   test's data host. No app user has access to it.
+   test's data host (Postgres: `pg_restore --exit-on-error`, then the file is
+   removed). No app user has access to it.
 3. Coverage is checked again against the schema just loaded, and the rules
    are applied: truncates first, then the updates in one transaction. Fake
    values come from a keyed hash with a fresh random key for each refresh,
@@ -79,11 +85,19 @@ refresh. Nothing happens until a person approves it on /approvals. Then:
 4. Checks run on the result: no email-like column may hold an address
    outside `example.invalid`, and no kept personal or free-text column may
    hold email-shaped values. Only counts leave the database.
-5. One `RENAME TABLE` swaps the anonymised tables into test's database.
+5. The swap. MySQL/MariaDB: one `RENAME TABLE` moves the anonymised tables
+   into test's database. Postgres: the scratch database and every object in
+   its `public` schema are handed to the owner of test's database; then
+   test stops taking connections, its sessions are ended, and both databases
+   are renamed in one transaction (test → `<test db>__old_<n>`, scratch →
+   test). The app reconnects by itself after a short blip. A failed rename
+   lets connections back into test, which keeps its data.
 6. Test's migrations are requested and one test VM is recycled, so a test
    that is ahead of live migrates the refreshed data.
-7. The old tables, the scratch database and the dump are dropped.
+7. The old tables (Postgres: the old database), the scratch database and
+   the dump are dropped.
 
 Any failure before the swap drops the scratch database, and test keeps its
 data. Views, routines, triggers and events in live's database are refused
-for now. The refresh's writes replicate like any other write.
+for now; on Postgres so are materialized views, event triggers, tables
+outside `public` and large objects. Live and test must run the same engine. The refresh's writes replicate like any other write.

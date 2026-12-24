@@ -23,6 +23,9 @@ defmodule OpsCenter.Infrastructure.MariaDBRefresh do
   @timeout 600_000
 
   @impl true
+  def dialect, do: :mysql
+
+  @impl true
   def home_server(project), do: DatabaseProvisioner.home_server(project, MariaDBAdmin.writable_hosts())
 
   # A replica that is running and caught up is the source, so live's

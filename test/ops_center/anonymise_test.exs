@@ -56,12 +56,19 @@ defmodule OpsCenter.AnonymiseTest do
              Anonymise.coverage_for(p, schema: schema(@cols))
   end
 
+  test "B-5302: a Postgres project is covered like a MySQL one" do
+    p = project!(%{stack: :phoenix})
+    runs!(p, "version: 1\ntables:\n  users:\n    email: fake_email\n")
+
+    pg_cols = [
+      %{table: "users", column: "id", data_type: "int8"},
+      %{table: "users", column: "email", data_type: "varchar"}
+    ]
+
+    assert {:ok, %{coverage: %{ok?: true}}} = Anonymise.coverage_for(p, schema: schema(pg_cols))
+  end
+
   test "each missing piece has its own answer" do
-    assert {:error, :not_mariadb, msg} =
-             Anonymise.coverage_for(project!(%{stack: :phoenix}), schema: schema(@cols))
-
-    assert msg =~ "MySQL/MariaDB"
-
     assert {:error, :no_version, _} = Anonymise.coverage_for(project!(), schema: schema(@cols))
 
     p = project!()
