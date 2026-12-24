@@ -131,6 +131,9 @@ config :ops_center, :start_topology_address_cache, false
 # processes at once. The tagged message and loading flags are identical.
 config :ops_center, :tab_load_inline, true
 
+# B-46: tests call OpsCenter.BackgroundProcesses.Sync.run/1 directly with a fake host.
+config :ops_center, background_process_sync_on_change: false
+
 config :ops_center,
   token_signing_secret: System.get_env("TOKEN_SIGNING_SECRET") || "test-only-insecure-token-signing-secret",
   oauth2_issuer_url: "http://localhost:4002",

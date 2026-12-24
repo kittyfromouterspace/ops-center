@@ -33,14 +33,24 @@
 # Logs: OpsCenter sets LOG_CHANNEL=opscenter; the runtime defines that
 # channel (UDP syslog to the host, which forwards to VictoriaLogs).
 #
-# Background work (delete what the app does not use): Fusebox supervises
-# only /run/app.pid, so the restart loops below keep workers alive.
+# Queue workers, Horizon and Reverb are NOT started here. Declare them as
+# background processes in OpsCenter (set_process, docs/background-processes.md):
+# the guest supervisor runs, restarts and gracefully stops them, and OpsCenter
+# shows their state and alerts when they are down or flapping. For example:
+#   set_process(project: "example_app", name: "horizon", stop_seconds: 90,
+#     argv: ["vendor/bin/opscenter-runtime-exec", "php", "artisan", "horizon"])
+# Put opscenter-runtime-exec first in argv when the process needs the bundle's
+# secrets. No horizon:terminate or queue:restart is needed on deploy: new
+# versions start in new VMs.
 #
-# The scheduler is not started here. Declare it as one command cron in
+# The scheduler is not started here either. Declare it as one command cron in
 # OpsCenter (docs/crons.md): `php artisan schedule:run` every minute,
 # timeout_s 120, overlap allow. The control plane then runs it in exactly
 # one VM, so `->onOneServer()` is unnecessary (harmless); long tasks still
 # want `->withoutOverlapping()`, which needs CACHE_STORE=redis.
+#
+# The heartbeat and metrics loops below stay in the shim: they are part of
+# the app's runtime contract, not app work.
 
 load_env() {
   set -a; [ -f /etc/app.env ] && . /etc/app.env; set +a
@@ -76,7 +86,6 @@ case "$1" in
     cd /opt/app
     php-fpm --nodaemonize --fpm-config /opt/app/php-fpm.conf &
     echo $! > /run/app-fpm.pid
-    keep_running /run/app-horizon.pid php artisan horizon
     keep_running /run/app-heartbeat.pid php artisan opscenter:heartbeat --interval=60
     keep_running /run/app-metrics.pid php artisan opscenter:metrics --interval=60
     nginx -c /opt/app/nginx.conf -g 'daemon off;' &
@@ -85,12 +94,11 @@ case "$1" in
   stop)
     load_env
     [ -f /run/app.pid ] && kill $(cat /run/app.pid) 2>/dev/null
-    # End the loops first so nothing restarts them; horizon:terminate then
-    # lets Horizon finish its current jobs.
-    for f in /run/app-horizon.pid /run/app-heartbeat.pid /run/app-metrics.pid; do
+    # Background processes were already stopped by the host (procsup
+    # stop-all) before this runs. End the loops first so nothing restarts them.
+    for f in /run/app-heartbeat.pid /run/app-metrics.pid; do
       [ -f "$f" ] && kill $(cat "$f") 2>/dev/null
     done
-    (cd /opt/app && timeout 60 php artisan horizon:terminate) 2>/dev/null
     pkill -f 'artisan (opscenter:heartbeat|opscenter:metrics)' 2>/dev/null
     sleep 2
     [ -f /run/app-fpm.pid ] && kill $(cat /run/app-fpm.pid) 2>/dev/null

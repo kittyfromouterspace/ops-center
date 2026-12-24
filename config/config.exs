@@ -114,6 +114,8 @@ config :ops_center, Oban,
        # B-21: project crons — due slots become CronRunner jobs (queue :crons).
        # Leader-inserted like every entry here, so crons move with leadership.
        {"*/1 * * * *", OpsCenter.Jobs.CronTick},
+       # B-46: declared background processes -> guest supervisors (leader only)
+       {"*/1 * * * *", OpsCenter.BackgroundProcesses.Sync},
        # B-21: CronRun retention, 30 days.
        {"45 4 * * *", OpsCenter.Jobs.CronRunPruner},
        # B-2483: sustained host-metric anomalies (EWMA/MAD vs the 6 h baseline)

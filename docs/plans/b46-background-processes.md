@@ -86,16 +86,19 @@ bundle with the boot token. The docs show this.
 
 ### Reporting
 
-`Fusebox.ProcessPump` (new, 30 s) reads the state files of every VM that has a
-spec (one SSH `cat` per VM) and POSTs them to core
-`/api/internal/process_state` (internal API, the host's token, the heartbeat's
-primary/fallback endpoints). Core keeps the latest row per (project, server,
-process) in `BackgroundProcessState`: desired and running instances, restarts,
-failed, last exit, flapping, spec hash, reported_at.
+Changed while building: core PULLS the state in the same pass that delivers
+specs, instead of a host-side pump posting to a new internal endpoint. One
+path (the reconciler's existing RPC), no new internal-API surface or token
+scope, and an older host agent answers `undef`, which core records as
+`host_lacks_process_support`. `BackgroundProcesses.Sync` calls
+`Fusebox.ControlPlane.process_state(slug, vm_name)` (one SSH `cat` per VM)
+and keeps the latest row per (project, server, process) in
+`BackgroundProcessState`: desired and running instances, restarts, failed,
+last exit, flapping, spec hash, reported_at, degraded_since, error.
 
 ### Delivery and reconciliation
 
-Core owns the desired state; `BackgroundProcesses.Sync` (Oban, every 30 s,
+Core owns the desired state; `BackgroundProcesses.Sync` (Oban, every minute,
 leader only, and right after any `set/delete/restart`) computes the spec for
 each (project, server) with a serving replica and calls
 `Fusebox.ControlPlane.apply_processes(slug, spec)` over the existing RPC

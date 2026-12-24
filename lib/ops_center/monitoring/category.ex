@@ -51,6 +51,9 @@ defmodule OpsCenter.Monitoring.Category do
     cron_overrun: :application,
     cron_no_replica: :availability,
     cron_checkin_late: :availability,
+    # B-46: a worker that is down is availability; one that crash-loops is the app's code.
+    background_process_down: :availability,
+    background_process_flapping: :application,
 
     # --- deploy: getting the desired version/config onto running VMs
     stuck_deployment: :deploy,

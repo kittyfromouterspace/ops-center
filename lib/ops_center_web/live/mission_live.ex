@@ -19,6 +19,7 @@ defmodule OpsCenterWeb.MissionLive do
 
   import OpsCenterWeb.TrafficComponents, only: [traffic_panel: 1]
 
+  alias Ash.Error.Forbidden
   alias OpsCenter.Accounts.User
   alias OpsCenter.Agent.ProjectWebhook
   alias OpsCenter.Ash.SafeRead
@@ -61,6 +62,7 @@ defmodule OpsCenterWeb.MissionLive do
     {"DATABASE", :database},
     {"DOMAINS", :domains},
     {"CRONS", :crons},
+    {"PROCESSES", :processes},
     {"TRAFFIC", :traffic},
     {"METRICS", :metrics},
     {"LOGS", :logs},
@@ -231,6 +233,9 @@ defmodule OpsCenterWeb.MissionLive do
 
   # B-21: the CRONS tab is a LiveComponent that reads its own rows.
   defp maybe_load_tab(socket, :crons), do: socket
+
+  # B-46: the PROCESSES tab is a LiveComponent that reads its own rows.
+  defp maybe_load_tab(socket, :processes), do: socket
 
   defp maybe_load_tab(socket, :database) do
     if connected?(socket) and !socket.assigns.database_loaded do
@@ -1646,6 +1651,16 @@ defmodule OpsCenterWeb.MissionLive do
       <.live_component
         module={OpsCenterWeb.MissionLive.CronsComponent}
         id="crons"
+        project={@project}
+        current_user={@current_user}
+        admin?={@current_user && @current_user.platform_role == :admin}
+      />
+    </div>
+
+    <div :if={@active_tab == :processes}>
+      <.live_component
+        module={OpsCenterWeb.MissionLive.ProcessesComponent}
+        id="processes"
         project={@project}
         current_user={@current_user}
         admin?={@current_user && @current_user.platform_role == :admin}

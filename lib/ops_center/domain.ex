@@ -30,6 +30,7 @@ defmodule OpsCenter.Domain do
   alias OpsCenter.Domain.McpToolCall
   alias OpsCenter.Domain.Metric
   alias OpsCenter.Domain.OptimizationMissionFile
+  alias OpsCenter.Domain.ProcessControl
   alias OpsCenter.Domain.Project
   alias OpsCenter.Domain.ProjectNodeStatus
   alias OpsCenter.Domain.ProjectQuery
@@ -283,6 +284,28 @@ defmodule OpsCenter.Domain do
 
     tool :resume_cron, CronControl, :resume_cron,
       description: "Resume a paused project cron from its next slot. Args: project, cron. Verify with `list_crons`."
+
+    # B-46: declared background processes
+    tool :list_processes, ProcessControl, :list_processes,
+      description:
+        "List a project's declared background processes (queue workers, Horizon, websocket servers, any long-running worker): argv, instances per replica, all/one replicas, and per server the latest state from the guest supervisor: running/declared, restarts, failures, flapping, last exit code. Process output is never collected. Args: project."
+
+    tool :set_process, ProcessControl, :set_process,
+      description:
+        "Create or update a background process by name. Give argv as a LIST (never a shell string; no shell runs it) or queue_worker (Laravel queue:work fields: connection, queue, backoff, sleep, rest, timeout, tries, memory, max_time, max_jobs, force, wrapper). The guest supervisor runs it `processes` times per replica (replicas all) or on one replica fleet-wide (replicas one), restarts it, and counts a run as failed only when it exits non-zero or within start_seconds (a clean exit after --max-time is normal). On stop it sends stop_signal and waits stop_seconds before SIGKILL; stop_seconds must exceed the longest job. Optional fields keep their value on update. Defaults: working_dir /opt/app, processes 1, replicas all, start_seconds 1, stop_seconds 30, stop_signal TERM, run_user = the app's user (root refused). Args: project, name, argv | queue_worker, run_user, working_dir, processes, replicas, start_seconds, stop_seconds, stop_signal, paused. Verify with `list_processes`."
+
+    tool :delete_process, ProcessControl, :delete_process,
+      description: "Delete a background process; replicas stop it gracefully within a minute. Args: project, process."
+
+    tool :restart_process, ProcessControl, :restart_process,
+      description:
+        "Restart a background process gracefully on every replica that runs it (stop_signal, stop_seconds, then start). Not needed after a deploy: new VMs start fresh. Args: project, process."
+
+    tool :pause_process, ProcessControl, :pause_process,
+      description: "Stop a background process on every replica, gracefully, until resume_process. Args: project, process."
+
+    tool :resume_process, ProcessControl, :resume_process,
+      description: "Start a paused background process again. Args: project, process."
 
     tool :get_env, FleetControl, :get_env,
       description:
@@ -688,7 +711,10 @@ defmodule OpsCenter.Domain do
     resource OpsCenter.Domain.PublicEndpointStatus
     resource OpsCenter.Domain.Cron
     resource OpsCenter.Domain.CronRun
+    resource OpsCenter.Domain.BackgroundProcess
+    resource OpsCenter.Domain.BackgroundProcessState
     resource CronControl
+    resource ProcessControl
     resource OpsCenter.Domain.CertificateStatus
     resource OpsCenter.Domain.MonitoringDispatchState
     resource LogFinding

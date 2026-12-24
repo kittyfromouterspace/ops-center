@@ -152,16 +152,20 @@ same integration as the Elixir one.
   stacks a non-zero exit stops the start
 - `GET /health` on the project port (or heartbeat health strategy for
   portless workers)
-- Background processes (queue workers, schedulers) are started by
-  `daemon` and kept alive by the shim itself: Fusebox supervises only
-  `/run/app.pid`. Every replica runs them, so work that must happen
-  once needs a lock in a shared store. The Laravel reference shim shows
-  Horizon in a restart loop. Its scheduler is not in the shim: declare one
-  command cron, `php artisan schedule:run` every minute (`timeout_s: 120`,
-  `overlap: allow`; see docs/crons.md), and the control plane runs it in
-  exactly one VM. `onOneServer()` is then unnecessary but harmless;
-  `withoutOverlapping()` still needs a shared cache (`CACHE_STORE=redis`),
-  because consecutive runs can land on different VMs.
+- Background processes (queue workers, Horizon, websocket servers) are
+  declared in OpsCenter, not started by the shim: see
+  [background-processes.md](background-processes.md) (B-46). The guest
+  supervisor runs each `argv`, restarts it, stops it gracefully with
+  its own signal and grace before the app's `stop`, and reports its
+  state; `replicas: one` runs it on exactly one replica. The shim's
+  `daemon` starts only the HTTP-facing service and its runtime loops
+  (heartbeat, metrics). The Laravel scheduler is not a background
+  process: declare one command cron, `php artisan schedule:run` every
+  minute (`timeout_s: 120`, `overlap: allow`; see docs/crons.md), and the
+  control plane runs it in exactly one VM. `onOneServer()` is then
+  unnecessary but harmless; `withoutOverlapping()` still needs a shared
+  cache (`CACHE_STORE=redis`), because consecutive runs can land on
+  different VMs.
 
 Reference shims live in
 `infrastructure/firecracker_image/files/shim-examples/`. Fusebox image

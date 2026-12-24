@@ -96,7 +96,13 @@ defmodule OpsCenter.Domain.OperatorAction do
                     :cron_delete,
                     :cron_pause,
                     :cron_resume,
-                    :cron_run_now
+                    :cron_run_now,
+                    # B-46: background processes
+                    :process_set,
+                    :process_delete,
+                    :process_restart,
+                    :process_pause,
+                    :process_resume
                   ]
 
       allow_nil? false

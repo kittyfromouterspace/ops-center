@@ -77,6 +77,20 @@ No database migrations. The Elixir libraries stay at v1.1.0.
     Declare one `php artisan schedule:run` command cron (every minute,
     `timeout_s: 120`, `overlap: allow`) and remove `schedule:work` from the
     app's own shim in the same release, or both schedulers run.
+- **Background processes (B-46).** Migration `b46_background_processes`:
+  two new tables (`background_processes`, `background_process_states`),
+  additive.
+  - Upgrade core and the host agent together. Until a host runs the new
+    agent, core records its processes as `host_lacks_process_support`
+    (visible in `list_processes` and on the PROCESSES tab, and raised by
+    `background_process_down` once its shadow period ends) and changes
+    nothing on that host.
+  - Apps that start workers in their shim (restart loops for Horizon or
+    `queue:work`): declare them with `set_process`, then remove the loops from
+    the shim in the same app release, or the workers run twice. See
+    `docs/background-processes.md`. A VM stop now also stops declared
+    processes gracefully (stop_signal, stop_seconds, then SIGKILL) before the
+    app's own stop.
 - **Reboot waves and MySQL/Redis (B-47).**
   - **Upgrade ops-center-host together with core, before the next reboot
     wave.** A wave now asks every host agent for its MySQL and Redis state
