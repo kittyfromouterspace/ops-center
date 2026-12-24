@@ -8,7 +8,11 @@ defmodule OpsCenter.Ticketing.Footer do
   one, so every synced ticket grew a footer per refresh.
   """
 
-  @footer ~r/\s*-{3}[ \t]*\r?\nOpsCenter B-\d+(?: · superseded by [^\n]+)?\s*\z/u
+  # Tolerant of what the Jira editor makes of the rule we send (B-48): a
+  # longer rule, horizontal whitespace including NBSP (`\h`), blank lines
+  # between the rule and the footer line, CRLF. Anchored at the end, so a
+  # body that only mentions a B-number keeps it.
+  @footer ~r/\s*-{3,}\h*(?:\r?\n\h*)+OpsCenter B-\d+(?: · superseded by [^\r\n]+)?\s*\z/u
 
   @doc "The outbound body: the ticket body plus the footer."
   @spec render(map()) :: String.t()

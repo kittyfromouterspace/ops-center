@@ -247,6 +247,11 @@ defmodule OpsCenter.Ticketing.Providers.Jira do
   def adf_to_text(text) when is_binary(text), do: text
   def adf_to_text(_), do: nil
 
+  # The Jira editor stores a line break inside a paragraph as a hardBreak node,
+  # and a divider as a rule node (B-48).
+  defp adf_node_text(%{"type" => "hardBreak"}), do: "\n"
+  defp adf_node_text(%{"type" => "rule"}), do: "---"
+
   defp adf_node_text(%{"content" => content}) when is_list(content) do
     Enum.map_join(content, "", &adf_node_text/1)
   end
