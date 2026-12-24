@@ -72,3 +72,27 @@ anonymisation. This adds Postgres, the second half of the B-5259 decision
 
 - Postgres schemas other than `public` (refused when a table lives elsewhere).
 - Large objects (`pg_largeobject`): refused like views.
+
+## Decisions during the build
+
+- **The key is set with `SET anon.key = '…'`.** The first version wrapped
+  `set_config` in `SELECT FROM (…) WHERE false` to keep the key out of
+  psql's output; the integration test showed Postgres folds the constant
+  `WHERE false` and never sets it. `SET` prints nothing and is evaluated.
+- **The old database stays closed to connections** (`ALLOW_CONNECTIONS
+  false` travels with the rename) until it is dropped, so no app reaches it
+  by accident. Recovering from it means allowing connections by hand.
+- **`Anonymise` no longer gates on the engine.** `db_engine_of/1` only knows
+  MariaDB and Postgres, both supported now; the `:not_mariadb` reason is
+  gone. Instead `Refresh.execute/3` refuses a pair whose engines differ.
+- **Ownership goes to test's database owner**, read from `pg_database`
+  (`datdba`), and must be a plain identifier. Sequences owned by a column
+  move with their table; standalone enums, domains and range types move too.
+  If test's database had the default ACL, `CONNECT` goes back to PUBLIC on
+  the new one; a custom ACL is not copied (the scratch database had PUBLIC
+  revoked).
+- **`citext` and `xml` count as free text** in the classifier, next to
+  `text`, `json` and `jsonb`.
+- **An integration test** (`postgres_refresh_integration_test.exs`, tag
+  `:integration`, excluded by default) runs the whole driver against the
+  local test cluster with a local runner instead of SSH.

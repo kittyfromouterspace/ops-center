@@ -29,7 +29,7 @@ defmodule OpsCenter.Anonymise.Classifier do
 
   @personal_phrases ~w(id_card identity_card national_id codice_fiscale)
 
-  @free_text_types ~w(text tinytext mediumtext longtext json jsonb)
+  @free_text_types ~w(text tinytext mediumtext longtext json jsonb citext xml)
 
   @type kind :: :special | :personal | :free_text | :other
 

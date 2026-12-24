@@ -6,7 +6,7 @@ defmodule OpsCenter.Anonymise do
   `coverage_for/2` takes the rules of the build the project runs (the
   builder reports `.opscenter/anonymise.yml` with each build, and a mirrored
   build carries them to live) and checks them against the project's
-  database schema. MySQL/MariaDB first; Postgres follows.
+  database schema: MySQL/MariaDB (B-5263) and Postgres (B-5302).
   """
 
   alias OpsCenter.Anonymise.Coverage
@@ -16,10 +16,11 @@ defmodule OpsCenter.Anonymise do
   alias OpsCenter.Domain.ProjectIntent
   alias OpsCenter.Infrastructure.DatabaseProvisioner
   alias OpsCenter.Infrastructure.MariaDBAdmin
+  alias OpsCenter.Infrastructure.PostgresRefresh
 
   require Ash.Query
 
-  @type reason :: :not_mariadb | :no_version | :no_rules | :invalid_rules | :schema
+  @type reason :: :no_version | :no_rules | :invalid_rules | :schema
 
   @doc """
   `{:ok, %{coverage, rules, version, digest}}`, or `{:error, reason, message}`
@@ -30,7 +31,7 @@ defmodule OpsCenter.Anonymise do
     read_schema =
       Keyword.get_lazy(opts, :schema, fn ->
         # Test seam: the mission page tests swap the live schema reader.
-        Application.get_env(:ops_center, :anonymise_schema_reader, &mariadb_schema/1)
+        Application.get_env(:ops_center, :anonymise_schema_reader, &live_schema/1)
       end)
 
     with {:ok, running} <- running_rules(project),
@@ -45,18 +46,11 @@ defmodule OpsCenter.Anonymise do
   """
   @spec running_rules(map()) :: {:ok, map()} | {:error, reason(), String.t()}
   def running_rules(project) do
-    with :ok <- mariadb?(project),
-         {:ok, version} <- running_version(project),
+    with {:ok, version} <- running_version(project),
          {:ok, text} <- rules_text(project, version),
          {:ok, rules} <- parse(text) do
       {:ok, %{rules: rules, version: version, digest: Rules.digest(text)}}
     end
-  end
-
-  defp mariadb?(project) do
-    if EnvBuilder.db_engine_of(project) == :mariadb,
-      do: :ok,
-      else: {:error, :not_mariadb, "anonymisation covers MySQL/MariaDB databases so far; Postgres follows"}
   end
 
   defp running_version(project) do
@@ -102,11 +96,20 @@ defmodule OpsCenter.Anonymise do
     end
   end
 
-  # The project's database on its home data host (as provisioned).
-  defp mariadb_schema(project) do
-    with name when is_binary(name) <- project.database_name || {:error, :no_database_name},
-         {:ok, server} <- DatabaseProvisioner.home_server(project, MariaDBAdmin.writable_hosts()) do
-      MariaDBAdmin.columns(server, name)
+  # The project's database: on its home data host (as provisioned) for
+  # MySQL/MariaDB, on the Patroni leader for Postgres.
+  defp live_schema(project) do
+    with name when is_binary(name) <- project.database_name || {:error, :no_database_name} do
+      case EnvBuilder.db_engine_of(project) do
+        :mariadb ->
+          with {:ok, server} <-
+                 DatabaseProvisioner.home_server(project, MariaDBAdmin.writable_hosts()),
+               do: MariaDBAdmin.columns(server, name)
+
+        :postgresql ->
+          with {:ok, server} <- PostgresRefresh.home_server(project),
+               do: PostgresRefresh.columns(server, name)
+      end
     end
   end
 end

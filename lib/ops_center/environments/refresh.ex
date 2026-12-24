@@ -7,17 +7,21 @@ defmodule OpsCenter.Environments.Refresh do
 
     * `request/2` files one approval-only `refresh_test_from_live` proposal
       (authored by Ops Center, requester recorded, as for go live). Refused
-      up front when the pair isn't linked, isn't MySQL/MariaDB, shares one
-      database, or the rules of live's build don't cover live's schema.
+      up front when the pair isn't linked, shares one database, or the rules
+      of live's build don't cover live's schema.
     * `apply_approved/1` runs each proposal a **person** approved.
     * `execute/3`, fail closed at every step:
+      0. pick the driver by engine (`MariaDBRefresh`, or `PostgresRefresh`
+         over SSH on the Patroni leader, B-5302); live and test must match;
       1. refuse views, routines, triggers and events (not swapped yet);
-      2. dump live (from a replica when there is one) to a 0600 temp file;
+      2. dump live (MariaDB: from a replica when there is one) to a 0600
+         file (Postgres: on the leader, never leaving it);
       3. load it into `<test db>__refresh_<n>` on test's data host;
       4. check coverage again against the schema just loaded, plan the SQL;
       5. apply it with a fresh random key, never stored;
       6. verify (no real address left, nothing email-shaped kept);
-      7. swap the tables in one RENAME TABLE;
+      7. swap: the tables in one RENAME TABLE (MariaDB), or rename the
+         databases after ending test's sessions (Postgres);
       8. request test's migrations and recycle one test VM;
       9. drop the old tables, the scratch database and the dump.
       Any failure before the swap drops the scratch database; test keeps
@@ -30,10 +34,13 @@ defmodule OpsCenter.Environments.Refresh do
   alias OpsCenter.Anonymise.Coverage
   alias OpsCenter.Anonymise.Sql
   alias OpsCenter.Anonymise.Verify
+  alias OpsCenter.ControlPlane.EnvBuilder
   alias OpsCenter.Domain.AgentActionProposal
   alias OpsCenter.Domain.Project
+  # --- request -----------------------------------------------------------------
   alias OpsCenter.Domain.ProjectIntent
   alias OpsCenter.Infrastructure.MariaDBRefresh
+  alias OpsCenter.Infrastructure.PostgresRefresh
 
   require Ash.Query
   require Logger
@@ -41,8 +48,6 @@ defmodule OpsCenter.Environments.Refresh do
   @tool "refresh_test_from_live"
   @trigger_type "environments"
   @db_name ~r/\A[A-Za-z0-9_]{1,40}\z/
-
-  # --- request -----------------------------------------------------------------
 
   @doc "File a refresh of `project`'s test environment (either side of the pair)."
   @spec request(map(), map()) :: {:ok, AgentActionProposal.t()} | {:error, String.t()}
@@ -121,6 +126,7 @@ defmodule OpsCenter.Environments.Refresh do
       not valid_db?(test.database_name) or not valid_db?(live.database_name) ->
         {:error, "both projects need a database name of letters, digits and _ (max 40)"}
 
+      # --- apply -------------------------------------------------------------------
       test.database_name == live.database_name ->
         {:error, "#{test.slug} and #{live.slug} use the same database; a refresh would overwrite live"}
 
@@ -144,8 +150,6 @@ defmodule OpsCenter.Environments.Refresh do
     names = for x <- c.uncovered ++ c.refused, do: "#{x.table}.#{x.column}"
     {:error, "anonymisation rules don't cover: #{Enum.join(names, ", ")}"}
   end
-
-  # --- apply -------------------------------------------------------------------
 
   @doc "Run every refresh a person approved."
   @spec apply_approved(keyword()) :: :ok
@@ -195,13 +199,14 @@ defmodule OpsCenter.Environments.Refresh do
   @doc "Run the refresh now (the approval was checked by the caller)."
   @spec execute(map(), map(), keyword()) :: {:ok, String.t()} | {:error, String.t()}
   def execute(test, live, opts \\ []) do
-    db = Keyword.get(opts, :db, MariaDBRefresh)
+    db = Keyword.get_lazy(opts, :db, fn -> driver_for(test) end)
     n = System.unique_integer([:positive])
     scratch = "#{test.database_name}__refresh_#{n}"
     old = "#{test.database_name}__old_#{n}"
     path = Path.join(System.tmp_dir!(), "opscenter_refresh_#{n}.sql")
 
-    with {:ok, rules} <- running_rules(live),
+    with :ok <- same_engine(test, live),
+         {:ok, rules} <- running_rules(live),
          {:ok, src} <- live |> db.source_server() |> named("source host"),
          {:ok, dst} <- test |> db.home_server() |> named("test's data host"),
          :ok <- no_unsupported(db, src, live.database_name),
@@ -234,10 +239,11 @@ defmodule OpsCenter.Environments.Refresh do
            _ = File.rm(path),
            {:ok, columns} <- dst |> db.columns(scratch) |> named("schema"),
            coverage = Coverage.check(columns, rules.rules),
-           {:ok, plan} <- plan(coverage),
+           {:ok, plan} <- plan(coverage, db.dialect()),
            key = 16 |> :crypto.strong_rand_bytes() |> Base.encode16(case: :lower),
            :ok <- dst |> db.apply(scratch, key, plan) |> named("anonymise"),
-           {:ok, counts} <- dst |> db.counts(scratch, Verify.queries(coverage)) |> named("verify"),
+           {:ok, counts} <-
+             dst |> db.counts(scratch, Verify.queries(coverage, db.dialect())) |> named("verify"),
            :ok <- verified(counts) do
         on_verified.(length(plan.updates) + length(plan.truncates))
       end
@@ -266,8 +272,27 @@ defmodule OpsCenter.Environments.Refresh do
     end
   end
 
-  defp plan(coverage) do
-    case Sql.plan(coverage) do
+  @doc "The refresh driver for a project's database engine (B-5302)."
+  @spec driver_for(map()) :: module()
+  def driver_for(project) do
+    case EnvBuilder.db_engine_of(project) do
+      :mariadb -> MariaDBRefresh
+      :postgresql -> PostgresRefresh
+    end
+  end
+
+  defp same_engine(test, live) do
+    case {EnvBuilder.db_engine_of(test), EnvBuilder.db_engine_of(live)} do
+      {same, same} ->
+        :ok
+
+      {t, l} ->
+        {:error, "test runs #{t} and live runs #{l}; a refresh needs the same database engine"}
+    end
+  end
+
+  defp plan(coverage, dialect) do
+    case Sql.plan(coverage, dialect) do
       {:ok, plan} -> {:ok, plan}
       {:error, errors} -> {:error, "anonymisation refused: " <> Enum.join(errors, "; ")}
     end
@@ -283,6 +308,7 @@ defmodule OpsCenter.Environments.Refresh do
     end
   end
 
+  # --- helpers -----------------------------------------------------------------
   # sobelow_skip ["Traversal.FileModule"]
   #
   # The dump path is System.tmp_dir!/0 plus a System.unique_integer/1; no
@@ -323,8 +349,6 @@ defmodule OpsCenter.Environments.Refresh do
   defp named(:ok, _what), do: :ok
   defp named({:ok, _} = ok, _what), do: ok
   defp named({:error, reason}, what), do: {:error, "#{what} failed: #{inspect(reason)}"}
-
-  # --- helpers -----------------------------------------------------------------
 
   defp supersede_pending(test) do
     AgentActionProposal

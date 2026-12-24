@@ -3,7 +3,8 @@ defmodule OpsCenter.Environments.RefreshTest do
   B-5264: refresh test from live through anonymisation. The database work
   goes through a driver (`OpsCenter.Environments.RefreshDb`); here a fake
   records every call, so the order, the refusals and the cleanup are pinned
-  without a MariaDB server.
+  without a database server. B-5302: the driver follows the engine, and the
+  plan is written in the driver's dialect.
   """
   use OpsCenter.DataCase, async: false
 
@@ -15,6 +16,7 @@ defmodule OpsCenter.Environments.RefreshTest do
   alias OpsCenter.Environments
   alias OpsCenter.Environments.Refresh
   alias OpsCenter.Factory
+  alias OpsCenter.Infrastructure.PostgresRefresh
 
   require Ash.Query
 
@@ -42,6 +44,9 @@ defmodule OpsCenter.Environments.RefreshTest do
     def calls, do: Agent.get(__MODULE__, &Enum.reverse(&1.calls))
     defp record(call), do: Agent.update(__MODULE__, &%{&1 | calls: [call | &1.calls]})
     defp script(key, default), do: Agent.get(__MODULE__, &Map.get(&1.script, key, default))
+
+    @impl true
+    def dialect, do: script(:dialect, :mysql)
 
     @impl true
     def source_server(_live), do: {:ok, "replica-host"}
@@ -310,6 +315,46 @@ defmodule OpsCenter.Environments.RefreshTest do
       assert {:error, msg} = Refresh.execute(reload(t), reload(l), opts())
       assert msg =~ "trigger users_bi"
       assert Enum.map(FakeDb.calls(), &elem(&1, 0)) == [:unsupported_objects]
+    end
+  end
+
+  describe "B-5302: Postgres" do
+    test "the driver follows the project's engine" do
+      assert Refresh.driver_for(%{stack: :laravel, config: %{}}) ==
+               OpsCenter.Infrastructure.MariaDBRefresh
+
+      assert Refresh.driver_for(%{stack: :phoenix, config: %{}}) ==
+               PostgresRefresh
+
+      assert Refresh.driver_for(%{stack: :laravel, config: %{"db_engine" => "postgresql"}}) ==
+               PostgresRefresh
+    end
+
+    test "the plan and the checks are written in the driver's dialect", %{test_env: t, live: l} do
+      {:ok, _} = FakeDb.start(%{columns: @cols, dialect: :postgres})
+
+      assert {:ok, _} = Refresh.execute(reload(t), reload(l), opts())
+
+      {:apply, _, _, _, plan} = Enum.find(FakeDb.calls(), &(elem(&1, 0) == :apply))
+      assert plan.truncates == [~s(TRUNCATE TABLE "sessions")]
+      assert [{update, []}] = plan.updates
+      assert update =~ "current_setting('anon.key')"
+    end
+
+    test "live and test on different engines are refused before anything runs", %{
+      test_env: t,
+      live: l
+    } do
+      {:ok, _} = FakeDb.start(%{columns: @cols})
+
+      l
+      |> reload()
+      |> Ash.Changeset.for_update(:update, %{config: %{"db_engine" => "postgresql"}}, authorize?: false)
+      |> Ash.update!()
+
+      assert {:error, msg} = Refresh.execute(reload(t), reload(l), opts())
+      assert msg =~ "engine"
+      assert FakeDb.calls() == []
     end
   end
 

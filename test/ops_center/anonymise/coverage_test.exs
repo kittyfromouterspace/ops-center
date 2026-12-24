@@ -33,6 +33,9 @@ defmodule OpsCenter.Anonymise.CoverageTest do
       assert Classifier.classify(col("posts", "body", "text")) == :free_text
       assert Classifier.classify(col("posts", "meta", "json")) == :free_text
       assert Classifier.classify(col("posts", "excerpt", "longtext")) == :free_text
+      # B-5302: Postgres udt names
+      assert Classifier.classify(col("posts", "summary", "citext")) == :free_text
+      assert Classifier.classify(col("posts", "attrs", "jsonb")) == :free_text
 
       for {name, type} <- [
             {"id", "bigint"},
