@@ -44,6 +44,19 @@ No database migrations. The Elixir libraries stay at v1.1.0.
   It needs a builder from v1.1.10 or later: an older builder ignores
   `verify_tag`, and the channel refuses its builds as unverified.
 
+## Next release: reboot waves and MySQL/Redis (B-47)
+
+- **Upgrade ops-center-host together with core, before the next reboot
+  wave.** A wave now asks every host agent for its MySQL and Redis state
+  (`Fusebox.DbCheck`). It refuses with `host_agent_outdated` while any host
+  runs an older agent, also on fleets without MySQL Group Replication or Redis
+  Sentinel. The release channel rolls the host agent out first, so a normal
+  rollout needs nothing extra.
+- On fleets with a MySQL group or Sentinel, the `dbcheck` role must run again
+  (`opscenter-dbcheck` gains its loopback listener for the host agent). Until
+  it has, waves refuse at the fence (the agent reports `not_running`).
+  Runbook: `sql-redis-failover.md`, section "Reboot waves (B-47)".
+
 ## v1.1.36
 
 No migration. Builder and host should be updated together, as with every
