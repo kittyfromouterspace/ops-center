@@ -94,5 +94,5 @@ anonymisation. This adds Postgres, the second half of the B-5259 decision
 - **`citext` and `xml` count as free text** in the classifier, next to
   `text`, `json` and `jsonb`.
 - **An integration test** (`postgres_refresh_integration_test.exs`, tag
-  `:integration`, excluded by default) runs the whole driver against the
+  `:external_containers`, excluded by default like the MariaDB one) runs the whole driver against the
   local test cluster with a local runner instead of SSH.

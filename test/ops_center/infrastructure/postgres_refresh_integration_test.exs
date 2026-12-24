@@ -7,7 +7,8 @@ defmodule OpsCenter.Infrastructure.PostgresRefreshIntegrationTest do
   and the rename swap all meet a real Postgres.
 
   Needs a superuser connection (the test repo's) and the client tools on
-  PATH. Run with `mix test --include integration <this file>`.
+  PATH (excluded by default like the MariaDB one). Run with
+  `mix test --include external_containers <this file>`.
   """
   use ExUnit.Case, async: false
 
@@ -17,7 +18,7 @@ defmodule OpsCenter.Infrastructure.PostgresRefreshIntegrationTest do
   alias OpsCenter.Anonymise.Verify
   alias OpsCenter.Infrastructure.PostgresRefresh, as: PG
 
-  @moduletag :integration
+  @moduletag :external_containers
 
   @live "b5302it_live"
   @test "b5302it_test"
