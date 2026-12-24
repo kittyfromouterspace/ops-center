@@ -296,10 +296,10 @@ defmodule OpsCenter.Domain.Cron do
     end
 
     attribute :last_slot_at, :utc_datetime_usec do
-    allow_nil? true
-    public? true
-    description "Scheduler cursor: the newest slot the tick acted on."
-  end
+      allow_nil? true
+      public? true
+      description "Scheduler cursor: the newest slot the tick acted on."
+    end
 
     create_timestamp :inserted_at
     update_timestamp :updated_at

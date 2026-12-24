@@ -44,9 +44,14 @@ defmodule OpsCenter.Domain.Validations.CronKind do
     case kind do
       :checkin ->
         cond do
-          not is_nil(path) -> {:error, field: :path, message: "a check-in cron has no path"}
-          not is_nil(command) -> {:error, field: :command, message: "a check-in cron has no command"}
-          true -> :ok
+          not is_nil(path) ->
+            {:error, field: :path, message: "a check-in cron has no path"}
+
+          not is_nil(command) ->
+            {:error, field: :command, message: "a check-in cron has no command"}
+
+          true ->
+            :ok
         end
 
       :command ->

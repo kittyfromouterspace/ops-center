@@ -89,7 +89,8 @@ defmodule OpsCenter.Domain.CronControl do
 
       argument :kind, :string,
         constraints: [match: ~r/\A(http|checkin|command)\z/],
-        description: "http (default): OpsCenter calls path on a replica. checkin: the app runs the job and reports it. command: a declared argv runs in the VM."
+        description:
+          "http (default): OpsCenter calls path on a replica. checkin: the app runs the job and reports it. command: a declared argv runs in the VM."
 
       argument :grace_s, :integer,
         description: "kind checkin: seconds after a slot a success may arrive before CronCheckinLate (default 900)."
@@ -188,7 +189,8 @@ defmodule OpsCenter.Domain.CronControl do
          attrs = attrs(args, existing),
          :ok <- path_given(attrs),
          :ok <- edge_deniable(attrs) do
-      audited(p, :cron_set, "cron #{args.name}: #{args.schedule} #{target(attrs)}", actor, fn ->case Cron.upsert(
+      audited(p, :cron_set, "cron #{args.name}: #{args.schedule} #{target(attrs)}", actor, fn ->
+        case Cron.upsert(
                Map.merge(%{project_id: p.id, name: args.name, schedule: args.schedule}, attrs),
                authorize?: false
              ) do
@@ -221,7 +223,7 @@ defmodule OpsCenter.Domain.CronControl do
   defp path_given(%{path: path}) when is_binary(path) and path != "", do: :ok
 
   defp path_given(_attrs),
-    do: {:error, "set_cron refused: an http cron needs a path (or set kind: \"checkin\" or \"command\")"}
+    do: {:error, ~s{set_cron refused: an http cron needs a path (or set kind: "checkin" or "command")}}
 
   defp runnable(%{kind: :checkin, name: name}),
     do: {:error, "cron #{name} is a check-in cron: the app runs it and OpsCenter only watches its check-ins"}
@@ -281,6 +283,7 @@ defmodule OpsCenter.Domain.CronControl do
   # What a cron runs, for messages: "POST /path", "command php artisan …" or
   # "check-in, grace 900s,".
   defp target(%{kind: :checkin} = c), do: "check-in, grace #{Map.get(c, :grace_s) || 900}s,"
+
   defp target(%{kind: :command, command: argv}) when is_list(argv), do: "command " <> Enum.join(argv, " ")
 
   defp target(%{kind: :command}), do: "command"
@@ -371,8 +374,10 @@ defmodule OpsCenter.Domain.CronControl do
       [] ->
         "#{p.slug}: no crons. Add one with set_cron."
 
-      crons ->lines =
-          Enum.map(crons, fn c ->last =
+      crons ->
+        lines =
+          Enum.map(crons, fn c ->
+            last =
               case CronRun.for_cron!(c.id, authorize?: false, query: [limit: 1]) do
                 [r | _] -> "last #{r.status} at #{fmt(r.slot_at)}"
                 [] -> "never run"
@@ -397,7 +402,6 @@ defmodule OpsCenter.Domain.CronControl do
         Enum.join(["#{p.slug}: #{length(crons)} cron(s)" | lines], "\n")
     end
   end
-
 
   defp runs(c, limit) do
     case CronRun.for_cron!(c.id, authorize?: false, query: [limit: limit]) do
