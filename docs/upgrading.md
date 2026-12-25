@@ -44,7 +44,10 @@ No database migrations. The Elixir libraries stay at v1.1.0.
   It needs a builder from v1.1.10 or later: an older builder ignores
   `verify_tag`, and the channel refuses its builds as unverified.
 
-## Next release
+## v1.1.42
+
+Upgrade core, ops-center-host and ops-center-builder together (the release
+channel does this). No database migrations. Builder changes only its version.
 
 - **Logs and alerts know the environment (B-64).**
   - Test projects and linked live projects get `OPS_CENTER_ENVIRONMENT`
@@ -73,6 +76,14 @@ No database migrations. The Elixir libraries stay at v1.1.0.
   - Per-environment thresholds are a config hook, empty by default:
     `config :ops_center, OpsCenter.Monitoring.EnvironmentPolicy, thresholds:
     %{test: %{error_rate_min_count: 50, log_silence_min_daily_lines: 500}}`.
+- **A sidecar mounted at the run user's HOME is chowned (ops-center-host, B-18).**
+  With `APP_RUN_USER` set, the launch shim used to skip a writable path
+  whose top directory the run user already owned, even when files below it
+  were root's (for example, a disk written while the app still ran as root).
+  It now also chowns the path when any direct child is not the run user's,
+  and leaves a fully owned path alone, so later boots don't walk it.
+  It takes effect on each VM's next recreate (a restart in place doesn't
+  run the shim).
 
 ## v1.1.41
 
