@@ -117,8 +117,23 @@ defmodule OpsCenter.Domain.FleetControlRenameTest do
     assert reload(p).name == "Owner Named"
   end
 
-  test "a non-admin non-owner is refused and the name stays", %{stranger: stranger, project: p} do
+  # A non-member can't read the project, so it reads as missing (no slug leak).
+  test "a non-admin non-member is refused and the name stays", %{stranger: stranger, project: p} do
     assert {:error, error} = run(%{project: "example_app", name: "Hijacked"}, stranger)
+    assert Exception.message(error) =~ "no project"
+    assert reload(p).name == "Example App"
+    assert audit_rows(p) == []
+  end
+
+  test "a member who is not the owner is forbidden and the name stays", %{
+    stranger: viewer,
+    project: p
+  } do
+    ProjectMembership.add_member!(%{project_id: p.id, user_id: viewer.id, role: :viewer},
+      authorize?: false
+    )
+
+    assert {:error, error} = run(%{project: "example_app", name: "Hijacked"}, viewer)
     assert %Forbidden{} = Ash.Error.to_error_class(error)
     assert reload(p).name == "Example App"
     assert audit_rows(p) == []
