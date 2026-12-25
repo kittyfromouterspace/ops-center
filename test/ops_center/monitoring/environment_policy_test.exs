@@ -29,6 +29,28 @@ defmodule OpsCenter.Monitoring.EnvironmentPolicyTest do
     end
   end
 
+  # B-64 (owner 2026-12-25): a total outage of a test project still pages.
+  describe "outage exception" do
+    test "cap_route/3 leaves an outage alert's :page alone on test" do
+      assert EnvironmentPolicy.cap_route(:page, :test, :all_replicas_down) == :page
+      assert EnvironmentPolicy.cap_route(:page, :test, "all_replicas_down") == :page
+      assert EnvironmentPolicy.cap_route(:page, :test, :vm_oom_killed) == :notify
+    end
+
+    test "max_route/2 pages for a test situation that contains an outage alert" do
+      assert EnvironmentPolicy.max_route([:test], [
+               "alert_type:all_replicas_down",
+               "server:server5"
+             ]) == :page
+
+      assert EnvironmentPolicy.max_route([:test], ["alert_type:vm_oom_killed"]) == :notify
+    end
+
+    test "the outage kinds are named" do
+      assert EnvironmentPolicy.outage_alert_types() == ["all_replicas_down"]
+    end
+  end
+
   describe "max_route/1" do
     test ":notify only when every environment is test" do
       assert EnvironmentPolicy.max_route([:test]) == :notify
@@ -119,6 +141,25 @@ defmodule OpsCenter.Monitoring.EnvironmentPolicyTest do
       # Severity stays what the rule said; only the routing is capped.
       assert alert.severity == :critical
       assert OpsCenter.Agent.DiscordNotifier.alert_tier(alert) == :notify
+    end
+
+    test "a test project's total outage (all replicas down) still pages" do
+      project = Factory.create!(:project, %{environment: :test})
+
+      :ok =
+        Monitoring.dispatch_findings([
+          %Finding{
+            rule_module: OpsCenter.Monitoring.Rules.AllReplicasDown,
+            scope_key: project.slug,
+            severity: :critical,
+            message: "all replicas down",
+            project: project.slug
+          }
+        ])
+
+      alert = alert_for(project.slug)
+      assert alert.metadata["tier"] == "page"
+      refute Map.has_key?(alert.metadata, "tier_capped_from")
     end
 
     test "live and unset projects page as before, with no new metadata" do

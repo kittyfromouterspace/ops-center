@@ -77,7 +77,7 @@ defmodule OpsCenter.Insight.SituationNotifierTest do
       :ok
     end
 
-    defp situation!(band, key, projects \\ []) do
+    defp situation!(band, key, projects \\ [], entities \\ ["alert_type:patroni_member_unhealthy", "server:server5"]) do
       now = DateTime.utc_now()
 
       Situation.create!(
@@ -88,7 +88,7 @@ defmodule OpsCenter.Insight.SituationNotifierTest do
           rules: ["single"],
           members: [],
           member_count: 1,
-          entities: ["alert_type:patroni_member_unhealthy", "server:server5"],
+          entities: entities,
           root_entities: ["server:server5"],
           projects: projects,
           blast_radius: 0,
@@ -140,6 +140,21 @@ defmodule OpsCenter.Insight.SituationNotifierTest do
 
       assert kinds[test_key] == :notify
       assert kinds[mixed_key] == :page
+    end
+
+    test "B-64: a P1 total outage of a test project still pages" do
+      t = OpsCenter.Factory.create!(:project, %{environment: :test})
+      key = "k-test-outage-#{System.unique_integer([:positive])}"
+      situation!("P1", key, [t.slug], ["alert_type:all_replicas_down", "project:#{t.slug}"])
+
+      SituationNotifier.run()
+
+      kinds =
+        SituationNotification
+        |> Ash.read!(authorize?: false)
+        |> Map.new(&{&1.situation_key, &1.kind})
+
+      assert kinds[key] == :page
     end
 
     test ":off writes nothing" do
