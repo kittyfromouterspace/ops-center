@@ -101,4 +101,77 @@ defmodule OpsCenter.Domain.FleetControlResourcesTest do
     assert {:error, error} = run(%{project: "nope", cpu_units: 2}, admin)
     assert Exception.message(error) =~ "nope"
   end
+
+  describe "sidecar_path (B-18)" do
+    test "sets a zvol path and reports old -> new", %{admin: admin} do
+      assert {:ok, msg} =
+               run(%{project: "addon_app", sidecar_path: "/dev/zvol/rpool/agent/home"}, admin)
+
+      assert msg =~ "sidecar_path none -> /dev/zvol/rpool/agent/home"
+      assert reload("addon_app").sidecar_path == "/dev/zvol/rpool/agent/home"
+    end
+
+    test "none clears it", %{admin: admin} do
+      {:ok, _} = run(%{project: "addon_app", sidecar_path: "/dev/zvol/rpool/agent/home"}, admin)
+      assert {:ok, msg} = run(%{project: "addon_app", sidecar_path: "none"}, admin)
+      assert msg =~ "sidecar_path /dev/zvol/rpool/agent/home -> none"
+      assert reload("addon_app").sidecar_path == nil
+    end
+
+    test "only host zvols with plain names are accepted", %{admin: admin} do
+      for bad <- [
+            "/dev/sda",
+            "/dev/vdb",
+            "/dev/zvol/",
+            "/dev/zvol/rpool",
+            "/dev/zvol/rpool/../../sda",
+            "/dev/zvol/rpool/a b",
+            "/dev/zvol/rpool/x;rm",
+            "rpool/agent/home"
+          ] do
+        assert {:error, error} = run(%{project: "addon_app", sidecar_path: bad}, admin)
+        assert Exception.message(error) =~ "/dev/zvol/"
+      end
+
+      assert reload("addon_app").sidecar_path == nil
+    end
+
+    test "a path another project holds is refused", %{admin: admin} do
+      Factory.create!(:project, %{slug: "other_app", sidecar_path: "/dev/zvol/rpool/build/cache"})
+
+      assert {:error, error} =
+               run(%{project: "addon_app", sidecar_path: "/dev/zvol/rpool/build/cache"}, admin)
+
+      assert Exception.message(error) =~ "other_app"
+      assert reload("addon_app").sidecar_path == nil
+    end
+
+    test "a path another project's placement holds is refused", %{admin: admin} do
+      other = Factory.create!(:project, %{slug: "placed_app"})
+
+      OpsCenter.Domain.Placement.create!(
+        %{
+          project_id: other.id,
+          server_name: "server1",
+          name: "default",
+          sidecar_path: "/dev/zvol/rpool/scratch/x"
+        },
+        authorize?: false
+      )
+
+      assert {:error, error} =
+               run(%{project: "addon_app", sidecar_path: "/dev/zvol/rpool/scratch/x"}, admin)
+
+      assert Exception.message(error) =~ "placed_app"
+    end
+
+    test "setting the same path again is unchanged", %{admin: admin} do
+      {:ok, _} = run(%{project: "addon_app", sidecar_path: "/dev/zvol/rpool/agent/home"}, admin)
+
+      assert {:ok, msg} =
+               run(%{project: "addon_app", sidecar_path: "/dev/zvol/rpool/agent/home"}, admin)
+
+      assert msg =~ "unchanged"
+    end
+  end
 end

@@ -231,7 +231,7 @@ defmodule OpsCenter.Domain do
     # B-5130: change VM resources without the forbidden raw update_project.
     tool :set_project_resources, FleetControl, :set_project_resources,
       description:
-        "Change a project's VM resources (admin): project, and any of cpu_units (1..32), memory_mb (128..131072), disk_size_mb (512..262144, grow-only). The next VM start or swap uses them. Verify with get_project_by_slug."
+        "Change a project's VM resources (admin): project, and any of cpu_units (1..32), memory_mb (128..131072), disk_size_mb (512..262144, grow-only), sidecar_path (a host /dev/zvol/... device for the VM's /dev/vdb, or none; one project per device). The next VM start or swap uses them. Verify with get_project_by_slug."
 
     tool :provision_project, FleetControl, :provision_project,
       description:

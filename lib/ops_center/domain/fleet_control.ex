@@ -77,6 +77,8 @@ defmodule OpsCenter.Domain.FleetControl do
   @memory_range 128..131_072
   @disk_range 512..262_144
   @resource_fields [:cpu_units, :memory_mb, :disk_size_mb]
+  # B-18: a sidecar is a host zvol with plain path segments, at least pool/name.
+  @sidecar_re ~r{\A/dev/zvol/[A-Za-z0-9_.-]+(/[A-Za-z0-9_.-]+)+\z}
 
   actions do
     action :repin_project, :string do
@@ -533,7 +535,7 @@ defmodule OpsCenter.Domain.FleetControl do
     # --- B-5130: VM resources ------------------------------------------------
 
     action :set_project_resources, :string do
-      description "Change a project's VM resources (B-5130): cpu_units, memory_mb and/or disk_size_mb. Bounded; disk is grow-only (fusebox never shrinks an image). Writes through the same Project update as the settings form, so the next VM start or swap uses the new values. Returns old -> new per field."
+      description "Change a project's VM resources (B-5130): cpu_units, memory_mb, disk_size_mb and/or sidecar_path (B-18). Bounded; disk is grow-only (fusebox never shrinks an image). Writes through the same Project update as the settings form, so the next VM start or swap uses the new values. Returns old -> new per field."
 
       argument :project, :string, allow_nil?: false, description: "Project slug."
 
@@ -543,6 +545,10 @@ defmodule OpsCenter.Domain.FleetControl do
 
       argument :disk_size_mb, :integer,
         description: "Root disk in MB, #{@disk_range.first}..#{@disk_range.last}; may only grow."
+
+      argument :sidecar_path, :string,
+        description:
+          "B-18: host zvol attached as the VM's /dev/vdb (e.g. /dev/zvol/rpool/agent/home), or \"none\" to detach. Refused if another project uses it. The guest mounts it at SIDECAR_MOUNT (set_config_key)."
 
       run fn input, _context -> set_project_resources(input.arguments) end
     end
@@ -554,8 +560,6 @@ defmodule OpsCenter.Domain.FleetControl do
       authorize_if actor_attribute_equals(:platform_role, :admin)
     end
   end
-
-  # --- B-39: host grants -----------------------------------------------------
 
   defp register_host_grant(args, actor) do
     who = if actor, do: Map.get(actor, :email), else: "system"
@@ -579,23 +583,70 @@ defmodule OpsCenter.Domain.FleetControl do
     end
   end
 
-  # --- B-5130: resources ----------------------------------------------------
-
   defp set_project_resources(args) do
     wanted = for f <- @resource_fields, v = Map.get(args, f), not is_nil(v), into: %{}, do: {f, v}
+    sidecar_arg = Map.get(args, :sidecar_path)
 
-    with :ok <- require_some(wanted),
+    with :ok <- require_some(wanted, sidecar_arg),
          {:ok, project} <- fetch_project(args.project),
-         :ok <- check_resources(wanted, project) do
+         :ok <- check_resources(wanted, project),
+         {:ok, wanted} <- check_sidecar(wanted, sidecar_arg, project) do
       changed = Map.reject(wanted, fn {f, v} -> Map.get(project, f) == v end)
       apply_resources(project, changed)
     end
   end
 
-  defp require_some(wanted) when map_size(wanted) == 0,
-    do: {:error, "give at least one of cpu_units, memory_mb, disk_size_mb"}
+  defp require_some(wanted, nil) when map_size(wanted) == 0,
+    do: {:error, "give at least one of cpu_units, memory_mb, disk_size_mb, sidecar_path"}
 
-  defp require_some(_), do: :ok
+  defp require_some(_, _), do: :ok
+
+  # B-18: a sidecar is a host zvol, never another device class, and never one
+  # another project (or another project's placement) already attaches: two VMs
+  # writing one ext4 device corrupt it.
+  defp check_sidecar(wanted, nil, _project), do: {:ok, wanted}
+  defp check_sidecar(wanted, "none", _project), do: {:ok, Map.put(wanted, :sidecar_path, nil)}
+
+  defp check_sidecar(wanted, path, project) do
+    cond do
+      not Regex.match?(@sidecar_re, path) or String.contains?(path, "..") ->
+        {:error, "sidecar_path must be a host zvol like /dev/zvol/<pool>/<name>, or \"none\" (got #{inspect(path)})"}
+
+      holder = sidecar_holder(path, project) ->
+        {:error, "sidecar_path #{path} is already attached to #{holder}; one device serves one project"}
+
+      true ->
+        {:ok, Map.put(wanted, :sidecar_path, path)}
+    end
+  end
+
+  defp sidecar_holder(path, project) do
+    other_project =
+      Project
+      |> Ash.Query.filter(sidecar_path == ^path and id != ^project.id)
+      |> Ash.Query.select([:slug])
+      |> Ash.read!(authorize?: false)
+      |> List.first()
+
+    other_placement =
+      OpsCenter.Domain.Placement
+      |> Ash.Query.filter(sidecar_path == ^path and project_id != ^project.id)
+      |> Ash.Query.load(project: [:slug])
+      |> Ash.read!(authorize?: false)
+      # --- B-39: host grants -----------------------------------------------------
+      |> List.first()
+
+    cond do
+      other_project ->
+        other_project.slug
+
+      other_placement ->
+        "#{other_placement.project.slug} (placement on #{other_placement.server_name})"
+
+      true ->
+        nil
+    end
+  end
 
   defp check_resources(wanted, project) do
     Enum.find_value(@resource_fields, :ok, fn f ->
@@ -607,6 +658,7 @@ defmodule OpsCenter.Domain.FleetControl do
   end
 
   defp resource_error(f, v, current) do
+    # --- B-5130: resources ----------------------------------------------------
     range = resource_range(f)
 
     cond do
@@ -633,9 +685,11 @@ defmodule OpsCenter.Domain.FleetControl do
     |> Ash.update(authorize?: false)
     |> case do
       {:ok, updated} ->
+        fields = @resource_fields ++ [:sidecar_path]
+
         summary =
-          Enum.map_join(@resource_fields -- (@resource_fields -- Map.keys(changed)), ", ", fn f ->
-            "#{f} #{Map.get(project, f)} -> #{Map.get(updated, f)}"
+          Enum.map_join(fields -- (fields -- Map.keys(changed)), ", ", fn f ->
+            "#{f} #{shown(Map.get(project, f))} -> #{shown(Map.get(updated, f))}"
           end)
 
         Logger.info("set_project_resources #{project.slug}: #{summary}")
@@ -646,7 +700,8 @@ defmodule OpsCenter.Domain.FleetControl do
     end
   end
 
-  # --- repin ----------------------------------------------------------------
+  defp shown(nil), do: "none"
+  defp shown(v), do: v
 
   defp repin_project(slug, version) do
     with {:ok, project} <- fetch_project(slug),
@@ -717,6 +772,7 @@ defmodule OpsCenter.Domain.FleetControl do
       |> Ash.update()
       |> case do
         {:ok, _} ->
+          # --- repin ----------------------------------------------------------------
           {:ok,
            "#{slug} role #{role_name} #{if pinned, do: "PINNED — it will not be recreated by a deploy until unpinned", else: "unpinned — it resumes tracking on the next reconcile"}"}
 
@@ -801,8 +857,6 @@ defmodule OpsCenter.Domain.FleetControl do
     end
   end
 
-  # --- recycle --------------------------------------------------------------
-
   @doc """
   B-1609: the recycle mechanism, callable from the fenced agent path
   (`OpsCenter.Maintenance.VmRecycle`) without re-entering the admin-gated action.
@@ -876,6 +930,7 @@ defmodule OpsCenter.Domain.FleetControl do
 
   def continuity_fence(_project, _server, _placement_name, true, _now), do: :ok
 
+  # --- recycle --------------------------------------------------------------
   def continuity_fence(project, server, placement_name, false, now) do
     replicas = placement_replicas(project, placement_name)
     {here, elsewhere} = Enum.split_with(replicas, &(&1.server_id == server.id))
@@ -980,10 +1035,6 @@ defmodule OpsCenter.Domain.FleetControl do
     candidates |> Enum.map(&elem(&1, 0)) |> Enum.sort() |> Enum.join(", ")
   end
 
-  # --- lookups --------------------------------------------------------------
-
-  # --- B-24: GitHub setup ---------------------------------------------------
-
   defp setup_github(args) do
     with {:ok, project} <- fetch_project(args.project) do
       # B-5295: no explicit choice leaves it to setup/2 (app webhook or not)
@@ -1046,6 +1097,9 @@ defmodule OpsCenter.Domain.FleetControl do
 
   defp binding_line(:ok), do: nil
 
+  # --- lookups --------------------------------------------------------------
+
+  # --- B-24: GitHub setup ---------------------------------------------------
   defp binding_line(:activated), do: "build agent's deploy-key binding was staged (inactive); it is active now"
 
   defp binding_line({:elsewhere, service, key}),
@@ -1089,10 +1143,6 @@ defmodule OpsCenter.Domain.FleetControl do
   defp short(nil), do: "?"
   defp short(hash) when is_binary(hash), do: String.slice(hash, 0, 12)
 
-  # === B-389: env / config / secret-binding helpers =========================
-
-  # --- regen_env ---
-
   defp regen_env(nil) do
     projects = Ash.read!(Project, authorize?: false)
     Enum.each(projects, &SyncIntent.sync_for_project(&1.id))
@@ -1124,8 +1174,6 @@ defmodule OpsCenter.Domain.FleetControl do
 
   defp reload(project), do: Ash.get!(Project, project.id, authorize?: false)
 
-  # --- Tier 3: plaintext config (with the secret-shaped guard) ---
-
   defp set_config_key(slug, key, value) do
     case secret_shaped(key, value) do
       false ->
@@ -1147,7 +1195,11 @@ defmodule OpsCenter.Domain.FleetControl do
       config = Map.delete(project.config || %{}, key)
       update_project_config(project, config, "delete #{key}")
     end
+
+    # === B-389: env / config / secret-binding helpers =========================
   end
+
+  # --- regen_env ---
 
   defp update_project_config(project, config, label) do
     project
@@ -1180,6 +1232,7 @@ defmodule OpsCenter.Domain.FleetControl do
       via_atom =
         if via in [nil, ""], do: (existing && existing.via) || :bundle, else: parse_via(via)
 
+      # --- Tier 3: plaintext config (with the secret-shaped guard) ---
       via = Atom.to_string(via_atom)
 
       attrs = %{
@@ -1252,8 +1305,6 @@ defmodule OpsCenter.Domain.FleetControl do
     end
   end
 
-  # --- set_secret: stage the wiring + return UI guidance (NO value ever) ---
-
   defp stage_secret(slug, env_key, service, key, via, purpose) do
     with {:ok, _project} <- fetch_project(slug) do
       value_set? = secret_value_fingerprint(service, key) != nil
@@ -1301,14 +1352,14 @@ defmodule OpsCenter.Domain.FleetControl do
     """)
   end
 
-  # --- get_env: render the effective surface (secrets fingerprinted) ---
-
   defp get_env(slug, _server) do
     with {:ok, project} <- fetch_project(slug) do
       # B-2018: Tier 3 is plaintext by contract, but a secret misfiled there
       # before the set_config_key guard must still never reach a transcript.
       config = SecretShape.redact_config(project.config)
       bindings = list_bindings(slug)
+
+      # --- set_secret: stage the wiring + return UI guidance (NO value ever) ---
 
       config_lines =
         config
@@ -1355,9 +1406,9 @@ defmodule OpsCenter.Domain.FleetControl do
       nil -> "VALUE NOT SET"
       fp -> fp
     end
-  end
 
-  # --- shared ---
+    # --- get_env: render the effective surface (secrets fingerprinted) ---
+  end
 
   defp parse_via("env_file"), do: :env_file
   defp parse_via(_), do: :bundle
@@ -1385,8 +1436,6 @@ defmodule OpsCenter.Domain.FleetControl do
     end
   end
 
-  # --- B-5108: add / provision / build a tenant project ---------------------
-
   @stacks ~w(phoenix otp laravel php_plain nextjs flask static)
 
   defp add_project(args) do
@@ -1412,6 +1461,7 @@ defmodule OpsCenter.Domain.FleetControl do
             environment: environment,
             app_environment_name: args[:app_environment_name]
           },
+          # --- shared ---
           fn {_k, v} -> is_nil(v) end
         )
 
@@ -1434,9 +1484,8 @@ defmodule OpsCenter.Domain.FleetControl do
   defp check_environment("test"), do: {:ok, :test}
   defp check_environment("live"), do: {:ok, :live}
 
+  # --- B-5108: add / provision / build a tenant project ---------------------
   defp check_environment(other), do: {:error, "unknown environment #{inspect(other)}; one of: test, live"}
-
-  # --- B-5260: test/live environments ----------------------------------------
 
   defp link_environments(%{test: test, live: live}) do
     case Environments.link(test, live) do
@@ -1485,6 +1534,7 @@ defmodule OpsCenter.Domain.FleetControl do
           project
           |> Ash.Changeset.for_update(:update, attrs, authorize?: false)
           |> Ash.update()
+          # --- B-5260: test/live environments ----------------------------------------
           |> case do
             {:ok, p} ->
               # B-26: the edge's noindex follows the stage at once, not at the next tick.
