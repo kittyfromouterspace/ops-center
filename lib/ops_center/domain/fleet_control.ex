@@ -572,11 +572,12 @@ defmodule OpsCenter.Domain.FleetControl do
   end
 
   policies do
-    # B-67: rename_project is for a project's owner too. It writes through
+    # B-67: rename_project is for a project's owner too: a platform admin or
+    # an owner/admin member of the named project. The write then goes through
     # Project :rename with the caller as actor, so the Project update policy
-    # (platform admin, or owner/admin member) makes the decision there.
+    # checks it again.
     bypass action(:rename_project) do
-      authorize_if actor_present()
+      authorize_if OpsCenter.Access.Checks.ProjectManagerArg
     end
 
     policy always() do

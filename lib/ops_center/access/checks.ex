@@ -94,6 +94,41 @@ defmodule OpsCenter.Access.Checks do
     defp safe_filter?(_), do: false
   end
 
+  defmodule ProjectManagerArg do
+    @moduledoc """
+    B-67: the actor manages the project the action names: a platform admin,
+    or a member with role `owner` or `admin` (the Project update policy and
+    the mission page's `can_manage`). Without a named project it is false, so
+    an operator write tool gated by it still refuses a plain user when the
+    tool list is built (AshAi checks with an empty input): such a tool is
+    listed only for admins; owners use the mission page.
+    """
+    use SimpleCheck
+
+    require Ash.Query
+
+    @impl true
+    def describe(_), do: "actor is a platform admin or an owner/admin member of the named project"
+
+    @impl true
+    def match?(actor, %{subject: %Ash.ActionInput{arguments: args}}, _) do
+      manager?(actor, Map.get(args, :project))
+    end
+
+    def match?(_, _, _), do: false
+
+    defp manager?(%{platform_role: :admin}, _slug), do: true
+
+    defp manager?(%{id: actor_id}, slug) when is_binary(actor_id) and is_binary(slug) and slug != "" do
+      OpsCenter.Domain.ProjectMembership
+      |> Ash.Query.filter(user_id == ^actor_id and project.slug == ^slug and role in [:owner, :admin])
+      # authz: this IS the authorization decision, over the actor's own memberships
+      |> Ash.exists?(authorize?: false)
+    end
+
+    defp manager?(_actor, _slug), do: false
+  end
+
   defmodule ChangingAnyAttribute do
     @moduledoc "True when the changeset changes ANY of `attributes` (Ash's built-in needs all)."
     use SimpleCheck

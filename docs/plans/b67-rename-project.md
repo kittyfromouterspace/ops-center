@@ -19,18 +19,22 @@ settings form has no name field. A wrong or outdated name stays forever.
    `project`, `name`):
    - trims `name`; refuses empty input and anything over the maximum, with
      a message that names the limit;
-   - finds the project with the caller's read rights (an unreadable project
-     reads as "no project", so slugs don't leak), then writes through
-     `Project :rename` with the caller as actor: a non-admin non-owner is
-     refused there;
+   - the action policy (`Access.Checks.ProjectManagerArg`) allows a
+     platform admin or an owner/admin member of the named project; anyone
+     else gets `Forbidden` before any read, for a real and a missing slug
+     alike (no slug leak). The write then goes through `Project :rename`
+     with the caller as actor, so the Project policy checks it again;
    - an unchanged name returns "name unchanged" and writes nothing;
    - writes a typed `OperatorAction` row (`project_renamed`, reason
      `name "old" -> "new"`, outcome) and a log line, like the audited
      FleetControl actions (`set_project_environment`);
    - returns a short confirmation: `<slug>: name "old" -> "new"`.
    - The FleetControl resource policy stays admin-only for every other
-     action; `rename_project` bypasses it with `actor_present()`, because
-     `Project :rename` makes the owner decision.
+     action; `rename_project` bypasses it only through `ProjectManagerArg`.
+     That check is false without a named project, so the operator-write
+     authz contract (every tool in that list refuses a plain user) holds,
+     and AshAi lists the tool only for admin keys (it checks with an empty
+     input). Owners rename from the mission page.
 4. **`Agent.Policy`**: `rename_project` joins `@operator_write_mcp_tools`
    next to `set_project_resources` (exposed on `/mcp`, classified `:write`).
 5. **Mission page**: the settings edit form (shown only when `can_manage`)
@@ -46,8 +50,8 @@ Changing the slug (it names databases, bridges, env and log streams).
 - rename changes only `name`; every other project field is unchanged;
 - the intent's `desired_config_hash` (a sentinel value) and `updated_at` are
   unchanged, so `SyncIntent` did not run;
-- an owner member may rename; a non-admin non-owner is refused and the name
-  stays;
+- an owner member may rename; a non-member (real or missing slug) and a
+  viewer member are forbidden and the name stays;
 - empty, blank-only and too-long names are refused; leading and trailing
   blanks are trimmed;
 - an `OperatorAction` `project_renamed` row records the change;

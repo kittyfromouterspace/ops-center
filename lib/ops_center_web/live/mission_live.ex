@@ -1064,6 +1064,7 @@ defmodule OpsCenterWeb.MissionLive do
       |> Ash.ActionInput.for_action(:rename_project, %{project: project.slug, name: name}, actor: user)
       |> Ash.run_action()
       |> case do
+        # authz: re-read of the row the actor was just allowed to rename
         {:ok, _message} -> {:ok, Ash.get!(Project, project.id, authorize?: false)}
         {:error, error} -> {:error, rename_error_message(error)}
       end

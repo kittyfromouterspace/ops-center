@@ -48,7 +48,8 @@ No database migrations. The Elixir libraries stay at v1.1.0.
 
 - **Rename a project (B-67).** New MCP tool `rename_project` (arguments
   `project`, `name`) and a Name field in the mission settings form. A
-  platform admin or the project's owner may use them. Only the display name
+  platform admin or the project's owner may use them (over MCP the tool is
+  listed for admin keys; owners use the form). Only the display name
   changes: the config hash stays, nothing restarts or reconciles. Names are
   trimmed and at most 100 characters; each rename writes an `OperatorAction`
   row (`project_renamed`). No database migrations.
