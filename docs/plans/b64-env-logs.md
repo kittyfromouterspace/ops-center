@@ -163,7 +163,10 @@ Wired in:
    default 100) and `ErrorRateSpike` (`:error_rate_min_count` 10,
    `:error_rate_spike_multiplier` 5.0), looked up per slug/service.
 
-Test projects still show on the board and still notify; they never page.
+Test projects still show on the board and still notify; they page only
+for a total outage (owner, 2026-12-25): an `all_replicas_down` alert keeps
+its `:page` route, and a situation containing one
+(`alert_type:all_replicas_down` in its entities) may page.
 
 ## Tests (written first)
 

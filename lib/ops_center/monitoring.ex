@@ -609,9 +609,9 @@ defmodule OpsCenter.Monitoring do
     service_name = service_name(f.rule_module, f.scope_key)
     attributed = attribute(f, service_name, existing, attribution)
     rule_tier = rule_tier(f.rule_module, shadow)
-    # B-64: a test environment's alert never pages (EnvironmentPolicy).
+    # B-64: a test environment's alert pages only for a total outage (EnvironmentPolicy).
     project_env = project_environment(attributed.project_id, attribution)
-    tier = EnvironmentPolicy.cap_route(rule_tier, project_env)
+    tier = EnvironmentPolicy.cap_route(rule_tier, project_env, alert_type(f.rule_module))
     severity = severity_for_tier(tier, f.severity)
 
     metadata =

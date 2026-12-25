@@ -10,8 +10,8 @@ defmodule OpsCenter.Insight.SituationNotifier do
 
     * **P1 → page** when a situation first reaches P1, and a reminder every
       `@page_reminder_s` (24 h) while it stays P1 — unless every project in it
-      is a test environment (B-64, `EnvironmentPolicy.max_route/1`): then it
-      notifies like a P2;
+      is a test environment and none of its alerts is a total outage (B-64,
+      `EnvironmentPolicy.max_route/2`): then it notifies like a P2;
     * **P2 → notify once**, and again only when it worsens (from P3/P4);
     * **P3 / P4 → one daily digest** line per situation per UTC day;
     * **silent** while `in_flight` or `acked` (B-2493), or while the owner has
@@ -72,7 +72,7 @@ defmodule OpsCenter.Insight.SituationNotifier do
     cond do
       to_string(s.ownership) in @silent_ownership -> :none
       s.status == :investigating -> :none
-      # B-64: a situation on test environments only never pages.
+      # B-64: a situation on test environments only pages only for a total outage.
       s.band == "P1" and Map.get(s, :max_route) == :notify -> notify(last)
       s.band == "P1" -> page(last, now)
       s.band == "P2" -> notify(last)
@@ -144,7 +144,10 @@ defmodule OpsCenter.Insight.SituationNotifier do
       0
   end
 
-  defp max_route(s, envs), do: EnvironmentPolicy.max_route(Enum.map(s.projects || [], &Map.get(envs, &1)))
+  defp max_route(s, envs) do
+    entities = Enum.uniq((s.entities || []) ++ (s.root_entities || []))
+    EnvironmentPolicy.max_route(Enum.map(s.projects || [], &Map.get(envs, &1)), entities)
+  end
 
   defp deliver(kind, s) do
     title = String.slice("#{s.band} · #{s.title || s.key}", 0, 80)

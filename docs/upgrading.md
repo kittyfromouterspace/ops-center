@@ -64,10 +64,12 @@ No database migrations. The Elixir libraries stay at v1.1.0.
   - The mission page's TEST | LIVE switch keeps the open tab, so on LOGS it
     shows the other environment's logs. The LOGS panel names the
     environment and reads the same lines as `get_vm_logs`.
-  - **A test project's alerts no longer page.** A paging rule's alert on a
-    test project is sent as a notification (its metadata says
-    `tier_capped_from: page`), and a P1 situation whose projects are all test
-    notifies once instead of paging. Live and unset projects page as before.
+  - **A test project's alerts no longer page, except a total outage.** A
+    paging rule's alert on a test project is sent as a notification (its
+    metadata says `tier_capped_from: page`), and a P1 situation whose
+    projects are all test notifies once instead of paging. A total outage
+    (`all_replicas_down`: every replica of the project down) still pages,
+    on both paths. Live and unset projects page as before.
   - Per-environment thresholds are a config hook, empty by default:
     `config :ops_center, OpsCenter.Monitoring.EnvironmentPolicy, thresholds:
     %{test: %{error_rate_min_count: 50, log_silence_min_daily_lines: 500}}`.
