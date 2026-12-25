@@ -796,92 +796,12 @@ defmodule OpsCenterWeb.MissionLive do
 
   def handle_event("update_config", %{"config" => params}, socket) do
     if socket.assigns.can_manage do
-      project = socket.assigns.project
+      case rename_from_form(socket.assigns.project, params["name"], socket.assigns.current_user) do
+        {:ok, project} ->
+          update_config(project, params, socket)
 
-      domains =
-        (params["domains"] || "")
-        |> String.split("\n")
-        |> Enum.map(&String.trim/1)
-        |> Enum.reject(&(&1 == ""))
-
-      domain =
-        (params["domain"] || "")
-        |> String.trim()
-        |> then(fn
-          "" -> project.domain
-          v -> v
-        end)
-
-      attrs = %{
-        memory_mb: parse_int(params["memory_mb"], project.memory_mb),
-        cpu_units: parse_int(params["cpu_units"], project.cpu_units),
-        disk_size_mb: parse_int(params["disk_size_mb"], project.disk_size_mb || 4096),
-        target_servers: params["target_servers"] || project.target_servers || [],
-        port: parse_int(params["port"], project.port),
-        health_path: params["health_path"] || project.health_path,
-        playbook: params["playbook"] || project.playbook,
-        deploy_strategy: String.to_existing_atom(params["deploy_strategy"] || "self_deploy"),
-        domain: domain,
-        domains: domains,
-        release_name:
-          (params["release_name"] || "")
-          |> String.trim()
-          |> then(fn
-            "" -> nil
-            v -> v
-          end),
-        release_module:
-          (params["release_module"] || "")
-          |> String.trim()
-          |> then(fn
-            "" -> nil
-            v -> v
-          end),
-        mission_group:
-          (params["mission_group"] || "")
-          |> String.trim()
-          |> then(fn
-            "" -> nil
-            v -> v
-          end)
-      }
-
-      case Ash.update(project, attrs, action: :update, actor: socket.assigns.current_user) do
-        {:ok, updated} ->
-          # The Discord webhook is a credential: stored encrypted, not on the
-          # project row. Blank = keep the current one; the checkbox removes it.
-          webhook = String.trim(params["discord_webhook_url"] || "")
-
-          cond do
-            params["discord_webhook_clear"] == "true" ->
-              ProjectWebhook.put(updated, nil)
-
-            webhook != "" ->
-              ProjectWebhook.put(updated, webhook)
-
-            true ->
-              :ok
-          end
-
-          domains_changed =
-            project.domain != updated.domain ||
-              (project.domains || []) != (updated.domains || [])
-
-          if domains_changed do
-            Task.start(fn ->
-              OpsCenter.Infrastructure.HAProxyConfigSync.sync_domains(updated)
-            end)
-          end
-
-          {:noreply,
-           socket
-           |> assign(project: updated, show_edit_config: false)
-           |> put_flash(:info, "MISSION CONFIG UPDATED")}
-
-        {:error, error} ->
-          # B-270: surface the actual changeset error instead of a generic flash —
-          # silently swallowing it is how a domains edit appeared to "not persist".
-          {:noreply, put_flash(socket, :error, "FAILED TO UPDATE CONFIG // #{config_error_message(error)}")}
+        {:error, message} ->
+          {:noreply, put_flash(socket, :error, "FAILED TO UPDATE CONFIG // #{message}")}
       end
     else
       {:noreply, put_flash(socket, :error, "INSUFFICIENT CLEARANCE // Manage access required")}
@@ -1130,6 +1050,120 @@ defmodule OpsCenterWeb.MissionLive do
   def handle_info(message, socket) do
     Logger.debug("MissionLive ignored message: #{inspect(message, limit: 10)}")
     {:noreply, socket}
+  end
+
+  # B-67: the name goes through FleetControl's rename_project (only the name
+  # changes, audited, no config hash recompute). Unchanged or absent: no call.
+  defp rename_from_form(project, nil, _user), do: {:ok, project}
+
+  defp rename_from_form(project, name, user) do
+    if String.trim(name) == project.name do
+      {:ok, project}
+    else
+      OpsCenter.Domain.FleetControl
+      |> Ash.ActionInput.for_action(:rename_project, %{project: project.slug, name: name}, actor: user)
+      |> Ash.run_action()
+      |> case do
+        {:ok, _message} -> {:ok, Ash.get!(Project, project.id, authorize?: false)}
+        {:error, error} -> {:error, rename_error_message(error)}
+      end
+    end
+  end
+
+  defp rename_error_message(error) do
+    case Ash.Error.to_error_class(error) do
+      %Ash.Error.Forbidden{} -> "only a platform admin or the project's owner can rename it"
+      %{errors: [%{error: message} | _]} when is_binary(message) -> message
+      other -> config_error_message(other)
+    end
+  end
+
+  defp update_config(project, params, socket) do
+    domains =
+      (params["domains"] || "")
+      |> String.split("\n")
+      |> Enum.map(&String.trim/1)
+      |> Enum.reject(&(&1 == ""))
+
+    domain =
+      (params["domain"] || "")
+      |> String.trim()
+      |> then(fn
+        "" -> project.domain
+        v -> v
+      end)
+
+    attrs = %{
+      memory_mb: parse_int(params["memory_mb"], project.memory_mb),
+      cpu_units: parse_int(params["cpu_units"], project.cpu_units),
+      disk_size_mb: parse_int(params["disk_size_mb"], project.disk_size_mb || 4096),
+      target_servers: params["target_servers"] || project.target_servers || [],
+      port: parse_int(params["port"], project.port),
+      health_path: params["health_path"] || project.health_path,
+      playbook: params["playbook"] || project.playbook,
+      deploy_strategy: String.to_existing_atom(params["deploy_strategy"] || "self_deploy"),
+      domain: domain,
+      domains: domains,
+      release_name:
+        (params["release_name"] || "")
+        |> String.trim()
+        |> then(fn
+          "" -> nil
+          v -> v
+        end),
+      release_module:
+        (params["release_module"] || "")
+        |> String.trim()
+        |> then(fn
+          "" -> nil
+          v -> v
+        end),
+      mission_group:
+        (params["mission_group"] || "")
+        |> String.trim()
+        |> then(fn
+          "" -> nil
+          v -> v
+        end)
+    }
+
+    case Ash.update(project, attrs, action: :update, actor: socket.assigns.current_user) do
+      {:ok, updated} ->
+        # The Discord webhook is a credential: stored encrypted, not on the
+        # project row. Blank = keep the current one; the checkbox removes it.
+        webhook = String.trim(params["discord_webhook_url"] || "")
+
+        cond do
+          params["discord_webhook_clear"] == "true" ->
+            ProjectWebhook.put(updated, nil)
+
+          webhook != "" ->
+            ProjectWebhook.put(updated, webhook)
+
+          true ->
+            :ok
+        end
+
+        domains_changed =
+          project.domain != updated.domain ||
+            (project.domains || []) != (updated.domains || [])
+
+        if domains_changed do
+          Task.start(fn ->
+            OpsCenter.Infrastructure.HAProxyConfigSync.sync_domains(updated)
+          end)
+        end
+
+        {:noreply,
+         socket
+         |> assign(project: updated, show_edit_config: false)
+         |> put_flash(:info, "MISSION CONFIG UPDATED")}
+
+      {:error, error} ->
+        # B-270: surface the actual changeset error instead of a generic flash —
+        # silently swallowing it is how a domains edit appeared to "not persist".
+        {:noreply, put_flash(socket, :error, "FAILED TO UPDATE CONFIG // #{config_error_message(error)}")}
+    end
   end
 
   # Render an Ash update error as a short, field-qualified, operator-readable
@@ -3504,6 +3538,21 @@ defmodule OpsCenterWeb.MissionLive do
       </h3>
       <.form for={%{}} as={:config} phx-submit="update_config">
         <div class="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4 [&>.form-control]:min-w-0">
+          <%!-- B-67: display name only; saved through rename_project. --%>
+          <div class="form-control">
+            <label class="label" for="config-name">
+              <span class="label-text uppercase text-xs tracking-wider">Name</span>
+            </label>
+            <input
+              type="text"
+              id="config-name"
+              name="config[name]"
+              value={@project.name}
+              class="input input-bordered input-sm"
+              maxlength={Project.name_max_length()}
+              required
+            />
+          </div>
           <div class="form-control">
             <label class="label">
               <span class="label-text uppercase text-xs tracking-wider">Memory (MB)</span>

@@ -12,7 +12,7 @@ defmodule OpsCenter.Domain.OperatorAction do
   Writers: `OpsCenterWeb.DriftLive` event handlers (admin-only), and
   `OpsCenter.Domain.CronControl` for project cron changes (B-21),
   `OpsCenter.Domain.ProcessControl` (B-46) and FleetControl's
-  `set_project_environment` (B-57).
+  `set_project_environment` (B-57) and `rename_project` (B-67).
   The reconciler does NOT write to this table.
 
   ## Why not use ReconcilerDecision rows
@@ -108,7 +108,9 @@ defmodule OpsCenter.Domain.OperatorAction do
                     # B-57: a project's environment (and test APP_ENV name)
                     :project_environment_set,
                     # B-19: the coding agent fetched a project's dev secrets
-                    :dev_secrets_fetched
+                    :dev_secrets_fetched,
+                    # B-67: a project's display name changed (rename_project)
+                    :project_renamed
                   ]
 
       allow_nil? false

@@ -233,6 +233,11 @@ defmodule OpsCenter.Domain do
       description:
         "Change a project's VM resources (admin): project, and any of cpu_units (1..32), memory_mb (128..131072), disk_size_mb (512..262144, grow-only), sidecar_path (a host /dev/zvol/... device for the VM's /dev/vdb, or none; one project per device). The next VM start or swap uses them. Verify with get_project_by_slug."
 
+    # B-67: a project's display name without the forbidden raw update_project.
+    tool :rename_project, FleetControl, :rename_project,
+      description:
+        "Change a project's display name (admin or the project's owner): project (slug), name (trimmed, 1..100 characters). Only the name changes: no config hash recompute, no restart, no reconcile. Audited. Verify with get_project_by_slug."
+
     tool :provision_project, FleetControl, :provision_project,
       description:
         "Provision a project added with add_project (admin): database role + database, PgBouncer, cluster network, encrypted app secrets and bindings. Refused unless a break-glass window is open (PROVISIONING_BREAK_GLASS_UNTIL). Optional pg_extensions from an allowlist: vector, pg_trgm, citext, pgcrypto, hstore, uuid-ossp. Args: project, pg_extensions. Verify with get_project_by_slug (provisioned, vm_ip, network_id)."

@@ -39,6 +39,13 @@ defmodule OpsCenter.Domain.Project do
 
   defp derive_cluster_bridge(_), do: nil
 
+  # B-67: the longest display name (rename_project and the settings form).
+  @name_max_length 100
+
+  @doc "B-67: the longest allowed display name, in characters."
+  @spec name_max_length() :: pos_integer()
+  def name_max_length, do: @name_max_length
+
   @overlay_stacks [:phoenix, :otp]
 
   @doc """
@@ -256,6 +263,15 @@ defmodule OpsCenter.Domain.Project do
       change OpsCenter.Domain.Changes.RequestCertificates
     end
 
+    # B-67: the display name only. A name is not part of the env surface, so
+    # no SyncIntentAfterProject (no config hash recompute, no reconcile, no
+    # restart) and none of :update's other after-actions. The :update
+    # policies apply: a platform admin or an owner/admin member.
+    update :rename do
+      require_atomic? false
+      accept [:name]
+    end
+
     # B-5043: marks one of the platform's own projects and sets where it is
     # built from. Only Release.Bootstrap.register_platform/1 calls it.
     update :adopt_as_system do
@@ -329,6 +345,8 @@ defmodule OpsCenter.Domain.Project do
     attribute :name, :string do
       allow_nil? false
       public? true
+      # B-67: Ash trims and refuses an empty string; this bounds the length.
+      constraints max_length: @name_max_length
     end
 
     attribute :slug, :string do

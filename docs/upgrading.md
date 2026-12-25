@@ -44,6 +44,15 @@ No database migrations. The Elixir libraries stay at v1.1.0.
   It needs a builder from v1.1.10 or later: an older builder ignores
   `verify_tag`, and the channel refuses its builds as unverified.
 
+## Next release
+
+- **Rename a project (B-67).** New MCP tool `rename_project` (arguments
+  `project`, `name`) and a Name field in the mission settings form. A
+  platform admin or the project's owner may use them. Only the display name
+  changes: the config hash stays, nothing restarts or reconciles. Names are
+  trimmed and at most 100 characters; each rename writes an `OperatorAction`
+  row (`project_renamed`). No database migrations.
+
 ## v1.1.42
 
 Upgrade core, ops-center-host and ops-center-builder together (the release

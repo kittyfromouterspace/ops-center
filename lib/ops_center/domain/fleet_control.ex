@@ -35,6 +35,7 @@ defmodule OpsCenter.Domain.FleetControl do
     domain: OpsCenter.Domain,
     authorizers: [Ash.Policy.Authorizer]
 
+  alias Ash.Error.Forbidden
   alias OpsCenter.ControlPlane.BuildIntake
   alias OpsCenter.ControlPlane.CapabilityGrants
   alias OpsCenter.ControlPlane.EnvBuilder
@@ -552,9 +553,32 @@ defmodule OpsCenter.Domain.FleetControl do
 
       run fn input, _context -> set_project_resources(input.arguments) end
     end
+
+    # --- B-67: display name ------------------------------------------------------
+
+    action :rename_project, :string do
+      description "Change a project's display name (B-67): admin or the project's owner. Only `name` changes (trimmed, 1..100 characters, Project.name_max_length/0): the config hash is not recomputed and nothing restarts or reconciles. Audited (OperatorAction project_renamed). Returns old -> new."
+
+      argument :project, :string, allow_nil?: false, description: "Project slug."
+
+      # Not allow_nil? false: an empty name gets the tool's own message, and
+      # trim?/allow_empty? keep the raw value so the action decides.
+      argument :name, :string,
+        constraints: [trim?: false, allow_empty?: true],
+        description: "New display name, 1..100 characters after trimming."
+
+      run fn input, context -> rename_project(input.arguments, context.actor) end
+    end
   end
 
   policies do
+    # B-67: rename_project is for a project's owner too. It writes through
+    # Project :rename with the caller as actor, so the Project update policy
+    # (platform admin, or owner/admin member) makes the decision there.
+    bypass action(:rename_project) do
+      authorize_if actor_present()
+    end
+
     policy always() do
       access_type :strict
       authorize_if actor_attribute_equals(:platform_role, :admin)
@@ -700,6 +724,73 @@ defmodule OpsCenter.Domain.FleetControl do
     end
   end
 
+  defp rename_project(args, actor) do
+    name = String.trim(Map.get(args, :name) || "")
+
+    with {:ok, name} <- check_name(name),
+         {:ok, project} <- fetch_readable_project(args.project, actor) do
+      if project.name == name do
+        {:ok, "#{project.slug}: name unchanged"}
+      else
+        audited_rename(project, name, actor)
+      end
+    end
+  end
+
+  defp check_name(""), do: {:error, "name must not be empty"}
+
+  defp check_name(name) do
+    max = Project.name_max_length()
+
+    if String.length(name) > max,
+      do: {:error, "name is #{String.length(name)} characters; at most #{max} are allowed"},
+      else: {:ok, name}
+  end
+
+  # A project the caller cannot read reads as missing, so slugs don't leak.
+  defp fetch_readable_project(slug, actor) do
+    Project
+    |> Ash.Query.filter(slug == ^slug)
+    |> Ash.read_one(actor: actor, authorize?: true)
+    |> case do
+      {:ok, %Project{} = project} -> {:ok, project}
+      {:ok, nil} -> {:error, "no project with slug #{inspect(slug)}"}
+      {:error, %Forbidden{}} -> {:error, "no project with slug #{inspect(slug)}"}
+      {:error, reason} -> {:error, inspect(reason)}
+    end
+  end
+
+  defp audited_rename(project, name, actor) do
+    project
+    |> Ash.Changeset.for_update(:rename, %{name: name}, actor: actor, authorize?: true)
+    |> Ash.update()
+    |> case do
+      {:ok, updated} ->
+        reason = "name #{inspect(project.name)} -> #{inspect(updated.name)}"
+
+        row =
+          OperatorAction.record!(
+            :project_renamed,
+            project.id,
+            nil,
+            nil,
+            reason,
+            actor && Map.get(actor, :id),
+            authorize?: false
+          )
+
+        _ = OperatorAction.update_outcome(row, :ok, nil, authorize?: false)
+        Logger.info("FleetControl: rename_project #{project.slug}: #{reason}")
+        {:ok, "#{project.slug}: #{reason}. Nothing restarts; the config hash is unchanged."}
+
+      {:error, %Forbidden{} = e} ->
+        {:error, e}
+
+      {:error, e} ->
+        {:error, "#{project.slug}: #{describe_errors(e)}"}
+    end
+  end
+
   defp shown(nil), do: "none"
   defp shown(v), do: v
 
@@ -708,6 +799,7 @@ defmodule OpsCenter.Domain.FleetControl do
          {:ok, intent} <- fetch_intent(project),
          {:ok, artifact} <- resolve_artifact(project, version) do
       intent
+      # --- B-67: display name ----------------------------------------------------
       |> Ash.Changeset.for_update(:update, %{
         desired_version: artifact.artifact_hash,
         source_ref: artifact.source_ref,
@@ -1199,8 +1291,6 @@ defmodule OpsCenter.Domain.FleetControl do
     # === B-389: env / config / secret-binding helpers =========================
   end
 
-  # --- regen_env ---
-
   defp update_project_config(project, config, label) do
     project
     |> Ash.Changeset.for_update(:update, %{config: config})
@@ -1259,6 +1349,8 @@ defmodule OpsCenter.Domain.FleetControl do
              |> Ash.Changeset.for_update(:update, attrs)
              |> Ash.update(authorize?: false), verb}
         end
+
+      # --- regen_env ---
 
       case result do
         {:ok, _} ->
