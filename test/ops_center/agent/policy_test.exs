@@ -172,6 +172,19 @@ defmodule OpsCenter.Agent.PolicyTest do
     end
   end
 
+  test "B-67: rename_project is an operator write on /mcp, like set_project_resources" do
+    assert Policy.classify_mcp_tool(:rename_project) == :write
+    assert Policy.classify_mcp_tool("rename_project") == :write
+    assert :rename_project in Policy.operator_write_mcp_tools()
+    assert :rename_project in Policy.mcp_exposed_tools()
+    refute :rename_project in Policy.mutating_mcp_tools()
+    # The read-only observe class is for reads only, as for set_project_resources.
+    refute Policy.mcp_tool_allowed?(:rename_project)
+
+    tool_names = OpsCenter.Domain |> AshAi.Info.tools() |> Enum.map(& &1.name)
+    assert :rename_project in tool_names
+  end
+
   test "backlog claim tools are their own :claim class, exposed on /mcp, not admin-gated writes" do
     for tool <- Policy.claim_mcp_tools() do
       assert Policy.classify_mcp_tool(tool) == :claim

@@ -67,6 +67,8 @@ defmodule OpsCenter.Agent.McpToolSurfaceTest do
     setup_github: "get_env",
     # B-5130: the new cpu_units / memory_mb / disk_size_mb on the project row.
     set_project_resources: "get_project_by_slug",
+    # B-67: the new name on the project row.
+    rename_project: "get_project_by_slug",
     pin_role: "deployment_status",
     pause_project: "deployment_status",
     resume_project: "deployment_status",
