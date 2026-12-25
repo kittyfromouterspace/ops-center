@@ -96,6 +96,17 @@ defmodule OpsCenter.TenantIsolationTest do
 
       assert forbidden?(run(FleetStatus, :vm_logs, %{project: a.slug, filter: "x | stats count()"}, m))
     end
+
+    # B-64: `environment` picks the other member of a pair; a member of the
+    # test project must not read the live twin's logs through it.
+    test "environment cannot reach a pair member the actor can't access", %{a: a, b: b, member: m} do
+      {:ok, _} = OpsCenter.Environments.link(a.slug, b.slug)
+
+      assert forbidden?(run(FleetStatus, :vm_logs, %{project: a.slug, environment: "live"}, m))
+      assert forbidden?(run(FleetStatus, :logs, %{project: a.slug, environment: "live"}, m))
+      assert forbidden?(run(FleetStatus, :logs, %{environment: "test"}, m))
+      refute forbidden?(run(FleetStatus, :vm_logs, %{project: a.slug, environment: "test"}, m))
+    end
   end
 
   describe "fleet summaries" do

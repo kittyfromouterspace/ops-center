@@ -55,6 +55,41 @@ defmodule OpsCenterWeb.MissionEnvironmentSwitchTest do
     assert has_element?(view, ~s{[data-env-switch] a[data-env=test][href="/missions/#{t.slug}"]})
   end
 
+  # B-64: the switch keeps the open tab, so on LOGS it shows the other
+  # member's logs; the logs panel says which environment it shows.
+  test "on the LOGS tab the switch opens the other side's LOGS tab", %{conn: conn} do
+    {t, l} = linked_pair()
+
+    {:ok, view, _html} = live(conn, ~p"/missions/#{t.slug}?tab=logs")
+
+    assert has_element?(
+             view,
+             ~s{[data-env-switch] a[data-env=live][href="/missions/#{l.slug}?tab=logs"]}
+           )
+
+    assert view |> element("[data-logs-env]") |> render() =~ "TEST"
+
+    {:ok, view, _html} = live(conn, ~p"/missions/#{l.slug}?tab=logs")
+
+    assert has_element?(
+             view,
+             ~s{[data-env-switch] a[data-env=test][href="/missions/#{t.slug}?tab=logs"]}
+           )
+
+    assert view |> element("[data-logs-env]") |> render() =~ "LIVE"
+  end
+
+  test "the logs panel queries the same project match as get_vm_logs" do
+    query =
+      OpsCenterWeb.MissionLive.sigint_build_query("example_app_test", %{
+        level: "error",
+        search: ""
+      })
+
+    assert query =~ OpsCenter.Domain.FleetStatus.project_logs_match("example_app_test")
+    assert query =~ "level:error"
+  end
+
   test "shows each side's version and flags live behind test", %{conn: conn} do
     {t, l} = linked_pair()
     set_version(t, String.duplicate("b", 64))

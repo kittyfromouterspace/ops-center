@@ -149,6 +149,38 @@ defmodule OpsCenter.EnvironmentsTest do
     end
   end
 
+  # B-64: the test project's env names its live twin (OPS_CENTER_ENV_PAIR), so
+  # linking and unlinking must recompute the test side's hash, not only the
+  # live side's (link updates test before live points at it).
+  describe "B-64: the test project's config hash follows the link" do
+    alias OpsCenter.ControlPlane.ConfigHash
+
+    defp intent!(project) do
+      ProjectIntent
+      |> Ash.Changeset.for_create(:create, %{project_id: project.id}, authorize?: false)
+      |> Ash.create!()
+    end
+
+    defp hash_in_sync?(project) do
+      {:ok, hash} = ConfigHash.compute(reload(project))
+      intent(project).desired_config_hash == hash
+    end
+
+    test "link and unlink leave the test project's intent hash current" do
+      test_env = project!(%{target_servers: ["server4"]})
+      live = project!(%{target_servers: ["server4"]})
+      intent!(test_env)
+
+      {:ok, _} = Environments.link(test_env.slug, live.slug)
+      assert hash_in_sync?(test_env)
+      linked = intent(test_env).desired_config_hash
+
+      {:ok, _} = Environments.unlink(live.slug)
+      assert hash_in_sync?(test_env)
+      refute intent(test_env).desired_config_hash == linked
+    end
+  end
+
   describe "unlink/1" do
     test "clears the link and the build source; both keep their environment" do
       test_env = project!()

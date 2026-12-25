@@ -45,6 +45,18 @@ defmodule OpsCenter.Insight.SituationNotifierTest do
                SituationNotifier.decide(s("P3"), last(:digest, "P3", 13 * 3600), @now)
     end
 
+    # B-64: a situation whose projects are all test environments never pages.
+    test "a P1 capped at notify (all test projects) notifies once instead of paging" do
+      capped = s("P1", %{max_route: :notify})
+      assert {:notify, :new} = SituationNotifier.decide(capped, nil, @now)
+      assert :none = SituationNotifier.decide(capped, last(:notify, "P1", 3600), @now)
+
+      assert {:notify, :worsened} =
+               SituationNotifier.decide(capped, last(:digest, "P3", 60), @now)
+
+      assert {:page, :new} = SituationNotifier.decide(s("P1", %{max_route: :page}), nil, @now)
+    end
+
     test "silent while someone is on it: in_flight, acked, or the owner investigating" do
       for owned <- [
             s("P1", %{ownership: "in_flight"}),
@@ -65,7 +77,7 @@ defmodule OpsCenter.Insight.SituationNotifierTest do
       :ok
     end
 
-    defp situation!(band, key) do
+    defp situation!(band, key, projects \\ []) do
       now = DateTime.utc_now()
 
       Situation.create!(
@@ -78,7 +90,7 @@ defmodule OpsCenter.Insight.SituationNotifierTest do
           member_count: 1,
           entities: ["alert_type:patroni_member_unhealthy", "server:server5"],
           root_entities: ["server:server5"],
-          projects: [],
+          projects: projects,
           blast_radius: 0,
           evidence: [],
           first_seen_at: now,
@@ -107,6 +119,27 @@ defmodule OpsCenter.Insight.SituationNotifierTest do
              ]
 
       assert Enum.all?(rows, &("server:server5" in &1.entities))
+    end
+
+    test "B-64: a P1 on test projects only is logged as notify; with a live project it pages" do
+      t = OpsCenter.Factory.create!(:project, %{environment: :test})
+      l = OpsCenter.Factory.create!(:project, %{environment: :live})
+
+      test_key = "k-test-#{System.unique_integer([:positive])}"
+      mixed_key = "k-mixed-#{System.unique_integer([:positive])}"
+
+      situation!("P1", test_key, [t.slug])
+      situation!("P1", mixed_key, [t.slug, l.slug])
+
+      SituationNotifier.run()
+
+      kinds =
+        SituationNotification
+        |> Ash.read!(authorize?: false)
+        |> Map.new(&{&1.situation_key, &1.kind})
+
+      assert kinds[test_key] == :notify
+      assert kinds[mixed_key] == :page
     end
 
     test ":off writes nothing" do

@@ -124,4 +124,75 @@ defmodule OpsCenter.ControlPlane.EnvBuilderEnvironmentTest do
       assert back == before
     end
   end
+
+  describe "B-64: OPS_CENTER_ENVIRONMENT and OPS_CENTER_ENV_PAIR" do
+    alias OpsCenter.Environments
+
+    @b64_keys ["OPS_CENTER_ENVIRONMENT", "OPS_CENTER_ENV_PAIR"]
+
+    test "a test project without a live twin gets its environment and no pair" do
+      for stack <- [:laravel, :nextjs, :phoenix, :flask] do
+        env = EnvBuilder.platform_env_map(project!(stack, %{environment: :test}), "server4")
+        assert env["OPS_CENTER_ENVIRONMENT"] == "test"
+        refute Map.has_key?(env, "OPS_CENTER_ENV_PAIR")
+      end
+    end
+
+    test "both members of a linked pair get their environment and the live slug as the pair" do
+      t = project!(:laravel, %{environment: :test})
+      l = project!(:laravel)
+      {:ok, %{test: t, live: l}} = Environments.link(t.slug, l.slug)
+
+      test_env = EnvBuilder.platform_env_map(t, "server4")
+      live_env = EnvBuilder.platform_env_map(l, "server4")
+
+      assert {test_env["OPS_CENTER_ENVIRONMENT"], test_env["OPS_CENTER_ENV_PAIR"]} ==
+               {"test", l.slug}
+
+      assert {live_env["OPS_CENTER_ENVIRONMENT"], live_env["OPS_CENTER_ENV_PAIR"]} ==
+               {"live", l.slug}
+
+      # build_map (the env file) carries the same values.
+      assert EnvBuilder.build_map(t, "server4")["OPS_CENTER_ENV_PAIR"] == l.slug
+    end
+
+    test "unset and unlinked live projects get neither key, so their hash is unchanged" do
+      for stack <- [:laravel, :php_plain, :nextjs, :phoenix] do
+        unset = project!(stack, %{target_servers: ["server4"]})
+        live = project!(stack, %{environment: :live, target_servers: ["server4"]})
+
+        for p <- [unset, live] do
+          env = EnvBuilder.platform_env_map(p, "server4")
+          assert Map.take(env, @b64_keys) == %{}
+          assert Map.take(EnvBuilder.build_map(p, "server4"), @b64_keys) == %{}
+        end
+      end
+    end
+
+    test "project.config can't override either key" do
+      p =
+        project!(:laravel, %{
+          environment: :test,
+          config: %{"OPS_CENTER_ENVIRONMENT" => "live", "OPS_CENTER_ENV_PAIR" => "other"}
+        })
+
+      env = EnvBuilder.platform_env_map(p, "server4")
+      assert env["OPS_CENTER_ENVIRONMENT"] == "test"
+      refute Map.has_key?(env, "OPS_CENTER_ENV_PAIR")
+
+      unset = project!(:laravel, %{config: %{"OPS_CENTER_ENVIRONMENT" => "live"}})
+      refute Map.has_key?(EnvBuilder.platform_env_map(unset, "server4"), "OPS_CENTER_ENVIRONMENT")
+    end
+
+    test "marking a project test moves desired_config_hash; linking moves the live side's" do
+      p = project!(:nextjs, %{target_servers: ["server4"]})
+      refute ConfigHash.compute(p) == ConfigHash.compute(%{p | environment: :test})
+
+      t = project!(:nextjs, %{environment: :test, target_servers: ["server4"]})
+      l = project!(:nextjs, %{environment: :live, target_servers: ["server4"]})
+      before = ConfigHash.compute(l)
+      {:ok, %{live: l}} = Environments.link(t.slug, l.slug)
+      refute ConfigHash.compute(l) == before
+    end
+  end
 end

@@ -44,6 +44,27 @@ defmodule OpsCenter.Domain.FleetStatusLogsTest do
     end
   end
 
+  # B-64: an `environment` filter without a project becomes the OR of the
+  # environment's projects (resolved from the database by the caller).
+  describe "build_logs_query/1 with projects" do
+    test "ORs each project's match, parenthesised, ANDed with the rest" do
+      assert {:ok, query} =
+               FleetStatus.build_logs_query(
+                 projects: ["example_app", "example_app_test"],
+                 filter: "level:error"
+               )
+
+      assert query ==
+               ~s|((service:"example_app" OR (app_name:"example_app" AND hostname:~"^example-app-[0-9a-f]{12}$")) OR | <>
+                 ~s|(service:"example_app_test" OR (app_name:"example_app_test" AND hostname:~"^example-app-test-[0-9a-f]{12}$"))) AND (level:error)|
+    end
+
+    test "project_logs_match/1 is the per-project match get_vm_logs uses" do
+      assert FleetStatus.project_logs_match("example_app") ==
+               FleetStatus.vm_logs_query("example_app", nil)
+    end
+  end
+
   # Non-BEAM guests (runtime PHP/Node) log over UDP syslog: VictoriaLogs files
   # those lines under `app_name` (the tag) + `hostname` (the VM name), with no
   # `service`. They are the project's app logs all the same.
