@@ -44,13 +44,14 @@ No database migrations. The Elixir libraries stay at v1.1.0.
   It needs a builder from v1.1.10 or later: an older builder ignores
   `verify_tag`, and the channel refuses its builds as unverified.
 
-## Next release
+## v1.1.40
 
 > **First, mark every real site live (B-26).** From this release a project
 > counts as a **test site** unless it is marked live: its app gets
-> `OPS_CENTER_STAGE=test` (the runtime libraries turn that into a TEST
-> banner as they add it) and, once the `haproxy` role from this release has
-> run, every response gets `X-Robots-Tag: noindex, nofollow`.
+> `OPS_CENTER_STAGE=test` (opscenter-runtime v1.4.1 or later turns that into
+> a TEST banner, a `[TEST] ` tab title and `[TEST] ` mail subjects) and,
+> once the `haproxy` role from this release has run, every response gets
+> `X-Robots-Tag: noindex, nofollow`.
 >
 > 1. List your projects and decide which are real, public sites.
 > 2. Mark each one: `set_project_environment(project: "<slug>", environment: "live")`.
@@ -64,7 +65,6 @@ No database migrations. The Elixir libraries stay at v1.1.0.
 > Every app also restarts in place once after the upgrade, because its env
 > gains `OPS_CENTER_STAGE`.
 
-
 - **Hosts can have their own internal-API credential (B-39).** Nothing changes
   until you act; the shared `INTERNAL_API_TOKEN` keeps working. To move a host
   off it:
@@ -73,7 +73,11 @@ No database migrations. The Elixir libraries stay at v1.1.0.
   2. Register its SHA-256 (never the token) with the `register_host_grant`
      MCP tool, or with
      `bin/ops_center eval 'OpsCenter.Release.register_host_grant("<server>", "<sha256>")'`.
-  3. Once the host side ships, the host role delivers it.
+  3. Put the token in the Ansible vault as `vault_host_grants["<server>"]`
+     and run the `fusebox` role with `--tags env`, one host at a time
+     (`--list-tasks` and a dry run first). The role writes
+     `OPS_CENTER_HOST_GRANT` into fusebox's env only when the host has one,
+     and fusebox from ops-center-host v1.1.40 sends it.
   4. Each remaining shared-bearer caller is logged once an hour per route
      and address as `internal shared bearer used route=… ip=…`. When that
      log is quiet, set `INTERNAL_API_SHARED_BEARER=refuse`.
@@ -87,12 +91,22 @@ No database migrations. The Elixir libraries stay at v1.1.0.
   `ft_https` sends `noindex` for every other project backend
   (`haproxy_test_noindex: true`, the default). The project page and
   /missions show the stage: LIVE, TEST, TEST · UNMARKED or PLATFORM. The
-  banner itself comes with the runtime libraries.
+  banner comes with opscenter-runtime v1.4.1 or later: automatic for Laravel
+  and Flask; `OpsCenter.Runtime.StagePlug` for Phoenix;
+  `Stage::startOutputBuffer()` for plain PHP; `stageBannerProps()` /
+  `stageTitle()` in a per-request layout for Next.js. Skip v1.4.0: on Laravel
+  its rewrite replaced the response's view.
 - **Dev secrets for the coding agent (B-19).** New grant type
   `:dev_secrets_reader` and endpoint `POST /api/internal/dev-secrets/:slug`,
   returning only a project's `dev/<slug>` secrets. Off until the Agents
   add-on's project has `DEV_SECRETS=enabled`; the agent side ships with
   ops-center-agent. See docs/addons.md, "Dev secrets for the coding agent".
+- **A persistent disk for a project (B-18).** `set_project_resources` takes
+  `sidecar_path`: a host zvol (`/dev/zvol/<pool>/<name>`) attached as the
+  VM's `/dev/vdb`, or `none` to detach it. One project per device; the tool
+  refuses a device another project or placement already holds. Setting it
+  makes the project recreate-swap, so its next deploy recreates the VM. Set
+  any `SIDECAR_MOUNT` config key first, so the VM redeploys only once.
 
 ## v1.1.39
 
