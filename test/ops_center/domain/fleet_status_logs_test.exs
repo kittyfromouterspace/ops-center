@@ -10,12 +10,13 @@ defmodule OpsCenter.Domain.FleetStatusLogsTest do
 
   describe "build_logs_query/1" do
     test "project, unit and filter combine; values are quoted" do
-      assert {:ok, ~s(service:"coding_agent")} =
+      assert {:ok, ~s|(service:"coding_agent" OR (app_name:"coding_agent" AND hostname:~"^coding-agent-[0-9a-f]{12}$"))|} =
                FleetStatus.build_logs_query(project: "coding_agent")
 
       assert {:ok, ~s(app_name:"patroni")} = FleetStatus.build_logs_query(unit: "patroni")
 
-      assert {:ok, ~s|service:"example_app" AND app_name:"x" AND (level:error)|} =
+      assert {:ok,
+              ~s|(service:"example_app" OR (app_name:"example_app" AND hostname:~"^example-app-[0-9a-f]{12}$")) AND app_name:"x" AND (level:error)|} =
                FleetStatus.build_logs_query(
                  project: "example_app",
                  unit: "x",
@@ -36,7 +37,29 @@ defmodule OpsCenter.Domain.FleetStatusLogsTest do
     end
 
     test "a quote in a value cannot break out of the field match" do
-      assert {:ok, ~s(service:"a\\"b")} = FleetStatus.build_logs_query(project: ~s(a"b))
+      assert {:ok, query} = FleetStatus.build_logs_query(project: ~s(a"b))
+      assert query =~ ~s(service:"a\\"b")
+      assert query =~ ~s(app_name:"a\\"b")
+      refute query =~ ~s(a"b)
+    end
+  end
+
+  # Non-BEAM guests (runtime PHP/Node) log over UDP syslog: VictoriaLogs files
+  # those lines under `app_name` (the tag) + `hostname` (the VM name), with no
+  # `service`. They are the project's app logs all the same.
+  describe "vm_logs_query/2" do
+    test "matches the project's service lines and its guest syslog lines" do
+      assert FleetStatus.vm_logs_query("example_app", nil) ==
+               ~s|service:"example_app" OR (app_name:"example_app" AND hostname:~"^example-app-[0-9a-f]{12}$")|
+    end
+
+    test "ANDs in a filter, parenthesised" do
+      assert FleetStatus.vm_logs_query("example_app", " level:error ") ==
+               ~s|(service:"example_app" OR (app_name:"example_app" AND hostname:~"^example-app-[0-9a-f]{12}$")) AND (level:error)|
+    end
+
+    test "regex metacharacters in a slug are escaped in the hostname match" do
+      assert FleetStatus.vm_logs_query("a.b", nil) =~ ~s|hostname:~"^a\\\\.b-[0-9a-f]{12}$"|
     end
   end
 
@@ -93,6 +116,33 @@ defmodule OpsCenter.Domain.FleetStatusLogsTest do
              "apps" => [%{"name" => "ops_center", "lines" => 47_046}, %{"name" => "coding_agent"}],
              "host_units" => [%{"name" => "haproxy", "lines" => 140_000}, %{"name" => "patroni"}]
            } = FleetStatus.summarize_sources(rows)
+  end
+
+  test "summarize_sources/1 lists a guest's syslog lines as its project's app" do
+    rows = [
+      %{"service" => "example_app", "app_name" => "", "hostname" => "", "lines" => "20"},
+      %{
+        "service" => "",
+        "app_name" => "example_app",
+        "hostname" => "example-app-0123456789ab",
+        "lines" => "23"
+      },
+      %{"service" => "", "app_name" => "fusebox", "hostname" => "server1", "lines" => "1282"},
+      %{"service" => "fusebox", "app_name" => "", "hostname" => "", "lines" => "1439"},
+      %{"service" => "", "app_name" => "haproxy", "hostname" => "", "lines" => "500"}
+    ]
+
+    assert %{"apps" => apps, "host_units" => units} = FleetStatus.summarize_sources(rows)
+
+    assert apps == [
+             %{"name" => "fusebox", "lines" => 1439},
+             %{"name" => "example_app", "lines" => 43}
+           ]
+
+    assert units == [
+             %{"name" => "fusebox", "lines" => 1282},
+             %{"name" => "haproxy", "lines" => 500}
+           ]
   end
 
   test "server_url/1 points at the host's fc-bridge VictoriaLogs" do

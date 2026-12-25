@@ -510,7 +510,7 @@ defmodule OpsCenter.Domain.FleetStatus do
 
   defp vm_logs(project, opts) do
     limit = Keyword.fetch!(opts, :limit)
-    query = logs_query(project, opts[:filter])
+    query = vm_logs_query(project, opts[:filter])
     query_opts = [limit: limit, start: opts[:since] || "1h"]
 
     case Client.query_cluster(query, query_opts) do
@@ -519,7 +519,8 @@ defmodule OpsCenter.Domain.FleetStatus do
           entries
           |> Enum.map_join("\n", fn e ->
             time = (e["_time"] || "") |> to_string() |> String.slice(0, 19)
-            "#{time} [#{e["host"] || "?"}] #{e["level"] || ""} #{e["_msg"] || ""}"
+
+            "#{time} [#{e["host"] || e["hostname"] || "?"}] #{e["level"] || ""} #{e["_msg"] || ""}"
           end)
           |> String.replace_invalid()
 
@@ -627,16 +628,45 @@ defmodule OpsCenter.Domain.FleetStatus do
 
   defp source_names(errors), do: errors |> Enum.map(fn {source, _reason} -> to_string(source) end) |> Enum.sort()
 
-  # Match the project on the VL `service` field, AND-ing in an optional
-  # caller-supplied LogsQL filter (e.g. `level:error`, `_msg:~"timeout"`).
-  defp logs_query(project, filter) when is_binary(filter) do
-    case String.trim(filter) do
-      "" -> "service:#{project}"
-      f -> "service:#{project} AND (#{f})"
+  @doc """
+  The LogsQL for get_vm_logs: the project's app lines (`project_match/1`),
+  AND-ing in an optional caller-supplied filter (e.g. `level:error`).
+  """
+  @spec vm_logs_query(String.t(), String.t() | nil) :: String.t()
+  def vm_logs_query(project, filter) do
+    case filter |> to_string() |> String.trim() do
+      "" -> project_match(project)
+      f -> "(#{project_match(project)}) AND (#{f})"
     end
   end
 
-  defp logs_query(project, _filter), do: "service:#{project}"
+  # A project's app lines: `service` (BEAM apps, fusebox, console lines) OR the
+  # guest's own UDP syslog — VictoriaLogs files those under `app_name` (the tag)
+  # and `hostname` (the VM name, `<slug with hyphens>-<12 hex>`), with no
+  # `service`. The hostname check keeps a host unit that shares the project's
+  # name (the `fusebox` unit on `serverN`) out.
+  defp project_match(project) do
+    p = escape(project)
+
+    ~s|service:"#{p}" OR (app_name:"#{p}" AND hostname:~"#{quote_regex(guest_hostname_regex(project))}")|
+  end
+
+  defp guest_hostname_regex(project) do
+    "^" <> (project |> String.trim() |> String.replace("_", "-") |> regex_escape()) <> "-[0-9a-f]{12}$"
+  end
+
+  defp regex_escape(s), do: String.replace(s, ~r/[.^$*+?()\[\]{}|\\]/, "\\\\\\0")
+
+  # Inside a LogsQL quoted string a backslash and a quote need escaping.
+  defp quote_regex(s), do: s |> String.replace("\\", "\\\\") |> String.replace(~s("), ~s(\\"))
+
+  # A stats row from a guest's syslog: its hostname is the VM name of its tag.
+  defp guest_syslog_row?(%{"app_name" => app, "hostname" => host})
+       when is_binary(app) and app != "" and is_binary(host) do
+    Regex.match?(Regex.compile!(guest_hostname_regex(app)), host)
+  end
+
+  defp guest_syslog_row?(_row), do: false
 
   @doc false
   def logs(opts) do
@@ -715,7 +745,8 @@ defmodule OpsCenter.Domain.FleetStatus do
   defp server_note(_), do: ""
 
   @doc """
-  B-1740 (pure): the LogsQL for a `logs/1` call. `project` → `service`,
+  B-1740 (pure): the LogsQL for a `logs/1` call. `project` → its app lines
+  (`service`, or a guest's own syslog: `app_name` + VM-name `hostname`),
   `unit` → `app_name` (both quoted, so a slug is never parsed as LogsQL),
   `filter` AND-ed in parenthesised. `server` scopes WHICH instance is asked,
   not the query. `{:error, msg}` when nothing narrows it at all.
@@ -725,7 +756,7 @@ defmodule OpsCenter.Domain.FleetStatus do
     parts =
       Enum.filter(
         [
-          present(opts[:project]) && ~s(service:"#{escape(opts[:project])}"),
+          present(opts[:project]) && "(#{project_match(opts[:project])})",
           present(opts[:unit]) && ~s(app_name:"#{escape(opts[:unit])}"),
           present(opts[:filter]) && "(#{String.trim(opts[:filter])})"
         ],
@@ -770,7 +801,7 @@ defmodule OpsCenter.Domain.FleetStatus do
         _ -> []
       end
 
-    query = "_time:#{since} * | stats by (service, app_name) count() lines"
+    query = "_time:#{since} * | stats by (service, app_name, hostname) count() lines"
 
     servers
     |> Task.async_stream(
@@ -790,11 +821,21 @@ defmodule OpsCenter.Domain.FleetStatus do
   end
 
   @doc """
-  B-1740 (pure): stats rows `%{"service", "app_name", "lines"}` → apps (by
-  service) and host units (by app_name), each sorted by line count.
+  B-1740 (pure): stats rows `%{"service", "app_name", "hostname", "lines"}` →
+  apps (by service) and host units (by app_name), each sorted by line count.
+  A guest's UDP syslog row (`hostname` = the VM name of its `app_name`) counts
+  as that project's app.
   """
   @spec summarize_sources([map()]) :: map()
   def summarize_sources(rows) do
+    # A guest's own syslog lines (tag + VM-name hostname) are its app's lines.
+    rows =
+      Enum.map(rows, fn row ->
+        if guest_syslog_row?(row),
+          do: %{row | "service" => row["app_name"], "app_name" => ""},
+          else: row
+      end)
+
     {units, apps} = Enum.split_with(rows, &present(&1["app_name"]))
 
     %{
