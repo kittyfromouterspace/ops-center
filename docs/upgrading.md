@@ -48,9 +48,10 @@ No database migrations. The Elixir libraries stay at v1.1.0.
 
 > **First, mark every real site live (B-26).** From this release a project
 > counts as a **test site** unless it is marked live: its app gets
-> `OPS_CENTER_STAGE=test` (the runtime libraries turn that into a TEST
-> banner as they add it) and, once the `haproxy` role from this release has
-> run, every response gets `X-Robots-Tag: noindex, nofollow`.
+> `OPS_CENTER_STAGE=test` (opscenter-runtime v1.4.1 or later turns that into
+> a TEST banner, a `[TEST] ` tab title and `[TEST] ` mail subjects) and,
+> once the `haproxy` role from this release has run, every response gets
+> `X-Robots-Tag: noindex, nofollow`.
 >
 > 1. List your projects and decide which are real, public sites.
 > 2. Mark each one: `set_project_environment(project: "<slug>", environment: "live")`.
@@ -63,7 +64,6 @@ No database migrations. The Elixir libraries stay at v1.1.0.
 >
 > Every app also restarts in place once after the upgrade, because its env
 > gains `OPS_CENTER_STAGE`.
-
 
 - **Hosts can have their own internal-API credential (B-39).** Nothing changes
   until you act; the shared `INTERNAL_API_TOKEN` keeps working. To move a host
@@ -91,7 +91,11 @@ No database migrations. The Elixir libraries stay at v1.1.0.
   `ft_https` sends `noindex` for every other project backend
   (`haproxy_test_noindex: true`, the default). The project page and
   /missions show the stage: LIVE, TEST, TEST · UNMARKED or PLATFORM. The
-  banner itself comes with the runtime libraries.
+  banner comes with opscenter-runtime v1.4.1 or later: automatic for Laravel
+  and Flask; `OpsCenter.Runtime.StagePlug` for Phoenix;
+  `Stage::startOutputBuffer()` for plain PHP; `stageBannerProps()` /
+  `stageTitle()` in a per-request layout for Next.js. Skip v1.4.0: on Laravel
+  its rewrite replaced the response's view.
 - **Dev secrets for the coding agent (B-19).** New grant type
   `:dev_secrets_reader` and endpoint `POST /api/internal/dev-secrets/:slug`,
   returning only a project's `dev/<slug>` secrets. Off until the Agents
