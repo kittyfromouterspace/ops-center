@@ -44,6 +44,34 @@ No database migrations. The Elixir libraries stay at v1.1.0.
   It needs a builder from v1.1.10 or later: an older builder ignores
   `verify_tag`, and the channel refuses its builds as unverified.
 
+## Next release
+
+- **Logs and alerts know the environment (B-64).**
+  - Test projects and linked live projects get `OPS_CENTER_ENVIRONMENT`
+    (`test` / `live`) and, for a linked pair, `OPS_CENTER_ENV_PAIR` (the
+    live project's slug). **Each of them restarts in place once after the
+    upgrade** (the config hash moves). Projects without an environment and
+    live projects without a test project don't: their env is unchanged.
+    `link_environments` / `unlink_environments` now also roll the change out
+    to the test project.
+  - Apps put the two values on every log line (`environment`, `env_pair`)
+    once they run opscenter-runtime 1.6.0 or later. Nothing else changes for
+    an app until it bumps.
+  - `get_logs` and `get_vm_logs` take `environment` (`test`, `live`,
+    `none`): with a project, that member of its pair; without one (get_logs),
+    every project in that environment. Resolved from OpsCenter's records,
+    so syslog-only apps and older runtimes are covered.
+  - The mission page's TEST | LIVE switch keeps the open tab, so on LOGS it
+    shows the other environment's logs. The LOGS panel names the
+    environment and reads the same lines as `get_vm_logs`.
+  - **A test project's alerts no longer page.** A paging rule's alert on a
+    test project is sent as a notification (its metadata says
+    `tier_capped_from: page`), and a P1 situation whose projects are all test
+    notifies once instead of paging. Live and unset projects page as before.
+  - Per-environment thresholds are a config hook, empty by default:
+    `config :ops_center, OpsCenter.Monitoring.EnvironmentPolicy, thresholds:
+    %{test: %{error_rate_min_count: 50, log_silence_min_daily_lines: 500}}`.
+
 ## v1.1.41
 
 Upgrade core, ops-center-host and ops-center-builder together (the release

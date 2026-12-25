@@ -40,6 +40,7 @@ defmodule OpsCenter.Monitoring do
   alias OpsCenter.Insight.SituationNotifier
   alias OpsCenter.Monitoring.Attribution
   alias OpsCenter.Monitoring.Category
+  alias OpsCenter.Monitoring.EnvironmentPolicy
   alias OpsCenter.Monitoring.Finding
   alias OpsCenter.Monitoring.Registry
   alias OpsCenter.Monitoring.SliWindow
@@ -605,7 +606,12 @@ defmodule OpsCenter.Monitoring do
       end
 
     shadow = in_shadow?(f.rule_module)
-    tier = rule_tier(f.rule_module, shadow)
+    service_name = service_name(f.rule_module, f.scope_key)
+    attributed = attribute(f, service_name, existing, attribution)
+    rule_tier = rule_tier(f.rule_module, shadow)
+    # B-64: a test environment's alert never pages (EnvironmentPolicy).
+    project_env = project_environment(attributed.project_id, attribution)
+    tier = EnvironmentPolicy.cap_route(rule_tier, project_env)
     severity = severity_for_tier(tier, f.severity)
 
     metadata =
@@ -628,13 +634,12 @@ defmodule OpsCenter.Monitoring do
         "remediation" => OpsCenter.Monitoring.Rule.remediation_metadata_for(f.rule_module, f)
       })
       |> Map.merge(context_metadata(f))
+      |> Map.merge(capped_metadata(rule_tier, tier, project_env))
       |> enrich_with_recent_decisions(f.scope_key)
       |> enrich_with_budget(f)
 
     status = next_status(existing)
-    service_name = service_name(f.rule_module, f.scope_key)
     alert_type = alert_type(f.rule_module)
-    attributed = attribute(f, service_name, existing, attribution)
 
     params = %{
       service_name: service_name,
@@ -739,6 +744,21 @@ defmodule OpsCenter.Monitoring do
   end
 
   defp sync_affected_projects(_alert, _attributed, _attribution), do: :ok
+
+  # B-64: from the dispatch's attribution tables when loaded (one read per
+  # dispatch), else one lookup.
+  defp project_environment(nil, _attribution), do: nil
+
+  defp project_environment(id, %{ctx: %{loaded: true, id_to_environment: envs}}), do: Map.get(envs, id)
+
+  defp project_environment(id, _attribution), do: EnvironmentPolicy.environment_of_project_id(id)
+
+  # B-64: say on the alert why it did not page. Nothing changes for an alert
+  # whose route was not capped.
+  defp capped_metadata(rule_tier, tier, env) when rule_tier != tier,
+    do: %{"environment" => to_string(env), "tier_capped_from" => to_string(rule_tier)}
+
+  defp capped_metadata(_rule_tier, _tier, _env), do: %{}
 
   defp severity_for_tier(:dashboard, _declared), do: :info
 

@@ -13,6 +13,9 @@ defmodule OpsCenter.LogAnalysis.Rules.ErrorRateSpike do
   - Compares current 5m rate to prior 25m baseline
   - Fires when current > 5x baseline AND current > 10 errors
   - Severity: :critical at >= 10 errors/min (50 in the window), :warning otherwise
+  - B-64: the minimum count and the multiplier can differ per environment
+    (`EnvironmentPolicy`, keys `:error_rate_min_count`,
+    `:error_rate_spike_multiplier`); a test environment's spike never pages
 
   Rates are per MINUTE: the 5-minute count / 5 against the 25-minute baseline
   / 25. Until 2026-10-20 the message printed the 5-minute count as "/min"
@@ -25,6 +28,7 @@ defmodule OpsCenter.LogAnalysis.Rules.ErrorRateSpike do
 
   alias OpsCenter.LogAnalysis.Finding
   alias OpsCenter.LogAnalysis.Rules.TransportErrorClass
+  alias OpsCenter.Monitoring.EnvironmentPolicy
 
   @spike_multiplier 5.0
   @min_error_count 10
@@ -66,8 +70,19 @@ defmodule OpsCenter.LogAnalysis.Rules.ErrorRateSpike do
 
     Enum.flat_map(recent_by_service, fn {service, service_entries} ->
       count = length(service_entries)
+      # B-64: per-environment thresholds (EnvironmentPolicy); the constants
+      # unless configured.
+      min_count =
+        EnvironmentPolicy.threshold_for_slug(:error_rate_min_count, service, @min_error_count)
 
-      if count >= @min_error_count do
+      multiplier =
+        EnvironmentPolicy.threshold_for_slug(
+          :error_rate_spike_multiplier,
+          service,
+          @spike_multiplier
+        )
+
+      if count >= min_count do
         # A service with NO errors in the baseline window is the purest spike;
         # a `0` default here raised `length(0)` ("not a list") and crashed the
         # rule on exactly that case (2026-09-30).
@@ -76,7 +91,7 @@ defmodule OpsCenter.LogAnalysis.Rules.ErrorRateSpike do
         current_rate = count / @window_min
         ratio = current_rate / baseline_rate
 
-        if ratio >= @spike_multiplier do
+        if ratio >= multiplier do
           severity = if current_rate >= @critical_per_min, do: :critical, else: :warning
 
           [

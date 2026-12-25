@@ -109,6 +109,25 @@ TEST banner: `APP_ENV` stays `production` on unpaired projects. `Project.config`
 can't override it. The edge also answers `X-Robots-Tag: noindex, nofollow`
 for every project that isn't production (`haproxy_test_noindex`).
 
+### OPS_CENTER_ENVIRONMENT and OPS_CENTER_ENV_PAIR: logs per environment (B-64)
+
+Every stack gets them for the log shippers (opscenter-runtime 1.6.0 or
+later puts them on every JSON log line as `environment` and `env_pair`):
+
+| project | OPS_CENTER_ENVIRONMENT | OPS_CENTER_ENV_PAIR |
+|---|---|---|
+| test, linked to a live project | `test` | the live project's slug |
+| test, no live project | `test` | (unset) |
+| live, linked to a test project | `live` | its own slug |
+| live, no test project | (unset) | (unset) |
+| no environment, platform | (unset) | (unset) |
+
+Neither is set where nothing would change for the project, so those env
+files and config hashes stay as they were. OpsCenter answers environment
+questions from its own records (`get_logs(environment:)`, alert routing),
+so a line without the field is still filed correctly. `Project.config` and
+bindings can't override them.
+
 ### APP_ENV and the project's environment (B-57)
 
 For **laravel** and **php_plain**, `APP_ENV` follows the project's

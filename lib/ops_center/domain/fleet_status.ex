@@ -25,6 +25,7 @@ defmodule OpsCenter.Domain.FleetStatus do
   alias OpsCenter.Access
   alias OpsCenter.Access.Checks.FleetOperator
   alias OpsCenter.Domain.AppReachability
+  alias OpsCenter.Domain.Project
   alias OpsCenter.Domain.Server
   alias OpsCenter.Infrastructure.Patroni
   alias OpsCenter.Repo
@@ -169,6 +170,12 @@ defmodule OpsCenter.Domain.FleetStatus do
         description ~s{Time window to look back over (default "1h"). Accepts a relative duration like "30m", "6h", "3d" or an ISO8601 timestamp. Widen this when hunting an error that may be older than the last hour.}
       end
 
+      argument :environment, :string do
+        allow_nil? true
+
+        description ~s{B-64: "test", "live" or "none". Reads that member of the project's test/live pair (from either slug); "none" only matches a project without an environment.}
+      end
+
       run fn input, _context ->
         args = input.arguments
 
@@ -176,7 +183,8 @@ defmodule OpsCenter.Domain.FleetStatus do
          vm_logs(args.project,
            limit: args[:limit] || 50,
            filter: args[:filter],
-           since: args[:since]
+           since: args[:since],
+           environment: args[:environment]
          )}
       end
     end
@@ -223,6 +231,12 @@ defmodule OpsCenter.Domain.FleetStatus do
         description "Max lines (default 100)."
       end
 
+      argument :environment, :string do
+        allow_nil? true
+
+        description ~s{B-64: "test", "live" or "none". With `project`: that member of its test/live pair. Without: the app logs of every project in that environment (from the database, so syslog-only apps count too).}
+      end
+
       run fn input, _context ->
         args = input.arguments
 
@@ -233,7 +247,8 @@ defmodule OpsCenter.Domain.FleetStatus do
            unit: args[:unit],
            filter: args[:filter],
            since: args[:since],
-           limit: args[:limit] || 100
+           limit: args[:limit] || 100,
+           environment: args[:environment]
          )}
       end
     end
@@ -342,7 +357,7 @@ defmodule OpsCenter.Domain.FleetStatus do
   defp pending_by_slug do
     pending = OpsCenter.PendingUpdates.load(authorize?: false)
 
-    OpsCenter.Domain.Project
+    Project
     |> Ash.read!(authorize?: false)
     |> Map.new(&{&1.slug, Map.get(pending, &1.id)})
   end
@@ -509,6 +524,13 @@ defmodule OpsCenter.Domain.FleetStatus do
   defp parse_since(_), do: :error
 
   defp vm_logs(project, opts) do
+    case resolve_log_environment(project, opts[:environment]) do
+      {:ok, resolved} -> vm_logs_for(Keyword.get(resolved, :project, project), opts)
+      {:error, message} -> message
+    end
+  end
+
+  defp vm_logs_for(project, opts) do
     limit = Keyword.fetch!(opts, :limit)
     query = vm_logs_query(project, opts[:filter])
     query_opts = [limit: limit, start: opts[:since] || "1h"]
@@ -566,8 +588,6 @@ defmodule OpsCenter.Domain.FleetStatus do
     rejected_note(rejected) <> unreachable_note(unreachable)
   end
 
-  # --- VM/app logs from VictoriaLogs --------------------------------------
-
   @doc false
   def query_rejected?({_source, {:http, status, _body}}) when is_integer(status) and status in 400..499, do: true
 
@@ -607,6 +627,8 @@ defmodule OpsCenter.Domain.FleetStatus do
   defp query_rejected_note(rejected, status, body) do
     sources = source_names(rejected)
 
+    # --- VM/app logs from VictoriaLogs --------------------------------------
+
     reason =
       body |> to_string() |> String.replace_invalid() |> String.trim() |> String.slice(0, 300)
 
@@ -635,17 +657,21 @@ defmodule OpsCenter.Domain.FleetStatus do
   @spec vm_logs_query(String.t(), String.t() | nil) :: String.t()
   def vm_logs_query(project, filter) do
     case filter |> to_string() |> String.trim() do
-      "" -> project_match(project)
-      f -> "(#{project_match(project)}) AND (#{f})"
+      "" -> project_logs_match(project)
+      f -> "(#{project_logs_match(project)}) AND (#{f})"
     end
   end
 
-  # A project's app lines: `service` (BEAM apps, fusebox, console lines) OR the
-  # guest's own UDP syslog — VictoriaLogs files those under `app_name` (the tag)
-  # and `hostname` (the VM name, `<slug with hyphens>-<12 hex>`), with no
-  # `service`. The hostname check keeps a host unit that shares the project's
-  # name (the `fusebox` unit on `serverN`) out.
-  defp project_match(project) do
+  @doc """
+  A project's app lines: `service` (BEAM apps, fusebox, console lines) OR the
+  guest's own UDP syslog — VictoriaLogs files those under `app_name` (the tag)
+  and `hostname` (the VM name, `<slug with hyphens>-<12 hex>`), with no
+  `service`. The hostname check keeps a host unit that shares the project's
+  name (the `fusebox` unit on `serverN`) out. Public for the mission page's
+  LOGS panel (B-64), so both read the same lines.
+  """
+  @spec project_logs_match(String.t()) :: String.t()
+  def project_logs_match(project) do
     p = escape(project)
 
     ~s|service:"#{p}" OR (app_name:"#{p}" AND hostname:~"#{quote_regex(guest_hostname_regex(project))}")|
@@ -671,6 +697,13 @@ defmodule OpsCenter.Domain.FleetStatus do
 
   @doc false
   def logs(opts) do
+    case resolve_log_environment(opts[:project], opts[:environment]) do
+      {:ok, resolved} -> logs_for(Keyword.merge(opts, resolved))
+      {:error, message} -> message
+    end
+  end
+
+  defp logs_for(opts) do
     limit = Keyword.fetch!(opts, :limit)
     since = opts[:since] || "1h"
 
@@ -733,8 +766,6 @@ defmodule OpsCenter.Domain.FleetStatus do
   def scope_to_host(query, server),
     do: ~s|(#{query}) AND (hostname:"#{escape(server)}" OR NOT hostname:~"^server[0-9]+$")|
 
-  # --- B-1740: general log query + sources ---------------------------------
-
   defp local_vl_servers do
     case Server.names_with_capability("firecracker") do
       {:ok, names} -> MapSet.to_list(names)
@@ -757,7 +788,8 @@ defmodule OpsCenter.Domain.FleetStatus do
     parts =
       Enum.filter(
         [
-          present(opts[:project]) && "(#{project_match(opts[:project])})",
+          present(opts[:project]) && "(#{project_logs_match(opts[:project])})",
+          projects_match(opts[:projects]),
           present(opts[:unit]) && ~s(app_name:"#{escape(opts[:unit])}"),
           present(opts[:filter]) && "(#{String.trim(opts[:filter])})"
         ],
@@ -768,6 +800,92 @@ defmodule OpsCenter.Domain.FleetStatus do
       parts != [] -> {:ok, Enum.join(parts, " AND ")}
       present(opts[:server]) -> {:ok, "*"}
       true -> {:error, "get_logs needs at least one of: project, server, unit, filter."}
+    end
+  end
+
+  # B-64: an environment without a project — the OR of its projects' matches.
+  # --- B-1740: general log query + sources ---------------------------------
+
+  defp projects_match([_ | _] = slugs), do: "(" <> Enum.map_join(slugs, " OR ", &"(#{project_logs_match(&1)})") <> ")"
+
+  defp projects_match(_), do: false
+
+  @environments %{"test" => :test, "live" => :live, "none" => nil}
+
+  @doc """
+  B-64: resolve an `environment` argument (`test` | `live` | `none`, any
+  case) against the database. With a project: `{:ok, [project: member]}`,
+  that member of its test/live pair (`none`: the project itself, when it has
+  no environment). Without one: `{:ok, [projects: slugs]}`, every project in
+  that environment. No environment: unchanged. `{:error, message}` for an
+  unknown value, a missing side or an empty environment.
+  """
+  @spec resolve_log_environment(String.t() | nil, String.t() | nil) ::
+          {:ok, keyword()} | {:error, String.t()}
+  def resolve_log_environment(project, environment) do
+    env = environment |> to_string() |> String.trim() |> String.downcase()
+
+    cond do
+      env == "" and present(project) ->
+        {:ok, [project: project]}
+
+      env == "" ->
+        {:ok, []}
+
+      not Map.has_key?(@environments, env) ->
+        {:error, ~s(environment must be test, live or none, not "#{env}".)}
+
+      present(project) ->
+        pair_member(String.trim(project), env)
+
+      true ->
+        environment_projects(env)
+    end
+  end
+
+  defp pair_member(slug, env) do
+    case OpsCenter.Environments.pair(slug) do
+      {:error, :not_found} ->
+        {:error, "no project #{inspect(slug)}."}
+
+      {:ok, %{single: %{slug: s}}} when env == "none" ->
+        {:ok, [project: s]}
+
+      {:ok, %{single: %{}}} ->
+        {:error, "#{slug} has no #{env} environment (it is not part of a test/live pair)."}
+
+      {:ok, _pair} when env == "none" ->
+        {:error, "#{slug} is a #{current_environment(slug)} project, not one without an environment."}
+
+      {:ok, pair} ->
+        case Map.get(pair, String.to_existing_atom(env)) do
+          %{slug: member} -> {:ok, [project: member]}
+          nil -> {:error, "#{slug} has no #{env} environment."}
+        end
+    end
+  end
+
+  defp current_environment(slug) do
+    case OpsCenter.Environments.pair(slug) do
+      {:ok, %{test: %{slug: ^slug}}} -> "test"
+      _ -> "live"
+    end
+  end
+
+  defp environment_projects(env) do
+    wanted = Map.fetch!(@environments, env)
+
+    slugs =
+      Project
+      |> Ash.Query.select([:slug, :environment])
+      |> Ash.read!(authorize?: false)
+      |> Enum.filter(&(&1.environment == wanted))
+      |> Enum.map(& &1.slug)
+      |> Enum.sort()
+
+    case slugs do
+      [] -> {:error, "no project is in environment #{env}."}
+      slugs -> {:ok, [projects: slugs]}
     end
   end
 

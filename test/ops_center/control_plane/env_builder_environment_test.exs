@@ -103,13 +103,16 @@ defmodule OpsCenter.ControlPlane.EnvBuilderEnvironmentTest do
       end
     end
 
-    test "only APP_ENV differs between a test project and the same project unset" do
+    # B-64: a test project also gets OPS_CENTER_ENVIRONMENT=test.
+    test "only APP_ENV and OPS_CENTER_ENVIRONMENT differ between a test project and the same project unset" do
       p = project!(:laravel)
       unset = EnvBuilder.platform_env_map(p, "server4")
       test = EnvBuilder.platform_env_map(%{p | environment: :test}, "server4")
 
-      assert Map.keys(unset) == Map.keys(test)
-      assert Map.delete(unset, "APP_ENV") == Map.delete(test, "APP_ENV")
+      assert Map.keys(test) -- Map.keys(unset) == ["OPS_CENTER_ENVIRONMENT"]
+
+      assert Map.delete(unset, "APP_ENV") ==
+               test |> Map.delete("APP_ENV") |> Map.delete("OPS_CENTER_ENVIRONMENT")
     end
 
     test "switching a project to test changes desired_config_hash; back to live restores it" do

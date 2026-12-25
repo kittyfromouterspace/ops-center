@@ -43,6 +43,7 @@ defmodule OpsCenter.Monitoring.Attribution do
           db_to_slugs: %{String.t() => [String.t()]},
           server_to_ids: %{String.t() => [String.t()]},
           ip_to_server: %{String.t() => String.t()},
+          id_to_environment: %{String.t() => :test | :live},
           loaded: boolean()
         }
 
@@ -66,6 +67,7 @@ defmodule OpsCenter.Monitoring.Attribution do
       db_to_slugs: %{},
       server_to_ids: %{},
       ip_to_server: %{},
+      id_to_environment: %{},
       loaded: false
     }
 
@@ -100,6 +102,14 @@ defmodule OpsCenter.Monitoring.Attribution do
           Map.has_key?(server_name, r.server_id) and is_binary(r.observed_ip)
         end)
         |> Map.new(&{&1.observed_ip, Map.fetch!(server_name, &1.server_id)}),
+      # B-64: the alert policy caps a test project's paging route.
+      id_to_environment:
+        for(
+          %{environment: env} = p <- projects,
+          env in [:test, :live],
+          into: %{},
+          do: {p.id, env}
+        ),
       loaded: true
     }
   rescue

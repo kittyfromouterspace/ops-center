@@ -59,6 +59,7 @@ defmodule OpsCenter.ControlPlane.EnvBuilder do
     RELEASE_DISTRIBUTION RELEASE_COOKIE CLUSTER_IP RELEASE_NODE CLUSTER_NODES
     RELEASE_NODE_PREFIX CLUSTER_ADDR_PREFIX
     HEARTBEAT_ENDPOINT HEARTBEAT_PROJECT_SLUG HEARTBEAT_TOKEN
+    OPS_CENTER_ENVIRONMENT OPS_CENTER_ENV_PAIR
   )
 
   # Log-federation baseline: the LIVE fleet (B-278 finding #5, 2026-06-19).
@@ -296,6 +297,34 @@ defmodule OpsCenter.ControlPlane.EnvBuilder do
   def app_env_source(%{environment: :test}), do: {"staging", :test_default}
   def app_env_source(_project), do: {"production", :default}
 
+  @doc """
+  B-64: `OPS_CENTER_ENVIRONMENT` and `OPS_CENTER_ENV_PAIR` for a project.
+
+    * a test project: `test`, plus its live twin's slug as the pair when linked;
+    * a live project linked to a test project: `live`, and its own slug;
+    * an unset or unlinked live project: nothing (their env and config hash
+      stay what they were before B-64).
+
+  The opscenter-runtime (1.6.0+) JSON shippers put both on every log line as
+  `environment` / `env_pair`.
+  """
+  @spec environment_map(map()) :: %{optional(String.t()) => String.t()}
+  def environment_map(%{environment: :test, slug: slug}) when is_binary(slug) do
+    case OpsCenter.Environments.live_of(slug) do
+      %{slug: live} when is_binary(live) ->
+        %{"OPS_CENTER_ENVIRONMENT" => "test", "OPS_CENTER_ENV_PAIR" => live}
+
+      _ ->
+        %{"OPS_CENTER_ENVIRONMENT" => "test"}
+    end
+  end
+
+  def environment_map(%{environment: :live, environment_of: of, slug: slug})
+      when is_binary(of) and of != "" and is_binary(slug),
+      do: %{"OPS_CENTER_ENVIRONMENT" => "live", "OPS_CENTER_ENV_PAIR" => slug}
+
+  def environment_map(_project), do: %{}
+
   # MariaDB HAProxy frontend on the fc-bridge gateway (roles/mariadb).
   @mariadb_port 3306
 
@@ -307,6 +336,10 @@ defmodule OpsCenter.ControlPlane.EnvBuilder do
       # project); the runtime libraries show a TEST banner from it.
       "OPS_CENTER_STAGE" => OpsCenter.Projects.Stage.of(project)
     }
+
+    # B-64: the environment and pair identity for the log shippers. Empty for
+    # unset and unlinked live projects, so their env stays byte-identical.
+    base = Map.merge(base, environment_map(project))
 
     case stack_of(project) do
       stack when stack in [:phoenix, :otp] ->

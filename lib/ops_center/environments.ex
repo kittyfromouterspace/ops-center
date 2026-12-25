@@ -33,7 +33,7 @@ defmodule OpsCenter.Environments do
          :ok <- check_role(live, :live),
          :ok <- check_free(test, live),
          :ok <- check_source(live, test) do
-      Repo.transaction(fn ->
+      fn ->
         with {:ok, test} <- update(test, %{environment: :test}),
              {:ok, live} <-
                update(live, %{
@@ -47,7 +47,9 @@ defmodule OpsCenter.Environments do
         else
           {:error, message} -> Repo.rollback(message)
         end
-      end)
+      end
+      |> Repo.transaction()
+      |> tap(&resync_test/1)
     end
   end
 
@@ -63,7 +65,9 @@ defmodule OpsCenter.Environments do
       case update(live, %{environment_of: nil, artifact_source_slug: nil}) do
         {:ok, live} ->
           Logger.info("Environments: unlinked live=#{live.slug} from test=#{test_slug}")
-          {:ok, %{test: find(test_slug), live: live}}
+          test = find(test_slug)
+          resync_test({:ok, %{test: test}})
+          {:ok, %{test: test, live: live}}
 
         error ->
           error
@@ -102,6 +106,14 @@ defmodule OpsCenter.Environments do
   end
 
   # --- helpers ---------------------------------------------------------------
+
+  # B-64: the test project's env names its live twin (OPS_CENTER_ENV_PAIR).
+  # link/2 updates test before live points at it, and unlink/1 updates only
+  # live, so the test side's desired_config_hash is recomputed after commit.
+  defp resync_test({:ok, %{test: %{id: id}}}) when is_binary(id),
+    do: OpsCenter.ControlPlane.SyncIntent.sync_for_project(id)
+
+  defp resync_test(_), do: :ok
 
   defp fetch(slug) do
     case find(slug) do

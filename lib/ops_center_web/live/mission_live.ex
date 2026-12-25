@@ -1645,7 +1645,7 @@ defmodule OpsCenterWeb.MissionLive do
       </:actions>
     </.page_header>
 
-    <EnvironmentSwitch.environment_switch :if={@env_switch} switch={@env_switch} />
+    <EnvironmentSwitch.environment_switch :if={@env_switch} switch={@env_switch} tab={@active_tab} />
     <.link
       :if={is_nil(@env_switch) and @env_setup?}
       navigate={EnvironmentSwitch.setup_path(@project)}
@@ -4127,8 +4127,11 @@ defmodule OpsCenterWeb.MissionLive do
     e -> {:error, Exception.message(e)}
   end
 
-  defp sigint_build_query(slug, filters) do
-    parts = ["(service:#{slug} OR app_name:#{slug})"]
+  @doc false
+  # B-64: the same project match as get_vm_logs (quoted slug, the guest-syslog
+  # VM-hostname check), so the panel and the MCP tool read the same lines.
+  def sigint_build_query(slug, filters) do
+    parts = ["(#{OpsCenter.Domain.FleetStatus.project_logs_match(slug)})"]
 
     parts =
       case filters.level do
@@ -4224,6 +4227,11 @@ defmodule OpsCenterWeb.MissionLive do
 
   defp sigint_panel(assigns) do
     ~H"""
+    <%!-- B-64: which environment's logs these are; the TEST | LIVE switch
+        above opens the other member on this tab. --%>
+    <div data-logs-env class="mb-2 font-mono text-xs uppercase tracking-wider opacity-70">
+      Logs · {OpsCenter.Projects.Stage.label(@project)} · {@project.slug}
+    </div>
     <form id="sigint-filter-form" phx-change="sigint_filter" class="cyber-card p-3 mb-4">
       <div class="flex flex-wrap gap-3 items-end">
         <div class="form-control">

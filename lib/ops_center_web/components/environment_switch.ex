@@ -74,6 +74,9 @@ defmodule OpsCenterWeb.Components.EnvironmentSwitch do
   defp behind?(_), do: false
 
   attr :switch, :map, required: true
+  # B-64: the open tab; the other side's link keeps it, so switching on LOGS
+  # shows the other member's logs.
+  attr :tab, :atom, default: :overview
 
   def environment_switch(assigns) do
     ~H"""
@@ -82,8 +85,8 @@ defmodule OpsCenterWeb.Components.EnvironmentSwitch do
       aria-label="Environment"
       class="mb-4 flex flex-wrap items-stretch gap-2 font-mono text-xs tracking-wider"
     >
-      <.env_side env={:live} side={@switch.live} />
-      <.env_side env={:test} side={@switch.test} />
+      <.env_side env={:live} side={@switch.live} tab={@tab} />
+      <.env_side env={:test} side={@switch.test} tab={@tab} />
       <.link
         :if={@switch.live_behind? and is_binary(@switch[:setup])}
         navigate={@switch[:setup]}
@@ -105,6 +108,7 @@ defmodule OpsCenterWeb.Components.EnvironmentSwitch do
 
   attr :env, :atom, required: true
   attr :side, :map, required: true
+  attr :tab, :atom, default: :overview
 
   defp env_side(%{side: %{state: :current}} = assigns) do
     ~H"""
@@ -121,7 +125,7 @@ defmodule OpsCenterWeb.Components.EnvironmentSwitch do
   defp env_side(%{side: %{state: :other}} = assigns) do
     ~H"""
     <.link
-      navigate={"/missions/#{@side.slug}"}
+      navigate={side_path(@side.slug, @tab)}
       data-env={@env}
       class="rounded border border-base-content/20 px-3 py-1.5 transition-colors hover:border-primary hover:text-primary"
     >
@@ -177,6 +181,11 @@ defmodule OpsCenterWeb.Components.EnvironmentSwitch do
     <span class="ml-2 opacity-70">{@side.healthy} up</span>
     """
   end
+
+  @doc "The other side's mission page, on the same tab (none for the overview)."
+  @spec side_path(String.t(), atom()) :: String.t()
+  def side_path(slug, tab) when tab in [nil, :overview], do: "/missions/#{slug}"
+  def side_path(slug, tab), do: "/missions/#{slug}?tab=#{tab}"
 
   defp label(:live), do: "LIVE"
   defp label(:test), do: "TEST"

@@ -34,6 +34,7 @@ defmodule OpsCenter.Monitoring.Rules.LogShippingSilent do
   use OpsCenter.Monitoring.Rule
 
   alias OpsCenter.Infrastructure.FirecrackerManager
+  alias OpsCenter.Monitoring.EnvironmentPolicy
   alias OpsCenter.Monitoring.Finding
   alias OpsCenter.Repo
   alias OpsCenter.VictoriaLogs.Client
@@ -129,7 +130,13 @@ defmodule OpsCenter.Monitoring.Rules.LogShippingSilent do
 
     apps =
       for {slug, n} <- day_apps,
-          n >= @min_daily_lines,
+          # B-64: per-environment floor (EnvironmentPolicy); the constant unless configured.
+          n >=
+            EnvironmentPolicy.threshold_for_slug(
+              :log_silence_min_daily_lines,
+              slug,
+              @min_daily_lines
+            ),
           Map.get(recent_apps, slug, 0) == 0,
           MapSet.member?(live, slug),
           do: {:app, slug, n}

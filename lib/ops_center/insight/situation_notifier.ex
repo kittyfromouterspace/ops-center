@@ -9,7 +9,9 @@ defmodule OpsCenter.Insight.SituationNotifier do
   situation-based notifier WOULD send:
 
     * **P1 → page** when a situation first reaches P1, and a reminder every
-      `@page_reminder_s` (24 h) while it stays P1;
+      `@page_reminder_s` (24 h) while it stays P1 — unless every project in it
+      is a test environment (B-64, `EnvironmentPolicy.max_route/1`): then it
+      notifies like a P2;
     * **P2 → notify once**, and again only when it worsens (from P3/P4);
     * **P3 / P4 → one daily digest** line per situation per UTC day;
     * **silent** while `in_flight` or `acked` (B-2493), or while the owner has
@@ -44,6 +46,7 @@ defmodule OpsCenter.Insight.SituationNotifier do
   alias OpsCenter.Insight.Replay.Incidents
   alias OpsCenter.Insight.Situation
   alias OpsCenter.Insight.SituationNotification
+  alias OpsCenter.Monitoring.EnvironmentPolicy
   alias OpsCenter.Repo
 
   require Ash.Query
@@ -69,6 +72,8 @@ defmodule OpsCenter.Insight.SituationNotifier do
     cond do
       to_string(s.ownership) in @silent_ownership -> :none
       s.status == :investigating -> :none
+      # B-64: a situation on test environments only never pages.
+      s.band == "P1" and Map.get(s, :max_route) == :notify -> notify(last)
       s.band == "P1" -> page(last, now)
       s.band == "P2" -> notify(last)
       s.band in ["P3", "P4"] -> digest(last, now)
@@ -110,7 +115,14 @@ defmodule OpsCenter.Insight.SituationNotifier do
       last = last_by_key(Enum.map(open, & &1.key))
       live? = authoritative?()
 
+      envs =
+        open
+        |> Enum.flat_map(&(&1.projects || []))
+        |> Enum.uniq()
+        |> EnvironmentPolicy.environments_for_slugs()
+
       open
+      |> Enum.map(&Map.put(&1, :max_route, max_route(&1, envs)))
       |> Enum.flat_map(fn s ->
         case decide(s, Map.get(last, s.key), now) do
           :none ->
@@ -131,6 +143,8 @@ defmodule OpsCenter.Insight.SituationNotifier do
       Logger.warning("Insight.SituationNotifier failed: #{Exception.message(e)}")
       0
   end
+
+  defp max_route(s, envs), do: EnvironmentPolicy.max_route(Enum.map(s.projects || [], &Map.get(envs, &1)))
 
   defp deliver(kind, s) do
     title = String.slice("#{s.band} · #{s.title || s.key}", 0, 80)

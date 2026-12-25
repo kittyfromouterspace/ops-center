@@ -64,10 +64,28 @@ defmodule OpsCenter.Access.Checks do
     def match?(actor, %{subject: %Ash.ActionInput{arguments: args}}, _) do
       blank?(Map.get(args, :server)) and blank?(Map.get(args, :unit)) and
         safe_filter?(Map.get(args, :filter)) and
-        OpsCenter.Access.project_access?(actor, Map.get(args, :project))
+        OpsCenter.Access.project_access?(actor, Map.get(args, :project)) and
+        environment_member_access?(actor, args)
     end
 
     def match?(_, _, _), do: false
+
+    # B-64: `environment` reads another member of the project's test/live
+    # pair; the actor must be able to access that member too. A resolution
+    # error is allowed through: the action answers it as text, reading nothing.
+    defp environment_member_access?(actor, args) do
+      case Map.get(args, :environment) do
+        env when env in [nil, ""] ->
+          true
+
+        env ->
+          case OpsCenter.Domain.FleetStatus.resolve_log_environment(Map.get(args, :project), env) do
+            {:ok, [project: member]} -> OpsCenter.Access.project_access?(actor, member)
+            {:ok, _} -> false
+            {:error, _} -> true
+          end
+      end
+    end
 
     defp blank?(v), do: v in [nil, ""]
 
