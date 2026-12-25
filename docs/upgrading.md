@@ -44,6 +44,19 @@ No database migrations. The Elixir libraries stay at v1.1.0.
   It needs a builder from v1.1.10 or later: an older builder ignores
   `verify_tag`, and the channel refuses its builds as unverified.
 
+## v1.1.41
+
+Upgrade core, ops-center-host and ops-center-builder together (the release
+channel does this). Host and builder change only their version.
+
+- **MCP log tools see syslog guests (B-61).** `get_vm_logs`, `get_logs(project:)`
+  and `list_log_sources` now count a record as project X's app log when it
+  carries `service: X`, or `app_name: X` from a VM whose hostname is
+  `x-<12 hex>`. PHP and Node apps shipping over syslog (runtime before 1.5.0,
+  or as fallback) show up under their project instead of under host units;
+  host units of the same name (e.g. the `fusebox` daemon) stay out. The web
+  UI already matched both fields. Nothing to do on upgrade.
+
 ## v1.1.40
 
 > **First, mark every real site live (B-26).** From this release a project
