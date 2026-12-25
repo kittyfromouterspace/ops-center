@@ -652,7 +652,8 @@ defmodule OpsCenter.Domain.FleetStatus do
   end
 
   defp guest_hostname_regex(project) do
-    "^" <> (project |> String.trim() |> String.replace("_", "-") |> regex_escape()) <> "-[0-9a-f]{12}$"
+    "^" <>
+      (project |> String.trim() |> String.replace("_", "-") |> regex_escape()) <> "-[0-9a-f]{12}$"
   end
 
   defp regex_escape(s), do: String.replace(s, ~r/[.^$*+?()\[\]{}|\\]/, "\\\\\\0")
@@ -832,7 +833,7 @@ defmodule OpsCenter.Domain.FleetStatus do
     rows =
       Enum.map(rows, fn row ->
         if guest_syslog_row?(row),
-          do: %{row | "service" => row["app_name"], "app_name" => ""},
+          do: Map.merge(row, %{"service" => row["app_name"], "app_name" => ""}),
           else: row
       end)
 
