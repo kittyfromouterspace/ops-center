@@ -207,33 +207,36 @@ defmodule OpsCenterWeb.VmLive do
       <:actions>
         <.status_badge status={@vm.status} class="badge-lg" />
         <%!-- B-5399: only the actions that fit the status, and each asks first. --%>
-        <button
+        <.button
           :if={@vm.status in [:stopped, :error]}
           id="vm-start"
-          class="btn btn-sm btn-success tracking-wider"
+          variant="primary"
+          size="sm"
           phx-click="start_vm"
-          data-confirm={"Start #{@vm.name}?"}
+          confirm={"Start #{@vm.name}?"}
         >
           Start
-        </button>
-        <button
+        </.button>
+        <.button
           :if={@vm.status in [:running, :starting]}
           id="vm-stop"
-          class="btn btn-sm btn-error tracking-wider"
+          variant="danger"
+          size="sm"
           phx-click="stop_vm"
-          data-confirm={"Stop #{@vm.name}? What runs on it goes offline until the VM is started again."}
+          confirm={"Stop #{@vm.name}? What runs on it goes offline until the VM is started again."}
         >
           Stop
-        </button>
-        <button
+        </.button>
+        <.button
           :if={@vm.status in [:running, :error]}
           id="vm-restart"
-          class="btn btn-sm btn-warning tracking-wider"
+          variant="secondary"
+          size="sm"
           phx-click="restart_vm"
-          data-confirm={"Restart #{@vm.name}? What runs on it is briefly offline."}
+          confirm={"Restart #{@vm.name}? What runs on it is briefly offline."}
         >
           Restart
-        </button>
+        </.button>
       </:actions>
     </.page_header>
 

@@ -357,15 +357,16 @@ defmodule OpsCenterWeb.UsersLive do
               >
                 <.icon name="hero-check" class="size-4" /> APPROVE
               </button>
-              <button
+              <.button
                 id={"reject-user-#{user.id}"}
-                class="btn btn-error btn-sm flex-1 tracking-wider"
+                variant="danger"
+                size="sm"
                 phx-click="reject_user"
                 phx-value-id={user.id}
-                data-confirm={reject_confirm(user)}
+                confirm={reject_confirm(user)}
               >
-                <.icon name="hero-x-mark" class="size-4" /> REJECT
-              </button>
+                <.icon name="hero-x-mark" class="size-4" /> Reject
+              </.button>
             </div>
           </div>
         </div>
@@ -466,46 +467,50 @@ defmodule OpsCenterWeb.UsersLive do
           <:field label="Registered">{format_datetime(user.inserted_at)}</:field>
           <:field label="Actions">
             <div class="flex flex-wrap gap-x-3 gap-y-1">
-              <button
+              <.button
                 :if={user.status == :active}
-                class="text-primary/60 hover:text-primary text-[0.6rem] tracking-widest uppercase"
+                variant="ghost"
+                size="xs"
                 phx-click="toggle_edit"
                 phx-value-id={user.id}
               >
                 {if @editing_user_id == user.id, do: "Close", else: "Change role"}
-              </button>
-              <button
+              </.button>
+              <.button
                 :if={user.status in [:rejected, :deactivated]}
                 id={"reactivate-user-#{user.id}"}
-                class="text-success/60 hover:text-success text-[0.6rem] tracking-widest uppercase"
+                variant="ghost"
+                size="xs"
                 phx-click="approve_user"
                 phx-value-id={user.id}
               >
                 Reactivate
-              </button>
-              <button
+              </.button>
+              <.button
                 :if={invitation_pending?(user)}
                 id={"resend-invitation-#{user.id}"}
-                class="text-primary/60 hover:text-primary text-[0.6rem] tracking-widest uppercase"
+                variant="ghost"
+                size="xs"
                 phx-click="resend_invitation"
                 phx-value-id={user.id}
               >
                 Resend invitation
-              </button>
+              </.button>
               <%!-- B-5399: not for the signed-in admin; the server refuses it too. --%>
-              <button
+              <.button
                 :if={user.status == :active and not self?(user, @current_user)}
                 id={"deactivate-user-#{user.id}"}
-                class="text-error/70 hover:text-error text-[0.6rem] tracking-widest uppercase"
+                variant="danger"
+                size="xs"
                 phx-click="deactivate_user"
                 phx-value-id={user.id}
-                data-confirm={deactivate_confirm(user)}
+                confirm={deactivate_confirm(user)}
               >
                 Deactivate
-              </button>
+              </.button>
               <span
                 :if={user.status == :active and self?(user, @current_user)}
-                class="text-base-content/40 text-[0.6rem] tracking-wider"
+                class="text-base-content/70 text-xs self-center"
               >
                 This is you
               </span>
@@ -535,21 +540,18 @@ defmodule OpsCenterWeb.UsersLive do
         </select>
         <%!-- B-5393: the role changes on Save, not when the select changes.
              B-5399: Save asks first; the question names the user. --%>
-        <button
-          type="submit"
-          class="btn btn-primary btn-sm tracking-wider"
-          data-confirm={role_confirm(user, @current_user)}
-        >
+        <.button type="submit" variant="primary" size="sm" confirm={role_confirm(user, @current_user)}>
           Save
-        </button>
-        <button
+        </.button>
+        <.button
           type="button"
-          class="btn btn-ghost btn-sm tracking-wider"
+          variant="ghost"
+          size="sm"
           phx-click="toggle_edit"
           phx-value-id={user.id}
         >
           Close
-        </button>
+        </.button>
       </form>
     </div>
 

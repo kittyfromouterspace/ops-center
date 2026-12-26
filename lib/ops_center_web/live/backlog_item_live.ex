@@ -196,34 +196,37 @@ defmodule OpsCenterWeb.BacklogItemLive do
             class="input input-sm input-bordered w-32"
             required
           />
-          <button
+          <.button
             id="ticket-supersede"
-            class="btn btn-sm btn-warning"
+            variant="danger"
+            size="sm"
             type="submit"
-            data-confirm={"Supersede #{@number}? It closes as replaced by the ticket you entered."}
+            confirm={"Supersede #{@number}? It closes as replaced by the ticket you entered."}
           >
             Supersede
-          </button>
+          </.button>
         </form>
         <div class="flex gap-2">
-          <button
+          <.button
             :if={@item.status not in [:deferred, :shipped, :superseded]}
             id="ticket-defer"
-            class="btn btn-sm btn-ghost"
+            variant="ghost"
+            size="sm"
             phx-click="defer"
-            data-confirm={"Defer #{@number}? It leaves the active queue until someone reopens it."}
+            confirm={"Defer #{@number}? It leaves the active queue until someone reopens it."}
           >
             Defer
-          </button>
-          <button
+          </.button>
+          <.button
             :if={@item.status in [:deferred, :shipped, :superseded]}
             id="ticket-reopen"
-            class="btn btn-sm btn-ghost"
+            variant="ghost"
+            size="sm"
             phx-click="reopen"
-            data-confirm={"Reopen #{@number}? It goes back to the active queue as open."}
+            confirm={"Reopen #{@number}? It goes back to the active queue as open."}
           >
             Reopen
-          </button>
+          </.button>
         </div>
       </div>
 

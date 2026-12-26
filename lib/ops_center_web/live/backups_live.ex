@@ -52,14 +52,15 @@ defmodule OpsCenterWeb.BackupsLive do
     >
       <:actions>
         <%!-- B-5399 --%>
-        <button
+        <.button
           id="backup-run"
+          variant="primary"
+          size="sm"
           phx-click="trigger-backup"
-          class="btn btn-primary btn-sm"
-          data-confirm="Run a backup of all databases now? It runs on the database host and can take a while."
+          confirm="Run a backup of all databases now? It runs on the database host and can take a while."
         >
           <.icon name="hero-arrow-up-tray" class="size-4" /> Run backup
-        </button>
+        </.button>
         <button phx-click="refresh-backups" class="btn btn-ghost btn-sm">
           <.icon name="hero-arrow-path" class="size-4" /> Refresh
         </button>

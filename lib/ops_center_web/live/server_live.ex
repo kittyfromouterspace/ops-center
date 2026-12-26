@@ -120,24 +120,26 @@ defmodule OpsCenterWeb.ServerLive do
       <:actions>
         <.status_badge status={@server.status} class="badge-lg" />
         <%!-- B-5399: only the action that fits the status, and it asks first. --%>
-        <button
+        <.button
           :if={@server.status == :online}
           id="server-drain"
-          class="btn btn-sm btn-warning tracking-wider"
+          variant="danger"
+          size="sm"
           phx-click="drain"
-          data-confirm={"Drain #{@server.name}? No new work is placed on it until you bring it online again."}
+          confirm={"Drain #{@server.name}? No new work is placed on it until you bring it online again."}
         >
           Drain
-        </button>
-        <button
+        </.button>
+        <.button
           :if={@server.status != :online}
           id="server-bring-online"
-          class="btn btn-sm btn-success tracking-wider"
+          variant="primary"
+          size="sm"
           phx-click="bring_online"
-          data-confirm={"Bring #{@server.name} online? New work can be placed on it again."}
+          confirm={"Bring #{@server.name} online? New work can be placed on it again."}
         >
           Bring online
-        </button>
+        </.button>
       </:actions>
     </.page_header>
 

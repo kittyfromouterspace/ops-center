@@ -19,11 +19,11 @@ lib/ops_center_web/live/atlas_live.ex raw_button 2
 lib/ops_center_web/live/atlas_live.ex raw_table 1
 lib/ops_center_web/live/atlas_live.ex small_text 9
 lib/ops_center_web/live/backlog_item_live.ex raw_badge 3
-lib/ops_center_web/live/backlog_item_live.ex raw_button 9
+lib/ops_center_web/live/backlog_item_live.ex raw_button 6
 lib/ops_center_web/live/backlog_item_live.ex strftime 1
 lib/ops_center_web/live/backlog_live.ex raw_button 3
 lib/ops_center_web/live/backlog_live.ex raw_table 1
-lib/ops_center_web/live/backups_live.ex raw_button 2
+lib/ops_center_web/live/backups_live.ex raw_button 1
 lib/ops_center_web/live/backups_live.ex strftime 1
 lib/ops_center_web/live/build_container_live.ex small_text 2
 lib/ops_center_web/live/build_container_live.ex strftime 4
@@ -86,7 +86,7 @@ lib/ops_center_web/live/mission_live/processes_component.ex raw_badge 2
 lib/ops_center_web/live/mission_live/processes_component.ex raw_button 3
 lib/ops_center_web/live/mission_live/processes_component.ex raw_table 1
 lib/ops_center_web/live/missions_live.ex raw_badge 2
-lib/ops_center_web/live/notification_preferences_live.ex raw_button 2
+lib/ops_center_web/live/notification_preferences_live.ex raw_button 1
 lib/ops_center_web/live/reboot_waves_live.ex raw_table 2
 lib/ops_center_web/live/secrets_live.ex raw_button 13
 lib/ops_center_web/live/secrets_live.ex raw_table 2
@@ -96,7 +96,6 @@ lib/ops_center_web/live/security_live.ex raw_table 1
 lib/ops_center_web/live/security_live.ex small_text 9
 lib/ops_center_web/live/security_live.ex strftime 4
 lib/ops_center_web/live/server_live.ex raw_badge 1
-lib/ops_center_web/live/server_live.ex raw_button 2
 lib/ops_center_web/live/server_live.ex raw_table 1
 lib/ops_center_web/live/server_live.ex strftime 1
 lib/ops_center_web/live/settings_live.ex raw_button 11
@@ -106,9 +105,8 @@ lib/ops_center_web/live/settings_live.ex strftime 3
 lib/ops_center_web/live/slo_attainment_live.ex raw_badge 1
 lib/ops_center_web/live/slo_attainment_live.ex raw_button 1
 lib/ops_center_web/live/users_live.ex raw_badge 1
-lib/ops_center_web/live/users_live.ex raw_button 7
-lib/ops_center_web/live/users_live.ex small_text 3
+lib/ops_center_web/live/users_live.ex raw_button 4
 lib/ops_center_web/live/vm_live.ex raw_badge 1
-lib/ops_center_web/live/vm_live.ex raw_button 6
+lib/ops_center_web/live/vm_live.ex raw_button 3
 lib/ops_center_web/live/vm_live.ex raw_table 1
 lib/ops_center_web/live/vm_live.ex strftime 1
