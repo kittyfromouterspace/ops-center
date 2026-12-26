@@ -15,7 +15,14 @@ defmodule OpsCenterWeb.LayoutInventedStatusTest do
       user = Factory.create!(unquote(factory))
       {:ok, view, html} = conn |> log_in_user(user) |> live(~p"/security")
 
-      for text <- ["Systems Nominal", "SEC-LVL", "Cyber Command", "v2.0", "SYS::ACTIVE", ">ONLINE<"] do
+      for text <- [
+            "Systems Nominal",
+            "SEC-LVL",
+            "Cyber Command",
+            "v2.0",
+            "SYS::ACTIVE",
+            ">ONLINE<"
+          ] do
         refute html =~ text, "the shell still shows #{text}"
       end
 
