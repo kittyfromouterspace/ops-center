@@ -16,7 +16,7 @@ defmodule OpsCenterWeb.Plugs.RequireTotpVerified do
   import Phoenix.Controller, only: [redirect: 2]
   import Plug.Conn
 
-  @exempt_exact ~w(/totp-verify /totp-callback /sign-out /sign-in /reset)
+  @exempt_exact ~w(/totp-verify /sign-out /sign-in /reset)
   # AshAuthentication's own strategy routes (password sign-in, reset, confirm).
   # NOT the whole /auth prefix: /auth/github/* is the GitHub connect flow.
   @exempt_prefixes ~w(/auth/user/ /reset/)

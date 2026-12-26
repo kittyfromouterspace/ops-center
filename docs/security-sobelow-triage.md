@@ -44,6 +44,7 @@ came from. Hence a closure per statement.
 | `markdown_export.ex` `write_item/2` | Writing to a computed path is the function. Every component goes through `safe_number/1` / `safe_component/1` (`[A-Za-z0-9-]`), so `/`, `.` and `\` cannot survive. |
 | `runbook_controller.ex` `show/2` | Read is reachable only via `safe_path/1`'s containment check. |
 | `learning_loop.ex` `read_incident/1` | Reachable only via `sync_incidents/1`'s `DocAllowlist` gate. |
+| `security_live.ex` `qr_code/1` | `XSS.Raw` on the 2FA setup QR code. The SVG is drawn by EQRCode from the otpauth URI; the account's address is encoded in the QR modules and is not in the markup (`totp_qr_test.exs`). Was a line-number entry in `.sobelow-skips` until B-5393 moved the code. |
 
 Each names its test. If someone weakens a filter, the test fails — the comment
 cannot quietly become untrue.

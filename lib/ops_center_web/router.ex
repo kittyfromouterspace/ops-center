@@ -162,16 +162,12 @@ defmodule OpsCenterWeb.Router do
   scope "/", OpsCenterWeb do
     pipe_through :browser
 
-    # TOTP verification route (must be before authenticated routes)
-    ash_authentication_live_session :totp_verification,
-      on_mount: [{OpsCenterWeb.LiveUserAuth, :live_user_required_no_totp_check}] do
-      live "/totp-verify", TotpVerifyLive
-    end
-
-    # Completes the TOTP second factor. The flag is flipped ONLY for a
-    # server-signed proof minted by TotpVerifyLive after a real code check —
-    # a bare `?verified=true` here used to be a 2FA bypass.
-    get "/totp-callback", TotpController, :callback
+    # B-5392: the TOTP second factor is a controller page with native POST
+    # forms. It works before any JavaScript has run (password managers), the
+    # code never travels in a URL, and the controller writes the session
+    # flags itself. RequireTotpVerified exempts exactly this path.
+    get "/totp-verify", TotpController, :new
+    post "/totp-verify", TotpController, :create
 
     # B-5063: the signed-in user's sidebar as JSON, for add-on pages mounted
     # under this origin (Agents at /agents).
