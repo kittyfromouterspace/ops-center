@@ -24,7 +24,12 @@ defmodule OpsCenterWeb.SecretsBindingsTest do
 
   defp bind!(project, name, key) do
     ContainerBinding.create_binding!(
-      %{project_slug: project.slug, env_var_name: name, secret_service: "b5396svc", secret_key: key},
+      %{
+        project_slug: project.slug,
+        env_var_name: name,
+        secret_service: "b5396svc",
+        secret_key: key
+      },
       authorize?: false
     )
   end
@@ -40,7 +45,10 @@ defmodule OpsCenterWeb.SecretsBindingsTest do
     %{project: Factory.create!(:project)}
   end
 
-  test "test resolve lists each variable and whether it resolves, never a value", %{conn: conn, project: p} do
+  test "test resolve lists each variable and whether it resolves, never a value", %{
+    conn: conn,
+    project: p
+  } do
     :ok = Secret.set_secret("b5396svc", "present", "s3cr3t-value", "test", authorize?: false)
     bind!(p, "HAS_SECRET", "present")
     bind!(p, "NO_SECRET", "absent")
@@ -86,7 +94,7 @@ defmodule OpsCenterWeb.SecretsBindingsTest do
       }
     })
 
-    assert has_element?(view, "#binding-form-error", "letters, digits and underscores")
+    assert has_element?(view, "#binding-form-error", "must contain only letters, digits and underscores")
     assert has_element?(view, "#binding-form")
     assert ContainerBinding.list_for_project!(p.slug, authorize?: false) == []
   end

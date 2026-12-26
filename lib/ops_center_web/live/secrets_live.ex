@@ -67,6 +67,8 @@ defmodule OpsCenterWeb.SecretsLive do
        editing_secret: nil,
        secret_form: %{"service" => "", "key" => "", "value" => "", "description" => ""},
        # Binding form
+       resolve_result: nil,
+       binding_error: nil,
        show_binding_form: false,
        editing_binding: nil,
        binding_form: %{
@@ -178,13 +180,20 @@ defmodule OpsCenterWeb.SecretsLive do
       |> ContainerBinding.list_all!()
       |> Enum.filter(&(&1.project_slug == slug))
 
-    {:noreply, assign(socket, selected_project: slug, bindings: bindings)}
+    {:noreply,
+     assign(socket,
+       selected_project: slug,
+       bindings: bindings,
+       resolve_result: nil,
+       binding_error: nil
+     )}
   end
 
   def handle_event("new_binding", _params, socket) do
     {:noreply,
      assign(socket,
        show_binding_form: true,
+       binding_error: nil,
        editing_binding: nil,
        available_keys: [],
        binding_form: %{
@@ -202,6 +211,7 @@ defmodule OpsCenterWeb.SecretsLive do
     {:noreply,
      assign(socket,
        show_binding_form: true,
+       binding_error: nil,
        editing_binding: binding,
        available_keys: keys_for_service(socket.assigns.secrets_by_service, binding.secret_service),
        binding_form: %{
@@ -233,6 +243,10 @@ defmodule OpsCenterWeb.SecretsLive do
          "description" => params["description"] || ""
        }
      )}
+  end
+
+  def handle_event("clear_resolve_result", _params, socket) do
+    {:noreply, assign(socket, resolve_result: nil)}
   end
 
   def handle_event("cancel_binding_form", _params, socket) do
@@ -270,15 +284,21 @@ defmodule OpsCenterWeb.SecretsLive do
 
         {:noreply,
          socket
-         |> assign(bindings: bindings, show_binding_form: false, editing_binding: nil)
+         |> assign(
+           bindings: bindings,
+           show_binding_form: false,
+           editing_binding: nil,
+           binding_error: nil,
+           resolve_result: nil
+         )
          |> put_flash(:info, "BINDING STORED // Reconciler will converge")}
 
       {:error, error} ->
+        # B-5396: said in the form, which stays open with what was typed.
         {:noreply,
-         put_flash(
-           socket,
-           :error,
-           ErrorMessage.message(error, "The environment variable was not saved")
+         assign(socket,
+           binding_error: ErrorMessage.message(error, "The environment variable was not saved"),
+           binding_form: Map.merge(socket.assigns.binding_form, params)
          )}
     end
   end
@@ -325,7 +345,7 @@ defmodule OpsCenterWeb.SecretsLive do
 
       {:noreply,
        socket
-       |> assign(bindings: bindings)
+       |> assign(bindings: bindings, resolve_result: nil)
        |> put_flash(
          :info,
          "Environment variable #{binding.env_var_name} is deleted. The mission gets the change."
@@ -350,11 +370,24 @@ defmodule OpsCenterWeb.SecretsLive do
   end
 
   def handle_event("resolve_secrets", _params, socket) do
+    # B-5396: the result is shown on the page (a flash was easy to miss and
+    # said only a count). Names and yes/no; a value never leaves the resolver.
     slug = socket.assigns.selected_project
-    env_vars = ContainerSecretResolver.resolve(slug)
-    count = map_size(env_vars)
+    resolved = slug |> ContainerSecretResolver.resolve() |> Map.keys() |> MapSet.new()
 
-    {:noreply, put_flash(socket, :info, "RESOLVED #{count} ENV VARIABLE(S) // Mission #{slug}")}
+    rows =
+      socket.assigns.bindings
+      |> Enum.filter(& &1.is_active)
+      |> Enum.map(&{&1.env_var_name, MapSet.member?(resolved, &1.env_var_name)})
+      |> Enum.sort()
+
+    {:noreply, assign(socket, resolve_result: rows)}
+  end
+
+  defp resolve_summary([]), do: "This mission has no active environment variables to resolve."
+
+  defp resolve_summary(rows) do
+    "#{Enum.count(rows, &elem(&1, 1))} of #{length(rows)} environment variables resolve to a stored secret."
   end
 
   defp reload_bindings(project_slug, user) do
@@ -645,13 +678,52 @@ defmodule OpsCenterWeb.SecretsLive do
           <span class="font-medium text-primary/80">{@selected_project}</span> containers.
         </p>
         <div class="flex gap-2">
-          <button class="btn btn-ghost btn-sm tracking-wider" phx-click="resolve_secrets">
-            <.icon name="hero-play" class="size-4" /> TEST RESOLVE
+          <button
+            id="test-resolve"
+            class="btn btn-ghost btn-sm tracking-wider"
+            phx-click="resolve_secrets"
+          >
+            <.icon name="hero-play" class="size-4" /> Test resolve
           </button>
           <button class="btn btn-primary btn-sm tracking-wider" phx-click="new_binding">
             <.icon name="hero-plus" class="size-4" /> ADD BINDING
           </button>
         </div>
+      </div>
+
+      <%!-- B-5396: what "Test resolve" found. Names only, never a value. --%>
+      <div :if={@resolve_result && @selected_project} id="resolve-result" class="cyber-card p-4 mb-6">
+        <div class="flex items-start justify-between gap-4">
+          <div>
+            <h3 class="font-bold text-sm tracking-wider uppercase text-primary/90">Test result</h3>
+            <p id="resolve-summary" class="text-sm text-base-content/70 mt-1">
+              {resolve_summary(@resolve_result)}
+            </p>
+          </div>
+          <button
+            type="button"
+            class="btn btn-ghost btn-xs"
+            phx-click="clear_resolve_result"
+            aria-label="Close test result"
+          >
+            <.icon name="hero-x-mark" class="size-4" />
+          </button>
+        </div>
+        <ul :if={@resolve_result != []} class="mt-3 space-y-1 text-sm">
+          <li
+            :for={{name, ok?} <- @resolve_result}
+            data-resolves={to_string(ok?)}
+            class="flex items-center gap-2"
+          >
+            <span class={["badge badge-sm", (ok? && "badge-success") || "badge-error"]}>
+              {if ok?, do: "Resolves", else: "Does not resolve"}
+            </span>
+            <span class="font-mono">{name}</span>
+            <span :if={!ok?} class="text-base-content/60">
+              The secret is missing, inactive or cannot be decrypted.
+            </span>
+          </li>
+        </ul>
       </div>
 
       <%!-- Binding Form --%>
@@ -663,10 +735,19 @@ defmodule OpsCenterWeb.SecretsLive do
           <.form
             for={%{}}
             as={:binding}
+            id="binding-form"
             phx-submit="save_binding"
             phx-change="binding_form_changed"
             class="mt-3"
           >
+            <p
+              :if={@binding_error}
+              id="binding-form-error"
+              role="alert"
+              class="text-sm text-error mb-3"
+            >
+              {@binding_error}
+            </p>
             <div class="grid grid-cols-1 md:grid-cols-2 gap-4">
               <div class="form-control">
                 <label class="label">
@@ -680,6 +761,8 @@ defmodule OpsCenterWeb.SecretsLive do
                   value={@binding_form["env_var_name"]}
                   placeholder="e.g. DATABASE_PASSWORD"
                   class="input input-bordered font-mono"
+                  pattern="[A-Za-z_][A-Za-z0-9_]*"
+                  title="Letters, digits and underscores; not starting with a digit."
                   required
                 />
               </div>
