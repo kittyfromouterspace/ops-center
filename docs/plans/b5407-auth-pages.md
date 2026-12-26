@@ -2,9 +2,23 @@
 
 UI review 16 (family `ui-review-2026-12`).
 
-**Status: proposal for the owner's review. Nothing here is implemented.** The
-ticket contains design choices; the decisions the owner has to take are listed
-under "Decisions" with a recommendation each. All texts are drafts.
+**Status: approved by the owner on 2026-12-26; implementation on branch
+`feat/b5407-auth-pages`.** The decisions under "Decisions" are taken as
+recommended. All texts stay drafts for the owner's review before release.
+
+### What changed on `main` since this plan was written
+
+- The four branches under "Order and dependencies" are merged.
+- Tab titles are "<label> · OpsCenter" from the root layout (B-5402), so the
+  auth pages only set their own label.
+- The sidebar account block still says "Disconnect" and its link depends on
+  JavaScript; without it the browser lands on the confirmation page. It
+  becomes a form that posts, labelled "Sign out" (section 3).
+- A used or expired invitation or reset link showed only "is not valid". The
+  page for choosing a password now checks the link first and says what
+  happened, with a way to ask for a new link.
+- The mail footer printed the placeholder instance address; it now prints the
+  address the links in the mail use.
 
 ## Why
 
