@@ -98,9 +98,7 @@ defmodule OpsCenter.MixProject do
       {:phoenix_html, "~> 4.1"},
       {:phoenix_live_reload, "~> 1.2", only: :dev},
       {:phoenix_live_view, "~> 1.1"},
-      # B-5403: the ops-center-ui 1.2.0 branch head, for review. It becomes
-      # tag: "v1.2.0" once that tag is cut; never merge with a ref pin.
-      {:ops_center_ui, github: "kittyfromouterspace/ops-center-ui", ref: "acb957bdeb961111dd943ccebb4b265888c5f16c"},
+      {:ops_center_ui, github: "kittyfromouterspace/ops-center-ui", tag: "v1.2.0"},
       {:lazy_html, ">= 0.1.0", only: :test},
       {:phoenix_live_dashboard, "~> 0.8"},
       {:esbuild, "~> 0.10", runtime: Mix.env() == :dev},
