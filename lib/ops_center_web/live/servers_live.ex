@@ -30,7 +30,12 @@ defmodule OpsCenterWeb.ServersLive do
             _ -> []
           end
 
-        {:ok, assign(socket, page_title: "Nodes", servers: servers, project_nodes: project_nodes)}
+        {:ok,
+         assign(socket,
+           page_title: OpsCenterWeb.Nav.title(:servers),
+           servers: servers,
+           project_nodes: project_nodes
+         )}
     end
   end
 

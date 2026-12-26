@@ -48,7 +48,7 @@ defmodule OpsCenterWeb.LogsLive do
     {:ok,
      socket
      |> assign(
-       page_title: "Signal Intel",
+       page_title: OpsCenterWeb.Nav.title(:logs),
        logs: [],
        loading: healthy,
        healthy: healthy,

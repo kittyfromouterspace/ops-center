@@ -16,7 +16,7 @@ defmodule OpsCenterWeb.DispatchAuditLive do
   def mount(_params, _session, socket) do
     {:ok,
      socket
-     |> assign(:page_title, "Dispatch Audit")
+     |> assign(:page_title, OpsCenterWeb.Nav.title(:dispatch_audit))
      |> assign(:active_tab, :dispatch_audit)
      |> load_dispatches()}
   end

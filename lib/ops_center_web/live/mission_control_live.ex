@@ -46,7 +46,7 @@ defmodule OpsCenterWeb.MissionControlLive do
 
         {:ok,
          socket
-         |> assign(:page_title, "Mission Control")
+         |> assign(:page_title, OpsCenterWeb.Nav.title(:dashboard))
          |> load_data()
          |> load_traffic()}
     end

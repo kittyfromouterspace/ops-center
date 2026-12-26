@@ -56,7 +56,7 @@ defmodule OpsCenterWeb.DriftLive do
         {:ok,
          socket
          |> assign(
-           page_title: "Drift",
+           page_title: OpsCenterWeb.Nav.title(:drift),
            rows: rows,
            databases: load_databases(),
            peers: peer_snapshot(),

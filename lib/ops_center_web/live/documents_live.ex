@@ -27,7 +27,7 @@ defmodule OpsCenterWeb.DocumentsLive do
       :ok ->
         {:ok,
          socket
-         |> assign(page_title: "Documents", category: "", query: "")
+         |> assign(page_title: OpsCenterWeb.Nav.title(:documents), category: "", query: "")
          |> load_documents()}
     end
   end

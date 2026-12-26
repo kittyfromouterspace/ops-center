@@ -19,7 +19,7 @@ defmodule OpsCenterWeb.NotificationPreferencesLive do
   def mount(_params, _session, socket) do
     {:ok,
      socket
-     |> assign(page_title: "Notifications")
+     |> assign(page_title: OpsCenterWeb.Nav.title(:notifications))
      |> assign(categories: Category.all(), tiers: NotificationPreference.tiers())
      |> load()}
   end

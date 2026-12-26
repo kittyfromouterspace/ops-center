@@ -24,7 +24,7 @@ defmodule OpsCenterWeb.SettingsLive do
       {:ok,
        socket
        |> assign(
-         page_title: "Sys Config",
+         page_title: OpsCenterWeb.Nav.title(:settings),
          active_tab: :general,
          github_connected: GitHubProvisioner.github_connected?(),
          # B-5293: checked against GitHub (cached); only once connected
