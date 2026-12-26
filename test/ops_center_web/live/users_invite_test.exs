@@ -128,13 +128,13 @@ defmodule OpsCenterWeb.UsersInviteTest do
 
     {:ok, view, _} = live(conn, "/users")
     render_hook(view, "create_user", %{"invite" => %{"email" => email, "role" => "user"}})
-    {to, _} = assert_redirect(view)
-    assert to =~ "/totp-verify?"
+    assert has_element?(view, "#step-up-prompt")
+    refute_redirected(view)
 
     {:ok, view, _} = live(conn, "/users")
     render_hook(view, "resend_invitation", %{"id" => invited.id})
-    {to, _} = assert_redirect(view)
-    assert to =~ "/totp-verify?"
+    assert has_element?(view, "#step-up-prompt")
+    refute_redirected(view)
 
     assert is_nil(find(email))
     refute_email_sent()
