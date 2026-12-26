@@ -700,14 +700,15 @@ defmodule OpsCenterWeb.SecretsLive do
               {resolve_summary(@resolve_result)}
             </p>
           </div>
-          <button
+          <.button
             type="button"
-            class="btn btn-ghost btn-xs"
+            variant="ghost"
+            size="xs"
             phx-click="clear_resolve_result"
             aria-label="Close test result"
           >
             <.icon name="hero-x-mark" class="size-4" />
-          </button>
+          </.button>
         </div>
         <ul :if={@resolve_result != []} class="mt-3 space-y-1 text-sm">
           <li
@@ -761,8 +762,8 @@ defmodule OpsCenterWeb.SecretsLive do
                   value={@binding_form["env_var_name"]}
                   placeholder="e.g. DATABASE_PASSWORD"
                   class="input input-bordered font-mono"
-                  pattern="[A-Za-z_][A-Za-z0-9_]*"
-                  title="Letters, digits and underscores; not starting with a digit."
+                  pattern="[A-Za-z_][A-Za-z0-9_\-]*"
+                  title="Letters, digits, underscores and hyphens; starts with a letter or an underscore."
                   required
                 />
               </div>

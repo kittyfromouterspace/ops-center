@@ -2,14 +2,15 @@ defmodule OpsCenter.Domain.ContainerBindingEnvVarNameTest do
   @moduledoc """
   B-5396: an environment variable name with a space reached the database. The
   name ends up in the env file a VM boots from, so the resource accepts only
-  what a shell accepts as a variable name.
+  letters, digits, underscores and hyphens (OpsCenter's own DEPLOY_KEY_<SLUG>
+  names carry a slug, which may hold a hyphen).
   """
   use OpsCenter.DataCase, async: true
 
   alias OpsCenter.Domain.ContainerBinding
   alias OpsCenter.Factory
 
-  @message "must contain only letters, digits and underscores, and not start with a digit"
+  @message "must contain only letters, digits, underscores and hyphens, and start with a letter or an underscore"
 
   defp create(project, name) do
     ContainerBinding.create_binding(
@@ -23,7 +24,7 @@ defmodule OpsCenter.Domain.ContainerBindingEnvVarNameTest do
   end
 
   test "refuses names a shell would not accept", %{project: p} do
-    for name <- ["MY VAR", "1ST", "A-B", "A=B", "A.B", "$(id)"] do
+    for name <- ["MY VAR", "1ST", "-A", "A=B", "A.B", "A B=C", "$(id)", "A;B", "A\"B"] do
       assert {:error, error} = create(p, name)
 
       assert Enum.any?(error.errors, &(&1.field == :env_var_name and &1.message == @message)),
@@ -32,7 +33,7 @@ defmodule OpsCenter.Domain.ContainerBindingEnvVarNameTest do
   end
 
   test "accepts ordinary names", %{project: p} do
-    for name <- ["DATABASE_URL", "_private", "lower_case", "S3_KEY_2"] do
+    for name <- ["DATABASE_URL", "_private", "lower_case", "S3_KEY_2", "DEPLOY_KEY_MY-MISSION"] do
       assert {:ok, _} = create(p, name)
     end
   end

@@ -94,7 +94,12 @@ defmodule OpsCenterWeb.SecretsBindingsTest do
       }
     })
 
-    assert has_element?(view, "#binding-form-error", "must contain only letters, digits and underscores")
+    assert has_element?(
+             view,
+             "#binding-form-error",
+             "must contain only letters, digits, underscores and hyphens"
+           )
+
     assert has_element?(view, "#binding-form")
     assert ContainerBinding.list_for_project!(p.slug, authorize?: false) == []
   end

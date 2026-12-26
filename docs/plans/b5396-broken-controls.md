@@ -43,8 +43,9 @@ Validation at the resource (not only in the browser):
 
 17. Mission config: memory must be positive, port 1 to 65535, health path
     starts with `/`.
-18. Environment variable name: letters, digits and underscore, not starting
-    with a digit.
+18. Environment variable name: letters, digits, underscore and hyphen,
+    starting with a letter or an underscore (hyphens because OpsCenter's own
+    `DEPLOY_KEY_<SLUG>` names carry a slug).
 19. Ticket number: `B-<digits>`.
 20. Cron schedule: an invalid expression gives a plain message, not an Ash
     error dump.

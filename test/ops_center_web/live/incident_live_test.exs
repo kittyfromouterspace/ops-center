@@ -267,7 +267,7 @@ defmodule OpsCenterWeb.IncidentLiveTest do
 
     test "the editor is a form with a named field and a button", %{view: view} do
       assert has_element?(view, ~s(form#draft-form textarea[name="draft"]))
-      assert has_element?(view, ~s(button[type="submit"][form="draft-form"]))
+      assert has_element?(view, ~s(form#draft-form button[type="submit"]))
     end
 
     test "typing reaches the page, and Publish stores the edited text", %{

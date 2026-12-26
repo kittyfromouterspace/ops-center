@@ -277,9 +277,6 @@ defmodule OpsCenterWeb.IncidentLive do
             >
               Cancel
             </button>
-            <button :if={@editing} type="submit" form="draft-form" class="btn btn-sm btn-primary">
-              Done editing
-            </button>
           </div>
         </div>
 
@@ -298,9 +295,12 @@ defmodule OpsCenterWeb.IncidentLive do
             class="textarea textarea-bordered w-full font-mono text-xs h-96 bg-base-200"
             phx-debounce="300"
           >{@draft}</textarea>
-          <p class="text-xs text-base-content/60 mt-2">
-            Your changes stay on this page until you publish. Nothing is stored before that.
-          </p>
+          <div class="flex flex-wrap items-center justify-between gap-3 mt-2">
+            <p class="text-xs text-base-content/60">
+              Your changes stay on this page until you publish. Nothing is stored before that.
+            </p>
+            <.button type="submit" variant="primary" size="sm">Done editing</.button>
+          </div>
         </.form>
 
         <div :if={!@editing} class="prose prose-sm max-w-none">
