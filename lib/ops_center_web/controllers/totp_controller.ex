@@ -84,7 +84,7 @@ defmodule OpsCenterWeb.TotpController do
   defp check(user, %{"backup_code" => code}) when is_binary(code) do
     code = code |> String.trim() |> String.downcase()
 
-    with {:ok, backup_codes} <- BackupCode.list_for_user(user.id, authorize?: false),
+    with {:ok, backup_codes} <- BackupCode.list_for_user(user.id, actor: user),
          %{} = match <- Enum.find(backup_codes, &TOTP.verify_backup_code(code, &1.code_hash)),
          # authz: the signed-in user's own unused backup code, after a match
          {:ok, _used} <- BackupCode.use_code(match, authorize?: false) do
