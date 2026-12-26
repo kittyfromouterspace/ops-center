@@ -317,4 +317,24 @@ defmodule OpsCenter.Domain.CronControlTest do
     assert {:error, err} = run(:pause_cron, %{project: p.slug, cron: "clenaup"}, a)
     assert inspect(err) =~ "cleanup"
   end
+
+  # B-5396: the refusal used to carry Ash's whole error dump, stack trace
+  # included, into the mission page and the MCP reply.
+  test "an invalid schedule is refused in one plain line", %{admin: a, project: p} do
+    assert {:error, error} =
+             run(
+               :set_cron,
+               %{project: p.slug, name: "bad", schedule: "often", path: "/api/cron/x"},
+               a
+             )
+
+    message = OpsCenter.ErrorText.plain(error)
+
+    assert message =~ ~s(set_cron refused: invalid schedule "often")
+    refute message =~ "Bread Crumbs"
+    refute message =~ "Invalid Error"
+    refute message =~ "lib/"
+    refute message =~ "\n"
+    assert cron_named(p, "bad") == nil
+  end
 end
