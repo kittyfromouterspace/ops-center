@@ -49,7 +49,7 @@ defmodule OpsCenter.Accounts.User.Senders.AuthEmail do
     |> to(to)
     |> subject(subject)
     |> text_body("OpsCenter\n\n#{intro}\n\n#{url}\n\n#{note}\n\n--\nOpsCenter\n#{instance}\n")
-    |> html_body(html(subject, intro, button, url, note, instance))
+    |> html_body(html_part(subject, intro, button, url, note, instance))
   end
 
   # B-5405. Draft wording, for the owner's review.
@@ -113,7 +113,7 @@ defmodule OpsCenter.Accounts.User.Senders.AuthEmail do
 
   # Inline styles only: mail programs drop style sheets. Every value that is
   # not a constant of this module is escaped.
-  defp html(subject, intro, button, url, note, instance) do
+  defp html_part(subject, intro, button, url, note, instance) do
     href = escape(url)
 
     """
