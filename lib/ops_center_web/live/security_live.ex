@@ -453,7 +453,7 @@ defmodule OpsCenterWeb.SecurityLive do
           </div>
 
           <div class="flex justify-center p-4 bg-white rounded">
-            <div class="qr-code">{raw(@qr_svg)}</div>
+            <.qr_code svg={@qr_svg} />
           </div>
 
           <div class="text-xs text-base-content/50 text-center">
@@ -850,6 +850,19 @@ defmodule OpsCenterWeb.SecurityLive do
       _ ->
         :ok
     end
+  end
+
+  attr :svg, :string, required: true
+
+  # The SVG is drawn by EQRCode from the otpauth URI. The account's address is
+  # encoded in the QR modules; no text of ours or of the user's is in the
+  # markup. Annotated here, on the one function that renders it, so the
+  # exemption moves with the code (docs/security-sobelow-triage.md).
+  # sobelow_skip ["XSS.Raw"]
+  defp qr_code(assigns) do
+    ~H"""
+    <div class="qr-code">{raw(@svg)}</div>
+    """
   end
 
   defp count_remaining_codes(user_id) do
