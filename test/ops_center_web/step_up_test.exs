@@ -19,9 +19,11 @@ defmodule OpsCenterWeb.StepUpTest do
   alias OpsCenter.Accounts.BackupCode
   alias OpsCenter.Accounts.TOTP
   alias OpsCenter.Accounts.User
+  alias OpsCenter.Domain.Project
   alias OpsCenter.Domain.Secret
   alias OpsCenter.Factory
   alias OpsCenterWeb.MissionLive
+  alias OpsCenterWeb.MissionsLive
   alias OpsCenterWeb.SecretsLive
   alias OpsCenterWeb.SecurityLive
   alias OpsCenterWeb.SettingsLive
@@ -69,6 +71,8 @@ defmodule OpsCenterWeb.StepUpTest do
   defp page_path(SettingsLive, _), do: "/settings"
   defp page_path(SecurityLive, _), do: "/security"
   defp page_path(MissionLive, project), do: "/missions/#{project.slug}"
+  # B-5395: adding a mission names the repository whose code will run.
+  defp page_path(MissionsLive, _), do: "/missions"
 
   describe "a guarded action with a stale confirmation" do
     test "is not run, for every guarded event, and the page asks for a code", %{conn: conn} do
@@ -277,6 +281,46 @@ defmodule OpsCenterWeb.StepUpTest do
     ExUnit.CaptureLog.capture_log(fn ->
       assert catch_exit(render_hook(view, "step_up_confirm", %{"code" => code(secret)}))
     end)
+  end
+
+  describe "adding a mission (B-5395)" do
+    test "is a guarded event" do
+      assert "create_mission" in Map.fetch!(StepUp.guarded(), MissionsLive)
+    end
+
+    test "with a stale confirmation it waits for a code, then runs with what was typed", %{
+      conn: conn
+    } do
+      {user, secret} = totp_admin()
+      server = Factory.create!(:server)
+      {:ok, view, _} = live(sign_in(conn, user, stale()), "/missions?new=1")
+
+      view
+      |> form("#mission-form", %{
+        "mission" => %{
+          "name" => "B5395",
+          "slug" => "b5395",
+          "repo" => "git@github.com:example-org/b5395.git",
+          "stack" => "phoenix",
+          "branch" => "main",
+          "target_servers" => [server.name]
+        }
+      })
+      |> render_submit()
+
+      assert has_element?(view, @prompt)
+
+      assert {:ok, nil} =
+               Project.by_slug("b5395",
+                 authorize?: false,
+                 not_found_error?: false
+               )
+
+      confirm(view, code(secret))
+
+      assert {:ok, %{name: "B5395"}} =
+               Project.by_slug("b5395", authorize?: false)
+    end
   end
 
   describe "acceptance (B-5393)" do

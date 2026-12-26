@@ -10,6 +10,8 @@ defmodule OpsCenterWeb.DatabasesLiveTest do
 
   setup do
     {:ok, _} = Database.create(%{name: "ledger_pg", status: :online}, authorize?: false)
+    # B-5395: a mission's database is one OpsCenter manages.
+    Factory.create!(:project, %{slug: "ledger", database_name: "ledger_pg"})
 
     {:ok, _} =
       Database.upsert_from_mariadb(
@@ -60,6 +62,53 @@ defmodule OpsCenterWeb.DatabasesLiveTest do
 
     view |> element("[phx-value-engine='all']") |> render_click()
     assert has_element?(view, "[data-engine='mysql']")
+  end
+
+  describe "B-5395: only the databases OpsCenter manages, unless asked" do
+    setup do
+      {:ok, _} =
+        Database.create(%{name: "someone_elses_copy", status: :online}, authorize?: false)
+
+      own = OpsCenter.Repo.config()[:database]
+      {:ok, _} = Database.create(%{name: own, status: :online}, authorize?: false)
+      %{own: own}
+    end
+
+    test "a PostgreSQL database of no mission is not listed at first", %{conn: conn, own: own} do
+      {:ok, view, _html} = conn |> log_in_user(Factory.create!(:admin)) |> live(~p"/databases")
+
+      assert has_element?(view, "[data-engine='postgresql']", "ledger_pg")
+      # OpsCenter's own database is one it manages.
+      assert has_element?(view, "[data-engine='postgresql']", own)
+      refute has_element?(view, "[data-engine='postgresql']", "someone_elses_copy")
+      # The counts are of what is listed.
+      assert has_element?(view, "[phx-value-engine='all']", "All (4)")
+      assert has_element?(view, "[phx-value-engine='postgresql']", "PostgreSQL (2)")
+    end
+
+    test "the others are one click away, and can be hidden again", %{conn: conn} do
+      {:ok, view, _html} = conn |> log_in_user(Factory.create!(:admin)) |> live(~p"/databases")
+
+      assert has_element?(view, "#databases-toggle-other", "Show other databases (1)")
+      view |> element("#databases-toggle-other") |> render_click()
+
+      assert has_element?(view, "[data-engine='postgresql']", "someone_elses_copy")
+      assert has_element?(view, "[phx-value-engine='all']", "All (5)")
+
+      assert has_element?(view, "#databases-toggle-other", "Hide other databases")
+      view |> element("#databases-toggle-other") |> render_click()
+      refute has_element?(view, "[data-engine='postgresql']", "someone_elses_copy")
+    end
+  end
+
+  test "with only other people's databases the page is empty, with the toggle", %{conn: conn} do
+    for db <- Ash.read!(Database, authorize?: false), do: Ash.destroy!(db, authorize?: false)
+    {:ok, _} = Database.create(%{name: "someone_elses_copy", status: :online}, authorize?: false)
+
+    {:ok, view, _html} = conn |> log_in_user(Factory.create!(:admin)) |> live(~p"/databases")
+
+    assert has_element?(view, "#databases-empty")
+    assert has_element?(view, "#databases-toggle-other", "Show other databases (1)")
   end
 
   test "a Redis row shows the shared instance instead of a size", %{conn: conn} do
