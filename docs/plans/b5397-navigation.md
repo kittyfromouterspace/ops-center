@@ -1,7 +1,7 @@
 # B-5397: navigation and information architecture
 
-Status: **proposal, waiting for owner review.** Nothing is implemented until
-the sidebar tree and the merges below are approved or amended.
+Status: **approved 2026-12-26, implemented** (all recommendations accepted;
+see "Decisions" at the end).
 
 Part of the UI review family (ui-review-2026-12). Labels follow the B-5402
 glossary; the breadcrumb slot comes from B-5403; Mission Control's
@@ -133,13 +133,37 @@ breadcrumb.
   shows the unreviewed count; sidebar label equals page title.
 - Breadcrumb test on each detail page.
 
-## Decisions for the owner
+## Decisions (owner, 2026-12-26)
 
-1. Approvals at the top or under Admin.
-2. DELIVERY section or not.
-3. Drop Atlas's duplicated cards (recommended) or keep a reduced Atlas.
-4. New page names: **Alerts**, **Activity**, **Platform health**,
-   **Audit** (shared with B-5404).
+1. Approvals at the top of the sidebar.
+2. A DELIVERY section (Deployments, Drift, SLOs).
+3. Atlas's duplicated server cards and databases table are dropped.
+4. Page names: **Alerts**, **Activity**, **Platform health**, **Audit**;
+   `/security` is **Account**.
+
+## As built
+
+- Tabs are `?tab=` on the list page (`OpsCenterWeb.PageTabs`); the first
+  tab is the bare path. Each tab is a function component module next to its
+  page (`ServersLive.VmsTab`, `ServersLive.ServicesTab`,
+  `DatabasesLive.BackupsTab`, `DeploymentsLive.BuildsTab`,
+  `LogsLive.FindingsTab`).
+- Servers > Services holds the cluster mesh (from `/dashboard`) and the
+  capacity table (from `/atlas`). Atlas's HAProxy and Fusebox placeholder
+  cards had no live data and were dropped; so was the VM card's "Restart"
+  button, which did nothing.
+- Deployments > Builds and Logs > Findings show only to fleet operators,
+  like the pages they replace.
+- `/alerts` (`AlertsLive`, was `DashboardLive`): Alerts tab (board with
+  its URL filters, history) and Health checks tab (applications, failing
+  checks, all checks). The old dashboard's server cards, counts and running
+  deployments are dropped as duplicates of Servers, Mission Control and
+  Deployments. Mission Control links to `/alerts` from its header.
+- `/log-analysis/:id` is the finding page with a link back to
+  `/logs?tab=findings`; an old `/log-analysis?id=X` link redirects to it.
+- Backlog links to Campaigns from its header.
+- `/activity` and `/platform` come with B-5404; breadcrumbs follow once the
+  B-5403 `page_header` breadcrumbs are on main.
 
 ## Order across the five
 

@@ -113,7 +113,13 @@ defmodule OpsCenterWeb.BacklogLive do
     <.page_header
       title={OpsCenterWeb.Nav.title(:backlog)}
       subtitle="Tickets, highest impact for the least effort first."
-    />
+    >
+      <:actions>
+        <.button id="open-campaigns" navigate="/campaigns" variant="ghost" size="sm">
+          <.icon name="hero-flag" class="size-4" /> Campaigns
+        </.button>
+      </:actions>
+    </.page_header>
 
     <div class="flex flex-wrap items-center gap-2 mb-4">
       <button

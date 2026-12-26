@@ -81,6 +81,18 @@ defmodule OpsCenter.Steps.UiLintTest do
     assert %{status: :error} = UiLint.run(opts)
   end
 
+  test "fix keeps the comment lines at the top of the file", %{tmp_dir: dir} do
+    allow =
+      "# ui_lint ratchet: counts may only go down.\n# second line\nlib/web/page.ex raw_table 3\n"
+
+    opts = setup_repo(dir, %{"lib/web/page.ex" => "<table></table>"}, allow)
+
+    UiLint.fix(opts)
+
+    assert File.read!(Path.join(dir, ".ui-lint-allow")) ==
+             "# ui_lint ratchet: counts may only go down.\n# second line\nlib/web/page.ex raw_table 1\n"
+  end
+
   test "the real allowance matches the tree", _ctx do
     assert %{status: :ok} = UiLint.run(cwd: File.cwd!())
   end

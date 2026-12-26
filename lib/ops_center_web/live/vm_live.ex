@@ -43,7 +43,7 @@ defmodule OpsCenterWeb.VmLive do
             {:ok,
              socket
              |> put_flash(:error, "CONTAINER NOT FOUND IN REGISTRY")
-             |> push_navigate(to: ~p"/vms")}
+             |> push_navigate(to: "/servers?tab=vms")}
         end
     end
   end

@@ -38,7 +38,7 @@ defmodule OpsCenter.Domain.ActionDispatch do
     * AUDIT — reuses B-243 `executed_by_*` (stamped with the MCP API-key
       identity), B-227 idempotency, and `outcome`. The approval reference is the
       proposal itself (`approved_by_*` / `approval_reason`). Surfaced by the
-      `AgentActionProposal :dispatches` read action + the `/dispatch-audit` view.
+      `AgentActionProposal :dispatches` read action + the `/audit` view.
 
   No data layer: this resource exists only to host the generic MCP action, which
   delegates the real work to `OpsCenter.Agent.Executor.dispatch_approved/2`. Its

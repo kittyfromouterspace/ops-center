@@ -177,6 +177,11 @@ defmodule OpsCenterWeb.Router do
     get "/projects", PageController, :redirect_projects_index
     get "/projects/:id", PageController, :redirect_project_by_id
 
+    # B-5397: pages merged into tabs of another page, or renamed.
+    for path <- OpsCenterWeb.MovedController.paths() do
+      get path, MovedController, :show
+    end
+
     ash_authentication_live_session :authenticated_routes,
       on_mount: [
         {OpsCenterWeb.LiveUserAuth, :live_user_required},
@@ -186,8 +191,7 @@ defmodule OpsCenterWeb.Router do
       ],
       layout: {OpsCenterWeb.Layouts, :app} do
       live "/", MissionControlLive
-      live "/atlas", AtlasLive
-      live "/dashboard", DashboardLive
+      live "/alerts", AlertsLive
       live "/servers", ServersLive
       live "/servers/:id", ServerLive
       live "/missions", MissionsLive
@@ -196,7 +200,6 @@ defmodule OpsCenterWeb.Router do
       live "/missions/:slug/environments", EnvironmentsLive
       live "/campaigns", CampaignsLive
       live "/campaigns/:slug", CampaignLive
-      live "/vms", VmsLive
       live "/vms/:id", VmLive
       live "/databases", DatabasesLive
       live "/databases/:id", DatabaseLive
@@ -211,9 +214,7 @@ defmodule OpsCenterWeb.Router do
       live "/backlog/:number", BacklogItemLive
       live "/documents", DocumentsLive
       live "/documents/:id", DocumentLive
-      live "/build", BuildContainerLive
       live "/logs", LogsLive
-      live "/backups", BackupsLive
       live "/secrets", SecretsLive
       live "/users", UsersLive
       live "/settings", SettingsLive
@@ -221,7 +222,6 @@ defmodule OpsCenterWeb.Router do
       live "/notifications", NotificationPreferencesLive
       live "/host-security", HostSecurityLive
       live "/host-security/:host", HostSecurityLive
-      live "/log-analysis", LogAnalysisLive
       live "/log-analysis/:id", LogAnalysisLive
     end
 
@@ -234,7 +234,7 @@ defmodule OpsCenterWeb.Router do
         OpsCenterWeb.StepUp
       ],
       layout: {OpsCenterWeb.Layouts, :app} do
-      live "/dispatch-audit", DispatchAuditLive
+      live "/audit", DispatchAuditLive
       # B-5057: core's approvals screen (proposals + Agents add-on cards).
       live "/approvals", ApprovalsLive
       # B-3042: reboot wave monitoring (read-only).

@@ -1,10 +1,16 @@
 defmodule OpsCenterWeb.DatabasesLive do
-  @moduledoc false
+  @moduledoc """
+  Databases, with two tabs (B-5397): Databases (this module) and Backups
+  (`DatabasesLive.BackupsTab`, was `/backups`). The tab is `?tab=`.
+  """
   use OpsCenterWeb, :live_view
 
   import OpsCenterWeb.Live.AuthHelpers, only: [require_infrastructure_access: 1]
 
   alias OpsCenter.Ash.SafeRead
+  alias OpsCenterWeb.DatabasesLive.BackupsTab
+
+  @tabs [databases: "Databases", backups: "Backups"]
 
   # Display order and labels; an engine shows in the filter only when present.
   @engines [
@@ -21,6 +27,8 @@ defmodule OpsCenterWeb.DatabasesLive do
         {:ok, socket}
 
       :ok ->
+        if connected?(socket), do: OpsCenter.PubSub.Broadcaster.subscribe(:backups)
+
         databases =
           case SafeRead.read(OpsCenter.Domain.Database, actor: socket.assigns.current_user) do
             {:ok, dbs} -> Enum.sort_by(dbs, &{engine_rank(&1.engine), &1.name})
@@ -32,12 +40,32 @@ defmodule OpsCenterWeb.DatabasesLive do
            page_title: OpsCenterWeb.Nav.title(:databases),
            databases: databases,
            engine_filter: "all",
-           engine_counts: Enum.frequencies_by(databases, & &1.engine)
+           engine_counts: Enum.frequencies_by(databases, & &1.engine),
+           tab: :databases
          )}
     end
   end
 
   @impl true
+  def handle_params(params, _uri, socket) do
+    if Map.has_key?(socket.assigns, :databases) do
+      tab = tab_param(params, @tabs)
+      socket = assign(socket, :tab, tab)
+      {:noreply, if(tab == :backups, do: BackupsTab.load(socket), else: socket)}
+    else
+      {:noreply, socket}
+    end
+  end
+
+  @impl true
+  def handle_info({:backups, _payload}, %{assigns: %{tab: :backups}} = socket), do: {:noreply, BackupsTab.load(socket)}
+
+  def handle_info(_msg, socket), do: {:noreply, socket}
+
+  @impl true
+  def handle_event(event, params, socket) when event in ["trigger-backup", "refresh-backups"],
+    do: {:noreply, BackupsTab.handle_event(event, params, socket)}
+
   def handle_event("filter_engine", %{"engine" => engine}, socket) do
     known = ["all" | Enum.map(@engines, fn {e, _} -> Atom.to_string(e) end)]
     {:noreply, assign(socket, engine_filter: if(engine in known, do: engine, else: "all"))}
@@ -69,67 +97,75 @@ defmodule OpsCenterWeb.DatabasesLive do
       subtitle="PostgreSQL, MySQL, MariaDB and Redis."
     />
 
-    <div :if={@databases != []} class="flex flex-wrap gap-2 mb-4">
-      <button
-        type="button"
-        phx-click="filter_engine"
-        phx-value-engine="all"
-        class={["btn btn-xs", (@engine_filter == "all" && "btn-primary") || "btn-ghost"]}
-      >
-        All ({length(@databases)})
-      </button>
-      <button
-        :for={engine <- engines()}
-        :if={Map.get(@engine_counts, engine, 0) > 0}
-        type="button"
-        phx-click="filter_engine"
-        phx-value-engine={engine}
-        class={[
-          "btn btn-xs",
-          (@engine_filter == Atom.to_string(engine) && "btn-primary") || "btn-ghost"
-        ]}
-      >
-        {engine_label(engine)} ({Map.get(@engine_counts, engine, 0)})
-      </button>
-    </div>
+    <.page_tabs path="/databases" tabs={tabs()} active={@tab} />
 
-    <div :if={@shown != []} class="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-4">
-      <div :for={db <- @shown} id={"db-#{db.id}"} data-engine={db.engine} class="relative">
-        <span class={[
-          "engine-tag badge badge-xs badge-outline tracking-widest uppercase absolute top-2.5 right-4 z-10",
-          engine_class(db.engine)
-        ]}>
-          {engine_label(db.engine)}
-        </span>
-        <.dossier_card
-          title={db.name}
-          subtitle={(db.engine == :redis && "ACL user") || db.owner || "no owner"}
-          status={db.status}
-          navigate={"/databases/#{db.id}"}
+    <BackupsTab.tab :if={@tab == :backups} backups={@backups} stats={@backup_stats} />
+
+    <div :if={@tab == :databases}>
+      <div :if={@databases != []} class="flex flex-wrap gap-2 mb-4">
+        <button
+          type="button"
+          phx-click="filter_engine"
+          phx-value-engine="all"
+          class={["btn btn-xs", (@engine_filter == "all" && "btn-primary") || "btn-ghost"]}
         >
-          <:field label="Size">
-            {cond do
-              db.engine == :redis -> "shared instance"
-              db.size_mb -> "#{db.size_mb} MB"
-              true -> "---"
-            end}
-          </:field>
-          <:field label="Connections">{db.connection_count || "---"}</:field>
-          <:field :if={db.engine != :redis} label="Replication">{replication(db)}</:field>
-          <:field :if={db.engine == :redis} label="Instance memory">
-            {db.metadata["instance_used_memory"] || "---"}
-          </:field>
-          <:field label={(db.engine == :postgresql && "Owner") || "Host"}>
-            {(db.engine == :postgresql && db.owner) || db.metadata["host"] || "---"}
-          </:field>
-        </.dossier_card>
+          All ({length(@databases)})
+        </button>
+        <button
+          :for={engine <- engines()}
+          :if={Map.get(@engine_counts, engine, 0) > 0}
+          type="button"
+          phx-click="filter_engine"
+          phx-value-engine={engine}
+          class={[
+            "btn btn-xs",
+            (@engine_filter == Atom.to_string(engine) && "btn-primary") || "btn-ghost"
+          ]}
+        >
+          {engine_label(engine)} ({Map.get(@engine_counts, engine, 0)})
+        </button>
       </div>
+
+      <div :if={@shown != []} class="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-4">
+        <div :for={db <- @shown} id={"db-#{db.id}"} data-engine={db.engine} class="relative">
+          <span class={[
+            "engine-tag badge badge-xs badge-outline tracking-widest uppercase absolute top-2.5 right-4 z-10",
+            engine_class(db.engine)
+          ]}>
+            {engine_label(db.engine)}
+          </span>
+          <.dossier_card
+            title={db.name}
+            subtitle={(db.engine == :redis && "ACL user") || db.owner || "no owner"}
+            status={db.status}
+            navigate={"/databases/#{db.id}"}
+          >
+            <:field label="Size">
+              {cond do
+                db.engine == :redis -> "shared instance"
+                db.size_mb -> "#{db.size_mb} MB"
+                true -> "---"
+              end}
+            </:field>
+            <:field label="Connections">{db.connection_count || "---"}</:field>
+            <:field :if={db.engine != :redis} label="Replication">{replication(db)}</:field>
+            <:field :if={db.engine == :redis} label="Instance memory">
+              {db.metadata["instance_used_memory"] || "---"}
+            </:field>
+            <:field label={(db.engine == :postgresql && "Owner") || "Host"}>
+              {(db.engine == :postgresql && db.owner) || db.metadata["host"] || "---"}
+            </:field>
+          </.dossier_card>
+        </div>
+      </div>
+      <.empty_state
+        :if={@databases == []}
+        message="No datastores registered // Initialize persistence layer"
+        icon_name="hero-circle-stack"
+      />
     </div>
-    <.empty_state
-      :if={@databases == []}
-      message="No datastores registered // Initialize persistence layer"
-      icon_name="hero-circle-stack"
-    />
     """
   end
+
+  defp tabs, do: @tabs
 end

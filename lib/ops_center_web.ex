@@ -81,9 +81,11 @@ defmodule OpsCenterWeb do
       import OpsCenter.Ui.LayoutComponents
       import OpsCenter.Ui.TimeComponents
       import OpsCenterWeb.OpsComponents, only: [deployment_progress: 1, step_tracker: 1]
+      import OpsCenterWeb.PageTabs
 
       # HTML escaping functionality
       import Phoenix.HTML
+
       # Core UI components
       alias OpsCenterWeb.Layouts
 

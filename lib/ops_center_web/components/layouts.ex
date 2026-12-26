@@ -73,7 +73,11 @@ defmodule OpsCenterWeb.Layouts do
                 <li :if={section.title} class="menu-title mt-4">
                   <span class="flex items-center gap-1">
                     <span class="w-2 h-px bg-secondary/50"></span>
-                    {section.title} <span class="flex-1 h-px bg-secondary/20"></span>
+                    <.link :if={section[:href]} navigate={section.href} class="hover:text-primary">
+                      {section.title}
+                    </.link>
+                    <span :if={!section[:href]}>{section.title}</span>
+                    <span class="flex-1 h-px bg-secondary/20"></span>
                   </span>
                 </li>
                 <li :for={item <- section.items}>
@@ -93,7 +97,7 @@ defmodule OpsCenterWeb.Layouts do
                   <.link
                     :if={section.id != :missions}
                     navigate={item.href}
-                    class={nav_active(assigns, item.id)}
+                    class={nav_active(assigns, item.href)}
                   >
                     <.icon name={item.icon} class="size-4" /> {item.label}
                     <span
@@ -178,6 +182,7 @@ defmodule OpsCenterWeb.Layouts do
       projects: assigns[:sidebar_projects] || [],
       statuses: assigns[:sidebar_project_statuses] || %{},
       approvals_count: assigns[:sidebar_approvals_count] || 0,
+      incidents_count: assigns[:sidebar_incidents_count] || 0,
       addons: assigns[:sidebar_addons] || []
     })
   end
@@ -186,40 +191,23 @@ defmodule OpsCenterWeb.Layouts do
     assigns[:current_user] != nil and assigns.current_user.platform_role == :mission_user
   end
 
-  @nav_paths %{
-    dashboard: "/",
-    atlas: "/atlas",
-    drift: "/drift",
-    cost_allocation: "/cost-allocation",
-    backlog: "/backlog",
-    documents: "/documents",
-    servers: "/servers",
-    vms: "/vms",
-    databases: "/databases",
-    projects: "/projects",
-    deployments: "/deployments",
-    build: "/build",
-    logs: "/logs",
-    backups: "/backups",
-    secrets: "/secrets",
-    host_security: "/host-security",
-    users: "/users",
-    approvals: "/approvals",
-    dispatch_audit: "/dispatch-audit",
-    reboot_waves: "/reboot-waves",
-    security: "/security",
-    notifications: "/notifications",
-    settings: "/settings"
-  }
+  # B-5397: an entry is active on its own path and below it, so a detail
+  # page (/servers/:id, /vms/:id) highlights its list entry. VM and finding
+  # details belong to the Servers and Logs entries; Mission Control only on /.
+  @detail_owner [{"/vms", "/servers"}, {"/log-analysis", "/logs"}, {"/alerts", "/"}]
 
-  defp nav_active(assigns, page) do
-    current_path = assigns[:current_path] || ""
-    prefix = Map.get(@nav_paths, page, "")
+  defp nav_active(assigns, href) do
+    path = assigns[:current_path] || ""
+
+    owner =
+      Enum.find_value(@detail_owner, path, fn {prefix, owner} ->
+        if path == prefix or String.starts_with?(path, prefix <> "/"), do: owner
+      end)
 
     match? =
-      case page do
-        :dashboard -> current_path == "/"
-        _ -> current_path == prefix or String.starts_with?(current_path, prefix <> "/")
+      case href do
+        "/" -> owner == "/"
+        _ -> owner == href or String.starts_with?(owner, href <> "/")
       end
 
     if match?, do: "active", else: ""

@@ -1,5 +1,9 @@
 defmodule OpsCenterWeb.LogsLive do
-  @moduledoc false
+  @moduledoc """
+  Logs, with two tabs (B-5397): Logs (this module, the VictoriaLogs search)
+  and Findings (`LogsLive.FindingsTab`, was the `/log-analysis` list; fleet
+  operators only). The tab is `?tab=`.
+  """
   use OpsCenterWeb, :live_view
 
   import OpsCenterWeb.Live.AuthHelpers,
@@ -7,6 +11,7 @@ defmodule OpsCenterWeb.LogsLive do
 
   alias OpsCenter.Ash.SafeRead
   alias OpsCenter.VictoriaLogs.Client
+  alias OpsCenterWeb.LogsLive.FindingsTab
 
   @default_limit 200
   @refresh_interval 5_000
@@ -60,17 +65,33 @@ defmodule OpsCenterWeb.LogsLive do
        histogram: %{},
        services: services,
        hosts: hosts,
-       infra_access: infra_access
+       infra_access: infra_access,
+       tabs: if(infra_access, do: [logs: "Logs", findings: "Findings"], else: [logs: "Logs"]),
+       tab: :logs
      )
      |> then(fn s -> if healthy, do: load_logs_async(s), else: s end)}
   end
 
   @impl true
-  def handle_params(_params, _uri, socket) do
-    {:noreply, socket}
+  def handle_params(params, _uri, socket) do
+    tab = tab_param(params, socket.assigns.tabs)
+
+    if tab == :findings and connected?(socket) and !socket.assigns[:findings_subscribed] do
+      OpsCenter.PubSub.Broadcaster.subscribe(:alerts)
+    end
+
+    socket =
+      if tab == :findings,
+        do: socket |> assign(:findings_subscribed, true) |> FindingsTab.load(),
+        else: socket
+
+    {:noreply, assign(socket, :tab, tab)}
   end
 
   @impl true
+  def handle_event(event, params, socket) when event in ["filter_severity", "filter_rule"],
+    do: {:noreply, FindingsTab.handle_event(event, params, socket)}
+
   def handle_event("filter", params, socket) do
     filters = %{
       level: params["level"] || "all",
@@ -152,6 +173,8 @@ defmodule OpsCenterWeb.LogsLive do
       {:noreply, socket}
     end
   end
+
+  def handle_info({:alerts, _payload}, %{assigns: %{tab: :findings}} = socket), do: {:noreply, FindingsTab.load(socket)}
 
   def handle_info(_msg, socket), do: {:noreply, socket}
 
@@ -344,145 +367,158 @@ defmodule OpsCenterWeb.LogsLive do
       </:actions>
     </.page_header>
 
-    <%!-- Filters --%>
-    <form id="signal-intel-filter-form" phx-change="filter" class="cyber-card p-4 mb-4">
-      <div class="flex flex-wrap gap-3 items-end">
-        <div class="form-control">
-          <label class="label">
-            <span class="label-text uppercase text-xs tracking-wider">Level</span>
-          </label>
-          <select name="level" class="select select-bordered select-sm">
-            <option value="all" selected={@filters.level == "all"}>ALL LEVELS</option>
-            <option value="error" selected={@filters.level == "error"}>ERROR</option>
-            <option value="warning" selected={@filters.level == "warning"}>WARNING</option>
-            <option value="info" selected={@filters.level == "info"}>INFO</option>
-            <option value="debug" selected={@filters.level == "debug"}>DEBUG</option>
-          </select>
-        </div>
+    <.page_tabs :if={length(@tabs) > 1} path="/logs" tabs={@tabs} active={@tab} />
 
-        <div class="form-control">
-          <label class="label">
-            <span class="label-text uppercase text-xs tracking-wider">Service</span>
-          </label>
-          <select name="service" class="select select-bordered select-sm">
-            <option value="all" selected={@filters.service == "all"}>ALL SERVICES</option>
-            <option :for={slug <- @services} value={slug} selected={@filters.service == slug}>
-              {slug}
-            </option>
-          </select>
-        </div>
-
-        <div class="form-control">
-          <label class="label">
-            <span class="label-text uppercase text-xs tracking-wider">Host</span>
-          </label>
-          <select name="host" class="select select-bordered select-sm">
-            <option value="all" selected={@filters.host == "all"}>ALL HOSTS</option>
-            <option :for={host <- @hosts} value={host} selected={@filters.host == host}>
-              {host}
-            </option>
-          </select>
-        </div>
-
-        <div class="form-control">
-          <label class="label">
-            <span class="label-text uppercase text-xs tracking-wider">Time Range</span>
-          </label>
-          <select name="time_range" class="select select-bordered select-sm">
-            <option value="5m" selected={@filters.time_range == "5m"}>5 MIN</option>
-            <option value="15m" selected={@filters.time_range == "15m"}>15 MIN</option>
-            <option value="1h" selected={@filters.time_range == "1h"}>1 HOUR</option>
-            <option value="6h" selected={@filters.time_range == "6h"}>6 HOURS</option>
-            <option value="24h" selected={@filters.time_range == "24h"}>24 HOURS</option>
-            <option value="7d" selected={@filters.time_range == "7d"}>7 DAYS</option>
-          </select>
-        </div>
-
-        <div class="form-control flex-1">
-          <label class="label">
-            <span class="label-text uppercase text-xs tracking-wider">Search (LogsQL)</span>
-          </label>
-          <input
-            type="text"
-            name="search"
-            value={@filters.search}
-            placeholder="Search signal intercepts..."
-            class="input input-bordered input-sm w-full font-mono"
-            phx-debounce="500"
-          />
-        </div>
-      </div>
-    </form>
-
-    <%!-- Histogram --%>
-    <.histogram bars={histogram_bars(@histogram)} />
-
-    <%!-- Errors --%>
-    <div :if={@error} class="alert alert-error mb-4 tracking-wider text-sm">
-      <.icon name="hero-exclamation-triangle" class="size-5" />
-      <span>SIGNAL ERROR // {@error}</span>
-    </div>
-
-    <%!-- Loading --%>
-    <div :if={@loading} class="flex justify-center py-8">
-      <span class="loading loading-spinner loading-lg text-primary"></span>
-    </div>
-
-    <%!-- Empty state --%>
-    <.empty_state
-      :if={!@loading and @logs == []}
-      message="No signal intercepts found // Adjust filters or wait for data"
-      icon_name="hero-signal"
+    <FindingsTab.tab
+      :if={@tab == :findings}
+      findings={@findings}
+      stats={@finding_stats}
+      rules={@finding_rules}
+      filter_severity={@filter_severity}
+      filter_rule={@filter_rule}
     />
 
-    <%!-- Log table + detail --%>
-    <div :if={!@loading and @logs != []} class="flex gap-4">
-      <div class={["overflow-x-auto", if(@selected_log, do: "flex-1", else: "w-full")]}>
-        <div class="text-xs text-base-content/50 mb-1 tracking-wider">
-          {length(@logs)} INTERCEPTS
-          <span :if={length(Node.list()) > 0}>
-            FROM {length(Node.list()) + 1} NODES
-          </span>
+    <div :if={@tab == :logs}>
+      <%!-- Filters --%>
+      <form id="signal-intel-filter-form" phx-change="filter" class="cyber-card p-4 mb-4">
+        <div class="flex flex-wrap gap-3 items-end">
+          <div class="form-control">
+            <label class="label">
+              <span class="label-text uppercase text-xs tracking-wider">Level</span>
+            </label>
+            <select name="level" class="select select-bordered select-sm">
+              <option value="all" selected={@filters.level == "all"}>ALL LEVELS</option>
+              <option value="error" selected={@filters.level == "error"}>ERROR</option>
+              <option value="warning" selected={@filters.level == "warning"}>WARNING</option>
+              <option value="info" selected={@filters.level == "info"}>INFO</option>
+              <option value="debug" selected={@filters.level == "debug"}>DEBUG</option>
+            </select>
+          </div>
+
+          <div class="form-control">
+            <label class="label">
+              <span class="label-text uppercase text-xs tracking-wider">Service</span>
+            </label>
+            <select name="service" class="select select-bordered select-sm">
+              <option value="all" selected={@filters.service == "all"}>ALL SERVICES</option>
+              <option :for={slug <- @services} value={slug} selected={@filters.service == slug}>
+                {slug}
+              </option>
+            </select>
+          </div>
+
+          <div class="form-control">
+            <label class="label">
+              <span class="label-text uppercase text-xs tracking-wider">Host</span>
+            </label>
+            <select name="host" class="select select-bordered select-sm">
+              <option value="all" selected={@filters.host == "all"}>ALL HOSTS</option>
+              <option :for={host <- @hosts} value={host} selected={@filters.host == host}>
+                {host}
+              </option>
+            </select>
+          </div>
+
+          <div class="form-control">
+            <label class="label">
+              <span class="label-text uppercase text-xs tracking-wider">Time Range</span>
+            </label>
+            <select name="time_range" class="select select-bordered select-sm">
+              <option value="5m" selected={@filters.time_range == "5m"}>5 MIN</option>
+              <option value="15m" selected={@filters.time_range == "15m"}>15 MIN</option>
+              <option value="1h" selected={@filters.time_range == "1h"}>1 HOUR</option>
+              <option value="6h" selected={@filters.time_range == "6h"}>6 HOURS</option>
+              <option value="24h" selected={@filters.time_range == "24h"}>24 HOURS</option>
+              <option value="7d" selected={@filters.time_range == "7d"}>7 DAYS</option>
+            </select>
+          </div>
+
+          <div class="form-control flex-1">
+            <label class="label">
+              <span class="label-text uppercase text-xs tracking-wider">Search (LogsQL)</span>
+            </label>
+            <input
+              type="text"
+              name="search"
+              value={@filters.search}
+              placeholder="Search signal intercepts..."
+              class="input input-bordered input-sm w-full font-mono"
+              phx-debounce="500"
+            />
+          </div>
         </div>
-        <table class="table table-xs table-zebra w-full font-mono">
-          <thead>
-            <tr>
-              <th class="w-28 uppercase text-xs tracking-wider">Time</th>
-              <th class="w-16 uppercase text-xs tracking-wider">Level</th>
-              <th class="w-20 uppercase text-xs tracking-wider">Service</th>
-              <th class="w-20 uppercase text-xs tracking-wider">Host</th>
-              <th class="uppercase text-xs tracking-wider">Message</th>
-            </tr>
-          </thead>
-          <tbody>
-            <tr
-              :for={{log, idx} <- Enum.with_index(@logs)}
-              class={[
-                "hover cursor-pointer",
-                if(@selected_log == log, do: "bg-primary/10")
-              ]}
-              phx-click="select_log"
-              phx-value-idx={idx}
-            >
-              <td class="whitespace-nowrap text-xs">
-                <span class="opacity-50">{format_date(log["_time"])}</span>
-                <br />{format_time(log["_time"])}
-              </td>
-              <td>
-                <span class={level_badge_class(log["level"])}>{log["level"]}</span>
-              </td>
-              <td class="text-xs">{log["service"] || "-"}</td>
-              <td class="text-xs">{log["host"] || log["hostname"] || "-"}</td>
-              <td class="text-xs max-w-xl truncate" title={log["_msg"]}>
-                {log["_msg"]}
-              </td>
-            </tr>
-          </tbody>
-        </table>
+      </form>
+
+      <%!-- Histogram --%>
+      <.histogram bars={histogram_bars(@histogram)} />
+
+      <%!-- Errors --%>
+      <div :if={@error} class="alert alert-error mb-4 tracking-wider text-sm">
+        <.icon name="hero-exclamation-triangle" class="size-5" />
+        <span>SIGNAL ERROR // {@error}</span>
       </div>
 
-      <%!-- Detail Drawer --%>
-      <.log_detail :if={@selected_log} log={@selected_log} />
+      <%!-- Loading --%>
+      <div :if={@loading} class="flex justify-center py-8">
+        <span class="loading loading-spinner loading-lg text-primary"></span>
+      </div>
+
+      <%!-- Empty state --%>
+      <.empty_state
+        :if={!@loading and @logs == []}
+        message="No signal intercepts found // Adjust filters or wait for data"
+        icon_name="hero-signal"
+      />
+
+      <%!-- Log table + detail --%>
+      <div :if={!@loading and @logs != []} class="flex gap-4">
+        <div class={["overflow-x-auto", if(@selected_log, do: "flex-1", else: "w-full")]}>
+          <div class="text-xs text-base-content/50 mb-1 tracking-wider">
+            {length(@logs)} INTERCEPTS
+            <span :if={length(Node.list()) > 0}>
+              FROM {length(Node.list()) + 1} NODES
+            </span>
+          </div>
+          <table class="table table-xs table-zebra w-full font-mono">
+            <thead>
+              <tr>
+                <th class="w-28 uppercase text-xs tracking-wider">Time</th>
+                <th class="w-16 uppercase text-xs tracking-wider">Level</th>
+                <th class="w-20 uppercase text-xs tracking-wider">Service</th>
+                <th class="w-20 uppercase text-xs tracking-wider">Host</th>
+                <th class="uppercase text-xs tracking-wider">Message</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr
+                :for={{log, idx} <- Enum.with_index(@logs)}
+                class={[
+                  "hover cursor-pointer",
+                  if(@selected_log == log, do: "bg-primary/10")
+                ]}
+                phx-click="select_log"
+                phx-value-idx={idx}
+              >
+                <td class="whitespace-nowrap text-xs">
+                  <span class="opacity-50">{format_date(log["_time"])}</span>
+                  <br />{format_time(log["_time"])}
+                </td>
+                <td>
+                  <span class={level_badge_class(log["level"])}>{log["level"]}</span>
+                </td>
+                <td class="text-xs">{log["service"] || "-"}</td>
+                <td class="text-xs">{log["host"] || log["hostname"] || "-"}</td>
+                <td class="text-xs max-w-xl truncate" title={log["_msg"]}>
+                  {log["_msg"]}
+                </td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+
+        <%!-- Detail Drawer --%>
+        <.log_detail :if={@selected_log} log={@selected_log} />
+      </div>
     </div>
     """
   end

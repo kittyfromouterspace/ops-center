@@ -20,10 +20,11 @@ defmodule OpsCenterWeb.Nav do
   require Ash.Query
 
   @type data :: %{
-          projects: [map()],
-          statuses: %{optional(term()) => atom()},
-          approvals_count: non_neg_integer(),
-          addons: [map()]
+          required(:projects) => [map()],
+          required(:statuses) => %{optional(term()) => atom()},
+          required(:approvals_count) => non_neg_integer(),
+          optional(:incidents_count) => non_neg_integer(),
+          required(:addons) => [map()]
         }
 
   @doc """
@@ -33,7 +34,7 @@ defmodule OpsCenterWeb.Nav do
   @spec load(map() | nil, keyword()) :: data()
   def load(user, opts \\ [])
 
-  def load(nil, _opts), do: %{projects: [], statuses: %{}, approvals_count: 0, addons: []}
+  def load(nil, _opts), do: %{projects: [], statuses: %{}, approvals_count: 0, incidents_count: 0, addons: []}
 
   def load(user, opts) do
     summaries = MissionControl.dashboard(user).project_summaries
@@ -53,10 +54,24 @@ defmodule OpsCenterWeb.Nav do
       projects: projects,
       statuses: Map.new(summaries, &{&1.project.id, &1.pill}),
       approvals_count: approvals_count,
+      # B-5397: the Incidents badge, unreviewed post-incident reviews.
+      incidents_count: incidents_count(user),
       # B-5059: a section per healthy add-on with a UI (cache only, no HTTP).
       addons: OpsCenter.Addons.nav_for(user)
     }
   end
+
+  defp incidents_count(%{platform_role: role} = user) when role in [:admin, :user] do
+    OpsCenter.Domain.Incident
+    |> Ash.Query.for_read(:unreviewed, %{}, actor: user)
+    |> Ash.count(actor: user)
+    |> case do
+      {:ok, n} -> n
+      _ -> 0
+    end
+  end
+
+  defp incidents_count(_user), do: 0
 
   # The LiveView path filters through the socket (AuthHelpers, memberships
   # already loaded); the JSON path has only the user and applies the same
@@ -84,19 +99,22 @@ defmodule OpsCenterWeb.Nav do
   # (docs/glossary.md). A page renders `<.page_header title={Nav.title(:id)}>`.
   @titles %{
     dashboard: "Mission Control",
-    atlas: "Infrastructure atlas",
-    drift: "Drift",
-    cost_allocation: "Cost",
+    approvals: "Approvals",
+    incidents: "Incidents",
     backlog: "Backlog",
     documents: "Documents",
+    missions: "Missions",
+    deployments: "Deployments",
+    drift: "Drift",
+    slo_attainment: "SLOs",
     servers: "Servers",
     databases: "Databases",
     logs: "Logs",
-    backups: "Backups",
-    secrets: "Secrets",
     host_security: "Host security",
-    approvals: "Approvals",
-    dispatch_audit: "Audit",
+    secrets: "Secrets",
+    cost_allocation: "Cost",
+    alerts: "Alerts",
+    audit: "Audit",
     reboot_waves: "Reboot waves",
     users: "Users",
     settings: "System settings",
@@ -115,37 +133,51 @@ defmodule OpsCenterWeb.Nav do
     staff? = role != nil and role != :mission_user
     admin? = role == :admin
 
+    # B-5397: the tree. "Needs you" work at the top, then missions, then
+    # delivery, infrastructure, add-ons, admin and personal pages.
     Enum.reject(
       [
         section(:main, nil, [
           staff? && item(:dashboard, "hero-command-line", "/"),
-          staff? && item(:atlas, "hero-globe-alt", "/atlas"),
-          staff? && item(:drift, "hero-arrows-right-left", "/drift"),
-          staff? && item(:cost_allocation, "hero-banknotes", "/cost-allocation"),
+          admin? &&
+            Map.put(
+              item(:approvals, "hero-hand-raised", "/approvals"),
+              :badge,
+              data.approvals_count
+            ),
+          staff? &&
+            Map.put(
+              item(:incidents, "hero-fire", "/incidents"),
+              :badge,
+              Map.get(data, :incidents_count, 0)
+            ),
           staff? && item(:backlog, "hero-queue-list", "/backlog"),
           staff? && item(:documents, "hero-document-text", "/documents")
         ]),
-        %{id: :missions, title: "Missions", items: Enum.map(data.projects, &mission(&1, data))},
+        %{
+          id: :missions,
+          title: title(:missions),
+          href: "/missions",
+          items: Enum.map(data.projects, &mission(&1, data))
+        },
+        section(:delivery, "Delivery", [
+          staff? && item(:deployments, "hero-rocket-launch", "/deployments"),
+          staff? && item(:drift, "hero-arrows-right-left", "/drift"),
+          staff? && item(:slo_attainment, "hero-chart-bar", "/slo-attainment")
+        ]),
         section(:infrastructure, "Infrastructure", [
           staff? && item(:servers, "hero-server", "/servers"),
           staff? && item(:databases, "hero-circle-stack", "/databases"),
           staff? && item(:logs, "hero-signal", "/logs"),
-          staff? && item(:backups, "hero-archive-box", "/backups"),
+          staff? && item(:host_security, "hero-bug-ant", "/host-security"),
           staff? && item(:secrets, "hero-key", "/secrets"),
-          staff? && item(:host_security, "hero-bug-ant", "/host-security")
+          staff? && item(:cost_allocation, "hero-banknotes", "/cost-allocation")
         ])
       ] ++
         Enum.map(data.addons, &addon_section/1) ++
         [
           section(:admin, "Admin", [
-            admin? &&
-              Map.put(
-                item(:approvals, "hero-hand-raised", "/approvals"),
-                :badge,
-                data.approvals_count
-              ),
-            admin? &&
-              item(:dispatch_audit, "hero-shield-check", "/dispatch-audit"),
+            admin? && item(:audit, "hero-shield-check", "/audit"),
             admin? && item(:reboot_waves, "hero-arrow-path", "/reboot-waves"),
             staff? && item(:users, "hero-user-group", "/users"),
             staff? && item(:settings, "hero-adjustments-horizontal", "/settings")

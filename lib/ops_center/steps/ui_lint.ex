@@ -89,7 +89,7 @@ defmodule OpsCenter.Steps.UiLint do
       |> Enum.sort()
       |> Enum.map_join(fn {{path, rule}, n} -> "#{path} #{rule} #{n}\n" end)
 
-    File.write!(allow_path(opts), body)
+    File.write!(allow_path(opts), header(opts) <> body)
     %{status: :ok, output: "ui_lint: lowered #{@allow_file} to the current counts", error: nil}
   end
 
@@ -126,6 +126,22 @@ defmodule OpsCenter.Steps.UiLint do
 
       {:error, :enoent} ->
         %{}
+    end
+  end
+
+  # The comment lines at the top of `.ui-lint-allow`, kept by `fix/1`.
+  # ui_lint_test.exs "fix keeps the comment lines".
+  # sobelow_skip ["Traversal.FileModule"]
+  defp header(opts) do
+    case File.read(allow_path(opts)) do
+      {:ok, body} ->
+        body
+        |> String.split("\n")
+        |> Enum.take_while(&String.starts_with?(&1, "#"))
+        |> Enum.map_join(&(&1 <> "\n"))
+
+      {:error, _} ->
+        ""
     end
   end
 

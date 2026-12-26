@@ -82,7 +82,7 @@ defmodule OpsCenter.Domain.AgentActionProposal do
     end
 
     # Dispatch-audit surface (B-544 / OC-C): every proposal that has been
-    # dispatched (executed or failed), newest first. Feeds the /dispatch-audit
+    # dispatched (executed or failed), newest first. Feeds the /audit
     # LiveView and answers "what was dispatched, by which approval, by whom, with
     # what outcome" from the reused approval/idempotency/executed_by fields.
     read :dispatches do

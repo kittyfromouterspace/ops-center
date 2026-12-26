@@ -1,10 +1,20 @@
 defmodule OpsCenterWeb.ServersLive do
-  @moduledoc false
+  @moduledoc """
+  Servers, with three tabs (B-5397): Servers (this module), VMs
+  (`ServersLive.VmsTab`, was `/vms`) and Services (`ServersLive.ServicesTab`:
+  the cluster mesh and capacity per server, was Atlas and part of
+  `/dashboard`). The tab is `?tab=` in the URL.
+  """
   use OpsCenterWeb, :live_view
 
   import OpsCenterWeb.Live.AuthHelpers, only: [require_infrastructure_access: 1]
 
   alias OpsCenter.Ash.SafeRead
+  alias OpsCenter.PubSub.Broadcaster
+  alias OpsCenterWeb.ServersLive.ServicesTab
+  alias OpsCenterWeb.ServersLive.VmsTab
+
+  @tabs [servers: "Servers", vms: "VMs", services: "Services"]
 
   @impl true
   def mount(_params, _session, socket) do
@@ -13,6 +23,11 @@ defmodule OpsCenterWeb.ServersLive do
         {:ok, socket}
 
       :ok ->
+        if connected?(socket) do
+          Broadcaster.subscribe(:vms)
+          Broadcaster.subscribe(:fusebox_vm_events)
+        end
+
         servers =
           case SafeRead.read(OpsCenter.Domain.Server, actor: socket.assigns.current_user) do
             {:ok, rows} -> rows
@@ -34,10 +49,40 @@ defmodule OpsCenterWeb.ServersLive do
          assign(socket,
            page_title: OpsCenterWeb.Nav.title(:servers),
            servers: servers,
-           project_nodes: project_nodes
+           project_nodes: project_nodes,
+           tab: :servers
          )}
     end
   end
+
+  @impl true
+  def handle_params(params, _uri, socket) do
+    if Map.has_key?(socket.assigns, :servers) do
+      tab = tab_param(params, @tabs)
+      {:noreply, socket |> assign(:tab, tab) |> load_tab(tab)}
+    else
+      {:noreply, socket}
+    end
+  end
+
+  defp load_tab(socket, :vms), do: VmsTab.load(socket)
+  defp load_tab(socket, :services), do: ServicesTab.load(socket)
+  defp load_tab(socket, :servers), do: socket
+
+  @impl true
+  def handle_info({ref, %{nodes: _} = mesh}, %{assigns: %{mesh_task_ref: ref}} = socket) do
+    Process.demonitor(ref, [:flush])
+    {:noreply, ServicesTab.apply_mesh(socket, mesh)}
+  end
+
+  def handle_info({:DOWN, ref, :process, _pid, _reason}, %{assigns: %{mesh_task_ref: ref}} = socket),
+    do: {:noreply, ServicesTab.mesh_down(socket)}
+
+  def handle_info(msg, %{assigns: %{tab: :vms}} = socket) do
+    if VmsTab.refresh?(msg), do: {:noreply, VmsTab.load(socket)}, else: {:noreply, socket}
+  end
+
+  def handle_info(_msg, socket), do: {:noreply, socket}
 
   # needs_login or ≥3 consecutive failures = warning; a report older than 3h
   # means the node's reporter went dark.
@@ -74,7 +119,23 @@ defmodule OpsCenterWeb.ServersLive do
       subtitle="The machines that run your missions."
     />
 
-    <div :if={@servers != []} class="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-4">
+    <.page_tabs path="/servers" tabs={tabs()} active={@tab} />
+
+    <VmsTab.tab :if={@tab == :vms} vms={@vms} />
+
+    <ServicesTab.tab
+      :if={@tab == :services}
+      capacity={@capacity}
+      mesh_nodes={@mesh_nodes}
+      mesh_reporter={@mesh_reporter}
+      mesh_error={@mesh_error}
+      mesh_version_drift={@mesh_version_drift}
+    />
+
+    <div
+      :if={@tab == :servers and @servers != []}
+      class="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-4"
+    >
       <.dossier_card
         :for={server <- @servers}
         title={server.name}
@@ -90,12 +151,12 @@ defmodule OpsCenterWeb.ServersLive do
       </.dossier_card>
     </div>
     <.empty_state
-      :if={@servers == []}
+      :if={@tab == :servers and @servers == []}
       message="No nodes registered // Deploy hardware to initialize"
       icon_name="hero-server"
     />
 
-    <div :if={@project_nodes != []} class="mt-10">
+    <div :if={@tab == :servers and @project_nodes != []} class="mt-10">
       <.page_header
         title="Single-mission servers"
         subtitle="Servers outside the shared fleet that run one mission each."
@@ -118,6 +179,8 @@ defmodule OpsCenterWeb.ServersLive do
     </div>
     """
   end
+
+  defp tabs, do: @tabs
 
   # B-3043: say what can act on the host, not just its kind.
   defp host_type_label(%{host_type: :vm}), do: "VM (no fusebox)"

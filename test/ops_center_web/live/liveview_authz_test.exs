@@ -82,9 +82,13 @@ defmodule OpsCenterWeb.LiveViewAuthzTest do
   describe "backups" do
     test "a non-admin operator cannot trigger a vault backup", %{conn: conn} do
       Application.put_env(:ops_center, :user_role_scope, :fleet)
-      {:ok, view, _} = conn |> log_in_user(Factory.create!(:user)) |> live(~p"/backups")
+
+      {:ok, view, _} =
+        conn |> log_in_user(Factory.create!(:user)) |> live(~p"/databases?tab=backups")
+
       html = render_click(view, "trigger-backup", %{})
-      refute html =~ "Vault backup initiated"
+      refute html =~ "Backup started"
+      assert html =~ "Only an admin can start a backup."
     end
   end
 
