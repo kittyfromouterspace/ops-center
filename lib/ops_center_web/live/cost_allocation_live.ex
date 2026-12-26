@@ -107,8 +107,8 @@ defmodule OpsCenterWeb.CostAllocationLive do
   def render(assigns) do
     ~H"""
     <.page_header
-      title="Cost Allocation"
-      subtitle="Fleet recharge // RAM-weighted usage share per mission group"
+      title={OpsCenterWeb.Nav.title(:cost_allocation)}
+      subtitle="Each mission's share of server costs, weighted by memory."
     />
 
     <div class="cyber-card p-4 mb-4">

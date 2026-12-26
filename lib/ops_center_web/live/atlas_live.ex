@@ -66,8 +66,8 @@ defmodule OpsCenterWeb.AtlasLive do
   def render(assigns) do
     ~H"""
     <.page_header
-      title="Infrastructure Atlas"
-      subtitle="physical reality // host services + capacity"
+      title={OpsCenterWeb.Nav.title(:atlas)}
+      subtitle="Services and capacity on each server."
     >
       <:actions>
         <span class="badge badge-outline tracking-wider">

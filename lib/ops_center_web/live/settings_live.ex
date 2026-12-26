@@ -176,7 +176,10 @@ defmodule OpsCenterWeb.SettingsLive do
   @impl true
   def render(assigns) do
     ~H"""
-    <.page_header title="Sys Config" subtitle="System configuration // Core parameters" />
+    <.page_header
+      title={OpsCenterWeb.Nav.title(:settings)}
+      subtitle="Settings for this OpsCenter installation."
+    />
 
     <.tab_nav
       tabs={[

@@ -337,8 +337,8 @@ defmodule OpsCenterWeb.SecretsLive do
   def render(assigns) do
     ~H"""
     <.page_header
-      title="Crypto Keys"
-      subtitle="Manage encrypted keys and container bindings // AES-256-GCM secured"
+      title={OpsCenterWeb.Nav.title(:secrets)}
+      subtitle="Encrypted values and the environment variables that use them."
     />
 
     <.tab_nav

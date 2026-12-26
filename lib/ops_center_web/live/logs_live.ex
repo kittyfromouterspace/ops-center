@@ -315,7 +315,7 @@ defmodule OpsCenterWeb.LogsLive do
   @impl true
   def render(assigns) do
     ~H"""
-    <.page_header title="SIGNAL INTEL" subtitle="Global log analysis // All services">
+    <.page_header title={OpsCenterWeb.Nav.title(:logs)} subtitle="Logs from every mission and server.">
       <:actions>
         <div
           :for={{node_name, reason} <- @remote_errors}

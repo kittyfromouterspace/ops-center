@@ -64,7 +64,10 @@ defmodule OpsCenterWeb.ServersLive do
   @impl true
   def render(assigns) do
     ~H"""
-    <.page_header title="Nodes" subtitle="Physical node management // Hardware fleet control" />
+    <.page_header
+      title={OpsCenterWeb.Nav.title(:servers)}
+      subtitle="The machines that run your missions."
+    />
 
     <div :if={@servers != []} class="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-4">
       <.dossier_card
@@ -89,8 +92,8 @@ defmodule OpsCenterWeb.ServersLive do
 
     <div :if={@project_nodes != []} class="mt-10">
       <.page_header
-        title="Project Nodes"
-        subtitle="Off-mesh single-project hosts // Reporter-fed status (B-436)"
+        title="Single-mission servers"
+        subtitle="Servers outside the shared fleet that run one mission each."
       />
       <div class="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-4">
         <.dossier_card
