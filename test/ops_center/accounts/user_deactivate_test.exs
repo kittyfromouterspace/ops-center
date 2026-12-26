@@ -9,6 +9,7 @@ defmodule OpsCenter.Accounts.UserDeactivateTest do
 
   alias AshAuthentication.Jwt
   alias OpsCenter.Accounts.ApiKey
+  alias OpsCenter.Accounts.OauthRefreshToken
   alias OpsCenter.Accounts.User
   alias OpsCenter.Factory
 
@@ -43,6 +44,38 @@ defmodule OpsCenter.Accounts.UserDeactivateTest do
       User.deactivate!(user, actor: admin)
 
       assert :error = Jwt.verify(token, User)
+    end
+
+    test "revokes the user's OAuth refresh tokens" do
+      admin = Factory.create!(:admin, %{platform_role: :admin})
+      user = Factory.create!(:user)
+      other = Factory.create!(:user)
+
+      issue = fn owner ->
+        OauthRefreshToken
+        |> Ash.Changeset.for_create(
+          :issue,
+          %{
+            chain_id: Ash.UUIDv7.generate(),
+            token_hash: "hash-#{System.unique_integer([:positive])}",
+            client_id: Ash.UUIDv7.generate(),
+            user_id: owner.id,
+            scope: "api",
+            resource_uri: "https://ops.example.org/api",
+            expires_at: DateTime.shift(DateTime.utc_now(), hour: 1)
+          },
+          authorize?: false
+        )
+        |> Ash.create!()
+      end
+
+      mine = issue.(user)
+      theirs = issue.(other)
+
+      User.deactivate!(user, actor: admin)
+
+      assert Ash.get!(OauthRefreshToken, mine.id, authorize?: false).revoked_at
+      assert is_nil(Ash.get!(OauthRefreshToken, theirs.id, authorize?: false).revoked_at)
     end
 
     test "leaves other users' tokens and keys alone" do
