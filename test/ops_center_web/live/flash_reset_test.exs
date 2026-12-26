@@ -14,7 +14,9 @@ defmodule OpsCenterWeb.FlashResetTest do
 
   test "the next action removes the previous message", %{conn: conn} do
     server = Factory.create!(:server, %{status: :online})
-    {:ok, view, _} = conn |> log_in_user(Factory.create!(:admin)) |> live(~p"/servers/#{server.id}")
+
+    {:ok, view, _} =
+      conn |> log_in_user(Factory.create!(:admin)) |> live(~p"/servers/#{server.id}")
 
     view |> element("#server-drain") |> render_click()
     assert has_element?(view, "#flash-info")
@@ -25,7 +27,9 @@ defmodule OpsCenterWeb.FlashResetTest do
 
   test "an action's own message is shown", %{conn: conn} do
     server = Factory.create!(:server, %{status: :online})
-    {:ok, view, _} = conn |> log_in_user(Factory.create!(:admin)) |> live(~p"/servers/#{server.id}")
+
+    {:ok, view, _} =
+      conn |> log_in_user(Factory.create!(:admin)) |> live(~p"/servers/#{server.id}")
 
     view |> element("#server-drain") |> render_click()
     view |> element("#server-bring-online") |> render_click()
