@@ -52,6 +52,11 @@ No database migrations. The Elixir libraries stay at v1.1.0.
   no embedding provider is configured, or it fails, every search is
   keyword-only, so `search_memory` and agent context building failed.
   Recollect 1.0.4 has no migration and no API change.
+- **plug 1.21.0 (B-70)** fixes EEF-CVE-2026-155471 (Plug.Upload temporary
+  files readable by other local users). plug 1.21 lowers its default
+  request-body limit from 8 MB to 1 MB; the endpoint now sets 8 MB itself,
+  so the limit stays what it was. A body over 8 MB now gets a 413 instead of
+  a 500 (the webhook body reader crashed on it).
 
 ## v1.1.43
 
