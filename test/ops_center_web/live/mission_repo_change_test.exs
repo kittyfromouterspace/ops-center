@@ -50,7 +50,7 @@ defmodule OpsCenterWeb.MissionRepoChangeTest do
              Project.get!(p.id, authorize?: false)
   end
 
-  test "confirm without a fresh TOTP goes to step-up and saves nothing", %{conn: conn, project: p} do
+  test "confirm without a fresh TOTP asks for a code and saves nothing", %{conn: conn, project: p} do
     admin = Factory.create!(:admin)
 
     admin =
@@ -61,8 +61,9 @@ defmodule OpsCenterWeb.MissionRepoChangeTest do
     view = conn |> log_in_user(admin) |> open(p)
     review(view, "owner/new", "main")
 
-    assert {:error, {:redirect, %{to: to}}} = view |> element("#repo-confirm") |> render_click()
-    assert to =~ "/totp-verify?"
+    # B-5393: the page asks for the code in place.
+    view |> element("#repo-confirm") |> render_click()
+    assert has_element?(view, "#step-up-prompt")
     assert %{repo: "owner/old"} = Project.get!(p.id, authorize?: false)
   end
 

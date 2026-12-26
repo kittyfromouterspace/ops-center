@@ -217,81 +217,50 @@ defmodule OpsCenterWeb.TotpControllerTest do
     end
   end
 
-  describe "step-up" do
-    test "a verified session gets the page, which carries where to return", %{conn: conn} do
+  # B-5393: step-up is a prompt on the page it happens on. This page is the
+  # sign-in second factor only.
+  describe "step-up parameters" do
+    test "do not open the page for a verified session", %{conn: conn} do
       {user, _} = totp_user()
       conn = conn |> log_in_user(user) |> get("/totp-verify?step_up=1&return_to=/secrets")
-      doc = doc(conn)
 
-      assert conn.status == 200
-
-      assert count(doc, "form#totp-code-form input[type='hidden'][name='step_up'][value='1']") ==
-               1
-
-      assert count(
-               doc,
-               "form#totp-code-form input[type='hidden'][name='return_to'][value='/secrets']"
-             ) == 1
+      assert redirected_to(conn) == "/"
     end
 
-    test "a correct code refreshes the confirmation and returns", %{conn: conn} do
+    test "are not part of the form and return_to in a POST is ignored", %{conn: conn} do
       {user, secret} = totp_user()
+
+      doc =
+        conn |> half_signed_in(user) |> get("/totp-verify?step_up=1&return_to=/secrets") |> doc()
+
+      assert count(doc, "input[name='step_up']") == 0
+      assert count(doc, "input[name='return_to']") == 0
 
       conn =
         conn
-        |> log_in_user(user)
-        |> Plug.Conn.put_session(:totp_verified_at, System.os_time(:second) - 3600)
+        |> half_signed_in(user, %{return_to: "/missions"})
         |> post("/totp-verify", %{
           "code" => code(secret),
           "step_up" => "1",
           "return_to" => "/secrets"
         })
 
-      assert redirected_to(conn) == "/secrets"
-      assert_in_delta Plug.Conn.get_session(conn, :totp_verified_at), System.os_time(:second), 5
-    end
-
-    test "a wrong code leaves the old confirmation time", %{conn: conn} do
-      {user, _} = totp_user()
-      stale = System.os_time(:second) - 3600
-
-      conn =
-        conn
-        |> log_in_user(user)
-        |> Plug.Conn.put_session(:totp_verified_at, stale)
-        |> post("/totp-verify", %{"code" => "000000", "step_up" => "1", "return_to" => "/secrets"})
-
-      assert conn.status == 422
-      assert Plug.Conn.get_session(conn, :totp_verified_at) == stale
-      assert count(doc(conn), "input[name='return_to'][value='/secrets']") == 2
-    end
-
-    for target <- ["//evil.example", "/\\evil.example", "https://evil.example/x", ""] do
-      test "returns home instead of #{inspect(target)}", %{conn: conn} do
-        {user, secret} = totp_user()
-
-        conn =
-          conn
-          |> log_in_user(user)
-          |> post("/totp-verify", %{
-            "code" => code(secret),
-            "step_up" => "1",
-            "return_to" => unquote(target)
-          })
-
-        assert redirected_to(conn) == "/"
-      end
+      assert redirected_to(conn) == "/missions"
     end
 
     test "a parked return_to that is not a local path is ignored at sign-in", %{conn: conn} do
       {user, secret} = totp_user()
 
-      conn =
-        conn
-        |> half_signed_in(user, %{return_to: "https://evil.example/x"})
-        |> post("/totp-verify", %{"code" => code(secret)})
+      for bad <- ["https://evil.example/x", "//evil.example", "/\\evil.example"] do
+        conn =
+          build_conn()
+          |> half_signed_in(user, %{return_to: bad})
+          |> post("/totp-verify", %{"code" => code(secret)})
 
-      assert redirected_to(conn) == "/"
+        assert redirected_to(conn) == "/", bad
+      end
+
+      _ = conn
     end
   end
 
