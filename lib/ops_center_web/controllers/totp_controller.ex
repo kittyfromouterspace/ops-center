@@ -81,7 +81,11 @@ defmodule OpsCenterWeb.TotpController do
   end
 
   defp render_page(conn, error, backup_open?) do
-    render(conn, :new, page_title: "Verify Identity", error: error, backup_open: backup_open?)
+    render(conn, :new,
+      page_title: "Two-factor authentication",
+      error: error,
+      backup_open: backup_open?
+    )
   end
 
   defp meta(conn) do

@@ -1,0 +1,11 @@
+<Layouts.auth flash={@flash} heading={@page_title}>
+  <:lead>
+    Confirm that this email address belongs to you. This finishes setting up your account.
+  </:lead>
+
+  <form id="confirm-form" action={~p"/auth/user/confirm_new_user"} method="post" class="grid">
+    <input type="hidden" name="_csrf_token" value={get_csrf_token()} />
+    <input type="hidden" name="confirm" value={@token} />
+    <.button type="submit" variant="primary">Confirm email</.button>
+  </form>
+</Layouts.auth>

@@ -1,0 +1,29 @@
+<Layouts.auth flash={@flash} heading={@page_title}>
+  <:lead>
+    Enter your email. If an account exists for it, we send a link that signs you in.
+  </:lead>
+
+  <form
+    id="sign-in-link-form"
+    action={~p"/auth/user/magic_link/request"}
+    method="post"
+    class="grid gap-4"
+  >
+    <input type="hidden" name="_csrf_token" value={get_csrf_token()} />
+    <.field
+      id="sign-in-link-email"
+      name="user[email]"
+      label="Email"
+      type="email"
+      autocomplete="username"
+      value=""
+      required
+      autofocus
+    />
+    <.button type="submit" variant="primary">Send sign-in link</.button>
+  </form>
+
+  <:footer>
+    <a href={~p"/sign-in"} class="link link-hover">Back to sign in</a>
+  </:footer>
+</Layouts.auth>

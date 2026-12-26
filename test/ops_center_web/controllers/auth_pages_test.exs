@@ -20,15 +20,21 @@ defmodule OpsCenterWeb.AuthPagesTest do
   @password "Password123!"
   @new_password "a-password-they-chose-1"
 
-  # Each test gets its own address: these routes share a rate limit bucket per
-  # remote address (see OpsCenterWeb.AuthRequestTest).
+  # Each test gets its own documentation address (RFC 5737), so the one test
+  # that switches the rate limit on has a bucket of its own.
   defp from(conn, n), do: %{conn | remote_ip: {203, 0, 113, n}}
 
   defp doc(conn), do: conn |> html_response(conn.status) |> LazyHTML.from_document()
 
   defp count(doc, selector), do: doc |> LazyHTML.query(selector) |> Enum.count()
 
-  defp text(doc, selector), do: doc |> LazyHTML.query(selector) |> LazyHTML.text() |> String.trim()
+  defp text(doc, selector) do
+    doc
+    |> LazyHTML.query(selector)
+    |> LazyHTML.text()
+    |> String.replace(~r/\s+/, " ")
+    |> String.trim()
+  end
 
   defp flash(conn, kind), do: Phoenix.Flash.get(conn.assigns.flash, kind)
 
@@ -175,6 +181,12 @@ defmodule OpsCenterWeb.AuthPagesTest do
     end
 
     test "the rate limit applies to the form's post", %{conn: conn} do
+      # The suite runs with the limiter off (config/test.exs); this test
+      # switches it on, as OpsCenterWeb.Plugs.RateLimitTest does.
+      previous = Application.get_env(:ops_center, :disable_rate_limit)
+      Application.put_env(:ops_center, :disable_rate_limit, false)
+      on_exit(fn -> Application.put_env(:ops_center, :disable_rate_limit, previous) end)
+
       attempt = fn ->
         conn
         |> from(14)
@@ -203,6 +215,36 @@ defmodule OpsCenterWeb.AuthPagesTest do
 
       assert count(doc, "input[type='password']") == 0
       assert count(doc, "a[href='/sign-in']") == 1
+    end
+  end
+
+  # B-5406 covered this on the library's LiveView page, which is gone: the
+  # page a request leads to reads the same for an address with an account and
+  # for one without. (The POST itself: OpsCenterWeb.AuthRequestTest.)
+  for {path, n} <- [
+        {"/auth/user/password/reset_request", 21},
+        {"/auth/user/magic_link/request", 23}
+      ] do
+    test "after POST #{path} an existing and an unknown address read the same notice", %{
+      conn: conn
+    } do
+      user = user_without_mail()
+
+      notice = fn email, n ->
+        conn = conn |> from(n) |> post(unquote(path), %{"user" => %{"email" => email}})
+        assert redirected_to(conn) == "/sign-in"
+
+        conn
+        |> recycle()
+        |> from(n)
+        |> get("/sign-in")
+        |> doc()
+        |> text("#auth-card [role='status']")
+      end
+
+      known = notice.(to_string(user.email), unquote(n))
+      assert known =~ "If an account exists"
+      assert known == notice.("nobody@example.org", unquote(n) + 1)
     end
   end
 
@@ -303,6 +345,29 @@ defmodule OpsCenterWeb.AuthPagesTest do
         |> assert_auth_page("This link no longer works")
 
       assert count(doc, "form#choose-password-form") == 0
+    end
+
+    # The page for a link that no longer works sends people to /reset. That
+    # must also work for somebody who was invited and never chose a password.
+    test "an invited user who never chose a password gets a new link from a reset request", %{
+      conn: conn
+    } do
+      admin = create_admin(%{platform_role: :admin})
+      invited = User.invite!("invited-again@example.org", actor: admin)
+      User.approve_user!(invited, actor: admin)
+      assert_email_sent()
+      assert_email_sent()
+      refute_email_sent()
+
+      conn =
+        conn
+        |> from(37)
+        |> post("/auth/user/password/reset_request", %{
+          "user" => %{"email" => "invited-again@example.org"}
+        })
+
+      assert redirected_to(conn) == "/sign-in"
+      assert_email_sent(fn email -> assert email.text_body =~ "/password-reset/" end)
     end
 
     test "posting a used link leads to the page for a new one", %{conn: conn} do

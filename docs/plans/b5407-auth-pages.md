@@ -20,6 +20,22 @@ recommended. All texts stay drafts for the owner's review before release.
 - The mail footer printed the placeholder instance address; it now prints the
   address the links in the mail use.
 
+### As implemented
+
+- Pages: `OpsCenterWeb.AuthPageController` with templates in
+  `controllers/auth_page_html/`, layout `OpsCenterWeb.Layouts.auth/1`.
+- Asking for a sign-in link is its own page, `/sign-in/link`.
+- "This link no longer works" is one page for reset, invitation, confirmation
+  and sign-in links; `AuthController.failure/3` says the same when a form is
+  posted with such a link, and names the rule a refused password broke.
+- The second-factor page uses the layout too; its heading is "Two-factor
+  authentication" in sentence case (docs/glossary.md, rule 2).
+- The password strategy does not set `sign_in_tokens_enabled? false` (the
+  note under "Order and dependencies" was wrong). The plain
+  `POST /auth/user/password/sign_in` route exists either way and is what the
+  form uses; the strategy is unchanged.
+- Mails: one template through every provider; see `docs/upgrading.md`.
+
 ## Why
 
 The pages a person sees before reaching the app do not look like one product.

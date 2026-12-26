@@ -3,6 +3,7 @@ defmodule OpsCenterWeb.AuthController do
   use AshAuthentication.Phoenix.Controller
 
   alias OpsCenter.Accounts.AuthEvent
+  alias OpsCenterWeb.AuthPageController
 
   # A REQUEST action (password reset request, magic-link request) signs
   # nobody in: AshAuthentication calls success/4 with no user once the email
@@ -112,6 +113,45 @@ defmodule OpsCenterWeb.AuthController do
     end
   end
 
+  @dead_link "This link was already used or has expired. Ask for a new one."
+
+  # B-5407: a link from a mail that no longer works, or a password the reset
+  # refused. The person gets told which, on the page where they can act on it;
+  # before, every failure read "Incorrect email or password" on /sign-in.
+  def failure(conn, {:password, :reset}, reason) do
+    token = get_in(conn.params, ["user", "reset_token"])
+
+    if AuthPageController.link_valid?(token, :password_reset) do
+      log_auth_event(nil, "login_failed", conn)
+
+      conn
+      |> put_flash(:error, password_problem(reason))
+      |> redirect(to: ~p"/password-reset/#{token}")
+    else
+      log_auth_event(nil, "login_failed", conn)
+
+      conn
+      |> put_flash(:error, @dead_link)
+      |> redirect(to: ~p"/reset")
+    end
+  end
+
+  def failure(conn, {:magic_link, :sign_in}, _reason) do
+    log_auth_event(nil, "login_failed", conn)
+
+    conn
+    |> put_flash(:error, @dead_link)
+    |> redirect(to: ~p"/sign-in/link")
+  end
+
+  def failure(conn, {:confirm_new_user, :confirm}, _reason) do
+    log_auth_event(nil, "login_failed", conn)
+
+    conn
+    |> put_flash(:error, "This link was already used or has expired.")
+    |> redirect(to: ~p"/sign-in")
+  end
+
   def failure(conn, activity, reason) do
     {event_type, message} =
       case {activity, reason} do
@@ -138,17 +178,38 @@ defmodule OpsCenterWeb.AuthController do
     |> redirect(to: ~p"/sign-in")
   end
 
-  def sign_out(conn, _params) do
-    return_to = get_session(conn, :return_to) || ~p"/"
+  # Which of the two rules the chosen password broke. The fields come from the
+  # action's own errors, so this follows the rules in `User`.
+  defp password_problem(reason) do
+    fields = error_fields(reason)
 
+    cond do
+      # A password the action refuses also fails the comparison, so ask
+      # about the password itself first.
+      :password in fields -> "The password needs at least 8 characters."
+      :password_confirmation in fields -> "The two passwords are not the same."
+      true -> "The password could not be saved. Try again."
+    end
+  end
+
+  defp error_fields(%{errors: errors}) when is_list(errors), do: Enum.flat_map(errors, &error_fields/1)
+
+  defp error_fields(%{caused_by: %{} = cause} = error), do: own_field(error) ++ error_fields(cause)
+
+  defp error_fields(error), do: own_field(error)
+
+  defp own_field(%{field: field}) when is_atom(field) and not is_nil(field), do: [field]
+  defp own_field(_error), do: []
+
+  def sign_out(conn, _params) do
     if user = conn.assigns[:current_user] do
       log_auth_event(user.id, "sign_out", conn)
     end
 
     conn
     |> clear_session(:ops_center)
-    |> put_flash(:info, "You are now signed out")
-    |> redirect(to: return_to)
+    |> put_flash(:info, "You are signed out.")
+    |> redirect(to: ~p"/sign-in")
   end
 
   defp log_auth_event(user_id, event_type, conn) do
