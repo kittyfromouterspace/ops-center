@@ -36,10 +36,14 @@ projects = [
 
 for attrs <- projects do
   case Project.by_slug(attrs.slug, authorize?: false, not_found_error?: false) do
-    {:ok, _existing} ->
+    # B-5396: a lookup that finds nothing is {:ok, nil}, not an error.
+    {:ok, %Project{}} ->
       IO.puts("Project #{attrs.slug} already exists, skipping.")
 
-    _ ->
+    {:error, error} ->
+      IO.puts("Could not look up #{attrs.slug}: #{Exception.message(error)}")
+
+    {:ok, nil} ->
       case Project.create(attrs, authorize?: false) do
         {:ok, project} ->
           IO.puts("Created project #{project.slug} (#{project.name})")
