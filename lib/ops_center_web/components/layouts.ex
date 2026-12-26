@@ -145,6 +145,7 @@ defmodule OpsCenterWeb.Layouts do
             <.link
               :if={assigns[:current_user] && @current_user}
               href="/sign-out"
+              method="delete"
               class="btn btn-ghost btn-xs text-error/70 hover:text-error"
             >
               Disconnect

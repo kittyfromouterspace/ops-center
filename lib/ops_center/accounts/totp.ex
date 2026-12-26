@@ -20,9 +20,22 @@ defmodule OpsCenter.Accounts.TOTP do
     |> EQRCode.svg(width: 200)
   end
 
-  def valid_code?(secret, code) do
-    NimbleTOTP.valid?(secret, code)
+  @period 30
+
+  @doc """
+  Whether `code` is the code of the current 30 second window or of the one
+  before it. A code read near the end of its window is typed, or filled by a
+  password manager, in the next one; refusing it made correct codes fail
+  (B-5392).
+  """
+  def valid_code?(secret, code, now \\ System.os_time(:second))
+
+  def valid_code?(secret, code, now) when is_binary(secret) and is_binary(code) do
+    NimbleTOTP.valid?(secret, code, time: now) or
+      NimbleTOTP.valid?(secret, code, time: now - @period)
   end
+
+  def valid_code?(_secret, _code, _now), do: false
 
   def generate_backup_codes(count \\ 10) do
     Enum.map(1..count, fn _ ->

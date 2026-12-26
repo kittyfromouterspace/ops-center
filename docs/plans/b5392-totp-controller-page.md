@@ -49,7 +49,12 @@ Found in the browser test on the ticket:
 3. `TOTP.valid_code?/2` accepts the current and the previous 30 second window.
    It is also used when setting up, disabling and regenerating TOTP on
    `/security`.
-4. The sign-out link on the page is a form that sends `DELETE /sign-out`. The
+4. Found while writing the tests: `BackupCode.use_code` could not run (an
+   atomic update without a primary read action), and the LiveView ignored its
+   result. A backup code was accepted and never marked as used, so it worked
+   any number of times. The action gets a primary read and matches unused
+   codes only; the controller refuses the code when marking it fails.
+5. The sign-out link on the page is a form that sends `DELETE /sign-out`. The
    sidebar "Disconnect" link gets `method="delete"` (one line in `layouts.ex`).
 
 ## Tests first

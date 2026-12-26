@@ -54,7 +54,10 @@ defmodule OpsCenterWeb.TotpControllerTest do
       form = "form#totp-code-form[action='/totp-verify'][method='post']"
       assert count(doc, form) == 1
       assert count(doc, "#{form} input[type='hidden'][name='_csrf_token']") == 1
-      assert count(doc, "#{form} input[name='code'][autocomplete='one-time-code'][autofocus]") == 1
+
+      assert count(doc, "#{form} input[name='code'][autocomplete='one-time-code'][autofocus]") ==
+               1
+
       assert count(doc, "form[phx-submit]") == 0
     end
 
@@ -121,7 +124,9 @@ defmodule OpsCenterWeb.TotpControllerTest do
 
     test "with no parked page goes home", %{conn: conn} do
       {user, secret} = totp_user()
-      conn = conn |> half_signed_in(user) |> post("/totp-verify", %{"code" => " #{code(secret)} "})
+
+      conn =
+        conn |> half_signed_in(user) |> post("/totp-verify", %{"code" => " #{code(secret)} "})
 
       assert redirected_to(conn) == "/"
       assert verified?(conn)
@@ -166,7 +171,10 @@ defmodule OpsCenterWeb.TotpControllerTest do
       assert conn.status == 429
       refute verified?(conn)
 
-      conn = conn |> half_signed_in(user) |> post("/totp-verify", %{"backup_code" => "whatever"})
+      conn =
+        build_conn()
+        |> half_signed_in(user)
+        |> post("/totp-verify", %{"backup_code" => "whatever"})
 
       assert conn.status == 429
       refute verified?(conn)
@@ -176,13 +184,20 @@ defmodule OpsCenterWeb.TotpControllerTest do
   describe "a backup code" do
     test "works once", %{conn: conn} do
       {user, _} = totp_user()
-      BackupCode.create_code!(%{user_id: user.id, code_hash: TOTP.hash_backup_code("abcd2345")}, authorize?: false)
 
-      first = conn |> half_signed_in(user) |> post("/totp-verify", %{"backup_code" => " ABCD2345 "})
+      BackupCode.create_code!(%{user_id: user.id, code_hash: TOTP.hash_backup_code("abcd2345")},
+        authorize?: false
+      )
+
+      first =
+        conn |> half_signed_in(user) |> post("/totp-verify", %{"backup_code" => " ABCD2345 "})
+
       assert redirected_to(first) == "/"
       assert verified?(first)
 
-      second = conn |> half_signed_in(user) |> post("/totp-verify", %{"backup_code" => "abcd2345"})
+      second =
+        conn |> half_signed_in(user) |> post("/totp-verify", %{"backup_code" => "abcd2345"})
+
       assert second.status == 422
       refute verified?(second)
     end
@@ -190,7 +205,10 @@ defmodule OpsCenterWeb.TotpControllerTest do
     test "of another user is refused", %{conn: conn} do
       {user, _} = totp_user()
       {other, _} = totp_user()
-      BackupCode.create_code!(%{user_id: other.id, code_hash: TOTP.hash_backup_code("abcd2345")}, authorize?: false)
+
+      BackupCode.create_code!(%{user_id: other.id, code_hash: TOTP.hash_backup_code("abcd2345")},
+        authorize?: false
+      )
 
       conn = conn |> half_signed_in(user) |> post("/totp-verify", %{"backup_code" => "abcd2345"})
 
@@ -206,8 +224,14 @@ defmodule OpsCenterWeb.TotpControllerTest do
       doc = doc(conn)
 
       assert conn.status == 200
-      assert count(doc, "form#totp-code-form input[type='hidden'][name='step_up'][value='1']") == 1
-      assert count(doc, "form#totp-code-form input[type='hidden'][name='return_to'][value='/secrets']") == 1
+
+      assert count(doc, "form#totp-code-form input[type='hidden'][name='step_up'][value='1']") ==
+               1
+
+      assert count(
+               doc,
+               "form#totp-code-form input[type='hidden'][name='return_to'][value='/secrets']"
+             ) == 1
     end
 
     test "a correct code refreshes the confirmation and returns", %{conn: conn} do
@@ -217,7 +241,11 @@ defmodule OpsCenterWeb.TotpControllerTest do
         conn
         |> log_in_user(user)
         |> Plug.Conn.put_session(:totp_verified_at, System.os_time(:second) - 3600)
-        |> post("/totp-verify", %{"code" => code(secret), "step_up" => "1", "return_to" => "/secrets"})
+        |> post("/totp-verify", %{
+          "code" => code(secret),
+          "step_up" => "1",
+          "return_to" => "/secrets"
+        })
 
       assert redirected_to(conn) == "/secrets"
       assert_in_delta Plug.Conn.get_session(conn, :totp_verified_at), System.os_time(:second), 5
@@ -245,7 +273,11 @@ defmodule OpsCenterWeb.TotpControllerTest do
         conn =
           conn
           |> log_in_user(user)
-          |> post("/totp-verify", %{"code" => code(secret), "step_up" => "1", "return_to" => unquote(target)})
+          |> post("/totp-verify", %{
+            "code" => code(secret),
+            "step_up" => "1",
+            "return_to" => unquote(target)
+          })
 
         assert redirected_to(conn) == "/"
       end
@@ -267,8 +299,24 @@ defmodule OpsCenterWeb.TotpControllerTest do
     {user, _} = totp_user()
     proof = Phoenix.Token.sign(OpsCenterWeb.Endpoint, "totp_verify", %{user_id: user.id})
 
-    assert_error_sent 404, fn ->
-      conn |> half_signed_in(user) |> get("/totp-callback?proof=#{proof}")
-    end
+    conn = conn |> half_signed_in(user) |> get("/totp-callback?proof=#{proof}")
+
+    assert conn.status == 404
+    refute verified?(conn)
+    refute Plug.Conn.get_session(conn, :totp_verified_at)
+  end
+
+  test "a used backup code stays used when the same code arrives twice at once" do
+    {user, _} = totp_user()
+
+    code =
+      BackupCode.create_code!(%{user_id: user.id, code_hash: TOTP.hash_backup_code("abcd2345")},
+        authorize?: false
+      )
+
+    assert {:ok, _} = BackupCode.use_code(code, authorize?: false)
+    # The second request still holds the record it read before the first one
+    # finished.
+    assert {:error, _} = BackupCode.use_code(code, authorize?: false)
   end
 end

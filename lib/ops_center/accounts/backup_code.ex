@@ -28,8 +28,18 @@ defmodule OpsCenter.Accounts.BackupCode do
       filter expr(user_id == ^arg(:user_id) and is_nil(used_at))
     end
 
+    read :read do
+      primary? true
+    end
+
+    # B-5392: this action could not run at all (an atomic update needs a
+    # primary read action, and there was none), so a backup code was accepted
+    # and never marked as used. The filter makes the update match an unused
+    # code only: of two requests with the same code, one gets a stale-record
+    # error.
     update :use_code do
       accept []
+      change filter(expr(is_nil(used_at)))
       change set_attribute(:used_at, &DateTime.utc_now/0)
     end
 

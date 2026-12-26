@@ -84,39 +84,43 @@ defmodule OpsCenterWeb.StepUpTest do
     assert is_binary(render_hook(view, "new_secret", %{}))
   end
 
+  # B-5392: the code is confirmed on a controller page, which writes the
+  # session itself. More cases in OpsCenterWeb.TotpControllerTest.
   describe "confirming" do
     test "step-up asks for a code even in a verified session, then returns with a fresh confirmation",
          %{conn: conn} do
       {user, secret} = totp_admin()
       conn = sign_in(conn, user, now() - 3600)
 
-      {:ok, view, html} = live(conn, "/totp-verify?step_up=1&return_to=/secrets")
-      assert html =~ "verify_totp"
+      page = get(conn, "/totp-verify?step_up=1&return_to=/secrets")
+      assert html_response(page, 200) =~ ~s(action="/totp-verify")
 
-      {:error, {:redirect, %{to: callback}}} =
-        render_hook(view, "verify_totp", %{"code" => NimbleTOTP.verification_code(secret)})
+      conn =
+        post(conn, "/totp-verify", %{
+          "code" => NimbleTOTP.verification_code(secret),
+          "step_up" => "1",
+          "return_to" => "/secrets"
+        })
 
-      conn = get(conn, callback)
       assert redirected_to(conn) == "/secrets"
       assert_in_delta get_session(conn, :totp_verified_at), now(), 5
     end
 
-    test "an unsafe return_to falls back to /", %{conn: conn} do
+    test "an unsafe return_to falls back to /", %{conn: _conn} do
       {user, secret} = totp_admin()
 
       for bad <- ["//evil.example/x", "https://evil.example", "/\\evil.example", "secrets"] do
-        conn = sign_in(build_conn(), user, now() - 3600)
+        conn =
+          build_conn()
+          |> sign_in(user, now() - 3600)
+          |> post("/totp-verify", %{
+            "code" => NimbleTOTP.verification_code(secret),
+            "step_up" => "1",
+            "return_to" => bad
+          })
 
-        {:ok, view, _} =
-          live(conn, "/totp-verify?" <> URI.encode_query(%{"step_up" => "1", "return_to" => bad}))
-
-        {:error, {:redirect, %{to: callback}}} =
-          render_hook(view, "verify_totp", %{"code" => NimbleTOTP.verification_code(secret)})
-
-        assert redirected_to(get(conn, callback)) == "/", bad
+        assert redirected_to(conn) == "/", bad
       end
-
-      _ = conn
     end
   end
 

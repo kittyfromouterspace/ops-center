@@ -9,9 +9,11 @@ OpsCenter provides a real-time LiveView dashboard with a cyberdeck/CRT-themed UI
 1. Email + password at `/sign-in`
 2. If user status is `:pending` or `:rejected` → denied with flash message
 3. If TOTP 2FA is enabled → redirected to `/totp-verify`
-4. TOTP code entry (6 digits) or backup code fallback
-5. Rate limited: 5 TOTP attempts per 5 minutes per user
+4. TOTP code entry (6 digits) or backup code fallback. The code of the current and of the previous 30 second window is accepted; a backup code works once.
+5. Rate limited: 5 attempts per 5 minutes per user
 6. On success → redirect to original destination
+
+`/totp-verify` is a controller page with plain POST forms, not a LiveView (B-5392). It works without JavaScript, so a password manager can fill and submit it as soon as the page loads, and the code is never part of a URL. `TotpController` is the only code that writes `totp_verified` and `totp_verified_at` to the session.
 
 ### Step-up confirmation (B-5106)
 

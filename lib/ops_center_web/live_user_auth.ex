@@ -73,14 +73,6 @@ defmodule OpsCenterWeb.LiveUserAuth do
     end
   end
 
-  def on_mount(:live_user_required_no_totp_check, _params, _session, socket) do
-    if socket.assigns[:current_user] do
-      {:cont, socket}
-    else
-      {:halt, Phoenix.LiveView.redirect(socket, to: ~p"/sign-in")}
-    end
-  end
-
   def on_mount(:live_no_user, _params, _session, socket) do
     if socket.assigns[:current_user] do
       {:halt, Phoenix.LiveView.redirect(socket, to: ~p"/")}

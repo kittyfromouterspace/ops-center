@@ -1,0 +1,96 @@
+<div class="min-h-screen flex items-center justify-center p-4">
+  <div class="cyber-card p-8 w-full max-w-md">
+    <div class="text-center mb-6">
+      <div class="flex justify-center mb-4">
+        <span class="hero-shield-check-solid size-12 text-primary" />
+      </div>
+      <h1 class="text-lg font-bold tracking-wider text-primary glow-cyan">
+        IDENTITY VERIFICATION
+      </h1>
+      <p class="text-xs tracking-wider text-base-content/40 uppercase mt-1">
+        {if @step_up,
+          do: "Confirm a fresh code to continue",
+          else: "Two-factor authentication required"}
+      </p>
+    </div>
+
+    <div class="hud-divider mb-6"></div>
+
+    <p :if={@error} id="totp-error" role="alert" class="text-error text-xs text-center mb-4">
+      {@error}
+    </p>
+
+    <form id="totp-code-form" action={~p"/totp-verify"} method="post" class="space-y-4">
+      <.form_context step_up={@step_up} return_to={@return_to} />
+      <div>
+        <label
+          for="totp-code"
+          class="label text-xs tracking-wider uppercase text-base-content/60"
+        >
+          Enter your 6-digit authenticator code
+        </label>
+        <input
+          type="text"
+          id="totp-code"
+          name="code"
+          placeholder="000000"
+          maxlength="6"
+          pattern="[0-9]{6}"
+          inputmode="numeric"
+          autocomplete="one-time-code"
+          autofocus={!@backup_open}
+          class="input input-bordered w-full font-mono text-xl tracking-[0.5em] text-center"
+          required
+        />
+      </div>
+
+      <button type="submit" class="btn btn-primary w-full">
+        VERIFY
+      </button>
+    </form>
+
+    <details id="totp-backup" class="mt-4" open={@backup_open}>
+      <summary class="btn btn-ghost btn-sm text-xs w-full">
+        Use a backup code instead
+      </summary>
+
+      <form id="totp-backup-form" action={~p"/totp-verify"} method="post" class="space-y-4 mt-4">
+        <.form_context step_up={@step_up} return_to={@return_to} />
+        <div>
+          <label
+            for="totp-backup-code"
+            class="label text-xs tracking-wider uppercase text-base-content/60"
+          >
+            Enter one of your backup recovery codes
+          </label>
+          <input
+            type="text"
+            id="totp-backup-code"
+            name="backup_code"
+            placeholder="xxxxxxxx"
+            autocomplete="off"
+            autocapitalize="none"
+            spellcheck="false"
+            autofocus={@backup_open}
+            class="input input-bordered w-full font-mono text-lg tracking-widest text-center"
+            required
+          />
+        </div>
+
+        <button type="submit" class="btn btn-primary w-full">
+          VERIFY BACKUP CODE
+        </button>
+      </form>
+    </details>
+
+    <div class="hud-divider mt-6 mb-4"></div>
+
+    <form id="totp-sign-out-form" action={~p"/sign-out"} method="post" class="text-center">
+      <input type="hidden" name="_method" value="delete" />
+      <input type="hidden" name="_csrf_token" value={get_csrf_token()} />
+      <button type="submit" class="text-xs text-error/60 hover:text-error tracking-wider">
+        Sign out
+      </button>
+    </form>
+  </div>
+</div>

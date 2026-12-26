@@ -15,7 +15,7 @@ defmodule OpsCenterWeb.StepUp do
       it up (owner decision 2026-12-21: no password fallback).
 
   The confirmation time is `totp_verified_at` in the session (unix seconds),
-  written only by `TotpController.callback` after a verified code. A mounted
+  written only by `TotpController.create` after a verified code. A mounted
   LiveView reads it once; the step-up round trip remounts the page.
   """
 
