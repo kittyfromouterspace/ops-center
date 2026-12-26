@@ -54,6 +54,27 @@ Seeds:
 21. `priv/repo/seeds.exs`: `{:ok, nil}` matches `{:ok, _existing}`, so the
     Demo mission is never created on a blank install.
 
+## Changes to this plan while implementing
+
+- Items 8 (`/vms` Restart), 9 (Atlas "Host services") and 12 (Build page
+  "Fusebox RPC (server1)") are **not done here**: B-5397 deletes
+  `vms_live.ex`, `atlas_live.ex` and `build_container_live.ex` (coordinator's
+  note, 2026-12-26). They are to be checked on the pages that replace them.
+- Item 10 was already fixed on `main` by B-5400 (the one-time secret
+  component has its own Copy).
+- Item 15 stays with B-5401 (`settings_live.ex`).
+- Item 16: the checkboxes list the servers this OpsCenter has a host agent
+  configured for, not the Server rows. Where that list is empty the form now
+  says so. Why a mission page or a go-live plan names `server1` on such an
+  install is a placement question for its own ticket.
+- Found on the way: `OperatorAction :record` did not accept `actor_email`,
+  which `/drift` sends, so every dispatch from that page was refused before
+  it ran (fixed with item 1).
+- Item 6 is `OpsCenterWeb.FlashReset`: the next action a person takes
+  removes the previous flash.
+- Item 2 has "Done editing", not "Save": storing a draft outside Publish
+  would skip Publish's secret check and its record of who wrote the text.
+
 ## Order
 
 Validation and seeds first (risk paths, data integrity), then the two
