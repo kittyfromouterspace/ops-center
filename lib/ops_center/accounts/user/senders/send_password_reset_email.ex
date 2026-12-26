@@ -7,7 +7,6 @@ defmodule OpsCenter.Accounts.User.Senders.SendPasswordResetEmail do
   use OpsCenterWeb, :verified_routes
 
   alias OpsCenter.Accounts.User.Senders.AuthEmail
-  alias OpsCenter.Mailer
 
   @impl true
   def send(user, token, _) do
@@ -16,6 +15,6 @@ defmodule OpsCenter.Accounts.User.Senders.SendPasswordResetEmail do
     user.email
     |> to_string()
     |> AuthEmail.build("password-reset", %{action_url: reset_url})
-    |> Mailer.deliver!()
+    |> AuthEmail.deliver_quietly("password-reset")
   end
 end

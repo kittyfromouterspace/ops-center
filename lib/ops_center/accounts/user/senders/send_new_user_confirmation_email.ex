@@ -7,7 +7,6 @@ defmodule OpsCenter.Accounts.User.Senders.SendNewUserConfirmationEmail do
   use OpsCenterWeb, :verified_routes
 
   alias OpsCenter.Accounts.User.Senders.AuthEmail
-  alias OpsCenter.Mailer
 
   @impl true
   def send(user, token, _) do
@@ -16,6 +15,6 @@ defmodule OpsCenter.Accounts.User.Senders.SendNewUserConfirmationEmail do
     user.email
     |> to_string()
     |> AuthEmail.build("email-confirmation", %{action_url: confirm_url})
-    |> Mailer.deliver!()
+    |> AuthEmail.deliver("email-confirmation")
   end
 end

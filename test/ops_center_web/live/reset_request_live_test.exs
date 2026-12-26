@@ -13,11 +13,13 @@ defmodule OpsCenterWeb.ResetRequestLiveTest do
   defp request_reset(conn, email) do
     {:ok, view, _html} = live(conn, "/reset")
 
-    html =
-      view
-      |> form(@form, %{"user" => %{"email" => email}})
-      |> render_submit()
+    view
+    |> form(@form, %{"user" => %{"email" => email}})
+    |> render_submit()
 
+    # The component hands the notice to the parent LiveView, so read the page
+    # after the submit, not the submit's own reply.
+    html = render(view)
     {view, html}
   end
 

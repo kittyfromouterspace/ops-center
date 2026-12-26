@@ -8,7 +8,10 @@ defmodule OpsCenter.Accounts.User.Senders.AuthEmail do
   """
   import Swoosh.Email
 
+  alias OpsCenter.Mailer
   alias OpsCenter.Site
+
+  require Logger
 
   @content %{
     "password-reset" =>
@@ -39,9 +42,41 @@ defmodule OpsCenter.Accounts.User.Senders.AuthEmail do
     end
   end
 
+  @doc """
+  Delivers a sign-in mail and reports the outcome without raising.
+
+  AshAuthentication matches `:ok` on what a sender returns, so the delivery
+  metadata must not leak out of here (B-5406). A failure is logged with the
+  provider's reason only: the recipient is personal data and the link carries
+  the token.
+  """
+  @spec deliver(Swoosh.Email.t(), String.t()) :: :ok | {:error, :delivery_failed}
+  def deliver(%Swoosh.Email{} = email, template) do
+    case Mailer.deliver(email) do
+      {:ok, _metadata} ->
+        :ok
+
+      {:error, reason} ->
+        Logger.error("Sign-in mail delivery failed (#{template}): #{inspect(reason)}")
+        {:error, :delivery_failed}
+    end
+  end
+
+  @doc """
+  Delivers a mail that answers a request from a visitor who is not signed in
+  (password reset, magic link). Always `:ok`: an error only for addresses that
+  have an account would tell the visitor which addresses those are. The
+  operator finds a failed delivery in the log.
+  """
+  @spec deliver_quietly(Swoosh.Email.t(), String.t()) :: :ok
+  def deliver_quietly(%Swoosh.Email{} = email, template) do
+    _ = deliver(email, template)
+    :ok
+  end
+
   defp postmark? do
     :ops_center
-    |> Application.get_env(OpsCenter.Mailer, [])
+    |> Application.get_env(Mailer, [])
     |> Keyword.get(:adapter) == Swoosh.Adapters.Postmark
   end
 
