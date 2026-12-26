@@ -41,24 +41,39 @@ defmodule OpsCenterWeb.SecurityLive do
      )}
   end
 
+  @tabs %{
+    "account" => :account,
+    "security" => :security,
+    "api_keys" => :api_keys,
+    "activity" => :activity
+  }
+
+  # B-5393: the tab is part of the address, so a reload, a link or a redirect
+  # back to this page lands on the same tab.
   @impl true
-  def handle_event("change_tab", %{"tab" => tab}, socket) do
-    socket = assign(socket, active_tab: String.to_existing_atom(tab))
+  def handle_params(params, _uri, socket) do
+    tab = Map.get(@tabs, params["tab"], :account)
+    socket = assign(socket, active_tab: tab)
 
     socket =
-      case tab do
-        "activity" ->
-          case AuthEvent.list_for_user(socket.assigns.current_user.id) do
-            {:ok, events} -> assign(socket, auth_events: events)
-            _ -> socket
-          end
-
-        _ ->
-          socket
+      if tab == :activity do
+        case AuthEvent.list_for_user(socket.assigns.current_user.id) do
+          {:ok, events} -> assign(socket, auth_events: events)
+          _ -> socket
+        end
+      else
+        socket
       end
 
     {:noreply, socket}
   end
+
+  @impl true
+  def handle_event("change_tab", %{"tab" => tab}, socket) when is_map_key(@tabs, tab) do
+    {:noreply, push_patch(socket, to: ~p"/security?#{[tab: tab]}")}
+  end
+
+  def handle_event("change_tab", _params, socket), do: {:noreply, socket}
 
   # ── API Keys Tab Events ─────────────────────────────────────────────
 
@@ -166,8 +181,12 @@ defmodule OpsCenterWeb.SecurityLive do
     email = socket.assigns.current_user.email
     qr_svg = TOTP.generate_qr_svg(secret, to_string(email))
 
+    # B-5393: the notice that sent the user here ("Set up two-factor
+    # authentication to do this.") has done its job.
     {:noreply,
-     assign(socket,
+     socket
+     |> clear_flash()
+     |> assign(
        step: :setup,
        totp_secret: secret,
        qr_svg: qr_svg,
@@ -197,7 +216,7 @@ defmodule OpsCenterWeb.SecurityLive do
              actor: socket.assigns.current_user,
              actor: user
            ) do
-        {:ok, _user} ->
+        {:ok, user} ->
           backup_codes = generate_and_store_backup_codes(user.id)
 
           AuthEvent.log_event(%{
@@ -206,8 +225,14 @@ defmodule OpsCenterWeb.SecurityLive do
             metadata: %{}
           })
 
+          # B-5393: keep the updated user (the page checked later codes
+          # against the user from before the setup), and count the code just
+          # confirmed as this page's step-up confirmation.
           {:noreply,
-           assign(socket,
+           socket
+           |> assign(:current_user, user)
+           |> OpsCenterWeb.StepUp.confirmed()
+           |> assign(
              step: :show_backup_codes,
              totp_enabled: true,
              backup_codes: backup_codes,
@@ -243,7 +268,8 @@ defmodule OpsCenterWeb.SecurityLive do
 
     if TOTP.valid_code?(user.totp_secret, code) do
       case User.disable_totp(user, actor: user) do
-        {:ok, _user} ->
+        {:ok, updated} ->
+          socket = assign(socket, :current_user, updated)
           delete_backup_codes(user.id)
 
           AuthEvent.log_event(%{

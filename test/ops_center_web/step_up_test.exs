@@ -283,6 +283,27 @@ defmodule OpsCenterWeb.StepUpTest do
     test "registering an add-on with a stale confirmation needs one code and no retyping", %{
       conn: conn
     } do
+      # The add-on check goes to a stub, as in OpsCenterWeb.AddonsSettingsTest.
+      saved = Application.fetch_env(:ops_center, :addon_http_opts)
+      Req.Test.set_req_test_to_shared()
+      Application.put_env(:ops_center, :addon_http_opts, plug: {Req.Test, __MODULE__.Addon})
+
+      Req.Test.stub(__MODULE__.Addon, fn conn ->
+        Req.Test.json(conn, %{"slug" => "b5393", "name" => "B5393"})
+      end)
+
+      on_exit(fn ->
+        Req.Test.set_req_test_to_private()
+        OpsCenter.Addons.reset_cache()
+
+        case saved do
+          {:ok, value} -> Application.put_env(:ops_center, :addon_http_opts, value)
+          :error -> Application.delete_env(:ops_center, :addon_http_opts)
+        end
+      end)
+
+      registered? = fn -> Enum.any?(OpsCenter.Addons.all(), &(&1.slug == "b5393")) end
+
       {user, secret} = totp_admin()
       {:ok, view, _} = live(sign_in(conn, user, stale()), "/settings")
       render_click(view, "change_tab", %{"tab" => "addons"})
@@ -299,15 +320,17 @@ defmodule OpsCenterWeb.StepUpTest do
       |> render_submit()
 
       assert has_element?(view, @prompt)
-      assert OpsCenter.Addons.all() == []
+      refute registered?.()
 
       confirm(view, code(secret))
 
-      assert [%{slug: "b5393", base_url: "http://b5393.test"}] = OpsCenter.Addons.all()
+      assert registered?.()
+
+      assert Enum.find(OpsCenter.Addons.all(), &(&1.slug == "b5393")).base_url ==
+               "http://b5393.test"
+
       refute has_element?(view, @prompt)
       refute_redirected(view)
-
-      OpsCenter.Addons.reset_cache()
     end
 
     test "a new user enables 2FA and creates an API key in one visit, with no further prompt", %{
@@ -376,10 +399,8 @@ defmodule OpsCenterWeb.StepUpTest do
       render_click(view, "toggle_edit", %{"id" => other.id})
       form = form(view, "#user-role-form-#{other.id}", %{"role" => "admin"})
 
+      # Choosing a role in the select sends nothing: the form has no change event.
       refute has_element?(view, "#user-role-form-#{other.id}[phx-change]")
-      render_change(form)
-      refute has_element?(view, @prompt)
-      assert Ash.get!(User, other.id, authorize?: false).platform_role == :user
 
       render_submit(form)
       assert has_element?(view, @prompt)

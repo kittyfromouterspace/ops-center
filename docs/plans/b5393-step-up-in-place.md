@@ -29,8 +29,8 @@ Disable and regenerate right after setup check the code against the old user.
 1. `OpsCenterWeb.StepUp` asks on the page.
    - A guarded event with a stale confirmation does not run. The hook keeps the
      event and its params in the LiveView process and shows a prompt for the
-     code (`OpsCenterWeb.StepUpPrompt.prompt/1`, rendered by each guarded
-     LiveView).
+     code (`OpsCenterWeb.StepUpPrompt.prompt/1`, rendered once by the app
+     layout: three lines in `layouts.ex`).
    - `step_up_confirm` checks the code with the same check as sign-in (current
      or previous window, or a backup code; 5 attempts in 5 minutes per user,
      shared with sign-in; `AuthEvent` rows). On success the hook runs the kept
@@ -78,8 +78,7 @@ guarded events are the security boundary here.
   event without a prompt; an old one on the page asks again;
 - a backup code confirms, once;
 - a user without TOTP is refused, as before;
-- `step_up_confirm` on an unguarded LiveView is not handled by the hook;
-- every guarded LiveView renders the prompt.
+- `step_up_confirm` on an unguarded LiveView is not handled by the hook.
 
 Acceptance, as tests:
 
@@ -92,6 +91,14 @@ Acceptance, as tests:
 `test/ops_center_web/controllers/totp_controller_test.exs`: `step_up=1` no
 longer opens the page for a verified session, and `return_to` in the form is
 ignored.
+
+## Found on the way
+
+No sign-in audit event is ever written: `AuthEvent.log_event` is called
+without an actor and the create policy allows admins only (B-5408). The new
+`SecondFactor` writes its four event types (`totp_verified`, `totp_failed`,
+`totp_locked`, `backup_code_used`) as a system write, so these are recorded
+from this branch on. The other call sites are B-5408.
 
 ## Not here
 

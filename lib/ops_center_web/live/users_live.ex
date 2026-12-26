@@ -113,7 +113,11 @@ defmodule OpsCenterWeb.UsersLive do
 
     case User.set_role(user, role_atom, actor: socket.assigns.current_user) do
       {:ok, _} ->
-        {:noreply, reload_users(socket)}
+        {:noreply,
+         socket
+         |> reload_users()
+         |> assign(editing_user_id: nil)
+         |> put_flash(:info, "Clearance of #{user.email} set to #{role}.")}
 
       {:error, _} ->
         {:noreply, put_flash(socket, :error, "CLEARANCE UPDATE FAILED")}
@@ -323,7 +327,7 @@ defmodule OpsCenterWeb.UsersLive do
       <form
         :if={user}
         id={"user-role-form-#{user.id}"}
-        phx-change="set_role"
+        phx-submit="set_role"
         class="flex items-center gap-3"
       >
         <input type="hidden" name="user_id" value={user.id} />
@@ -334,13 +338,17 @@ defmodule OpsCenterWeb.UsersLive do
           </option>
           <option value="admin" selected={user.platform_role == :admin}>ADMIN</option>
         </select>
+        <%!-- B-5393: the role changes on Save, not when the select changes. --%>
+        <button type="submit" class="btn btn-primary btn-sm tracking-wider">
+          SAVE
+        </button>
         <button
           type="button"
           class="btn btn-ghost btn-sm tracking-wider"
           phx-click="toggle_edit"
           phx-value-id={user.id}
         >
-          DONE
+          CLOSE
         </button>
       </form>
     </div>

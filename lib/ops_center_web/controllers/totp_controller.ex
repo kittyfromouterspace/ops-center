@@ -1,6 +1,6 @@
 defmodule OpsCenterWeb.TotpController do
   @moduledoc """
-  The TOTP second factor, as a plain page (B-5392).
+  The TOTP second factor at sign-in, as a plain page (B-5392).
 
   `GET /totp-verify` renders two native POST forms (authenticator code, backup
   code); `POST /totp-verify` checks the code and writes `totp_verified` and
@@ -14,61 +14,47 @@ defmodule OpsCenterWeb.TotpController do
   signed-in user. Nothing else may set them: an endpoint that flipped
   `totp_verified` from a query parameter was once a 2FA bypass.
 
-  A step-up (B-5106) uses the same page with `step_up=1&return_to=<page>`: a
-  verified session confirms a fresh code and goes back to where it came from.
+  A step-up (B-5106) does not come here any more: `OpsCenterWeb.StepUp` asks
+  for the code on the page the action is on (B-5393).
   """
 
   use OpsCenterWeb, :controller
 
-  alias OpsCenter.Accounts.AuthEvent
-  alias OpsCenter.Accounts.BackupCode
-  alias OpsCenter.Accounts.TOTP
+  alias OpsCenter.Accounts.SecondFactor
   alias OpsCenterWeb.StepUp
-
-  @max_attempts 5
-  @lockout_ms 300_000
 
   plug :put_layout, false
   plug :require_totp_user
 
-  def new(conn, params) do
-    if get_session(conn, :totp_verified) == true and not step_up?(params) do
+  def new(conn, _params) do
+    if get_session(conn, :totp_verified) == true do
       redirect(conn, to: ~p"/")
     else
-      render_page(conn, params, nil)
+      render_page(conn, nil, false)
     end
   end
 
   def create(conn, params) do
-    user = conn.assigns.current_user
+    {input, backup?} =
+      case params do
+        %{"backup_code" => code} when is_binary(code) -> {{:backup_code, code}, true}
+        %{"code" => code} when is_binary(code) -> {{:code, code}, false}
+        _ -> {{:code, ""}, false}
+      end
 
-    case OpsCenter.RateLimiter.hit("totp_verify:#{user.id}", @lockout_ms, @max_attempts) do
-      {:deny, _limit} ->
-        log(user, "totp_locked", conn)
+    case SecondFactor.verify(conn.assigns.current_user, input, meta(conn)) do
+      :ok ->
+        verified(conn)
 
+      {:error, :locked} = refused ->
         conn
         |> put_status(:too_many_requests)
-        |> render_page(params, "Too many attempts. Try again in 5 minutes.")
+        |> render_page(SecondFactor.message(refused), backup?)
 
-      {:allow, count} ->
-        case check(user, params) do
-          {:ok, event} ->
-            log(user, event, conn)
-            verified(conn, params)
-
-          {:error, event, message} ->
-            log(user, event, conn, %{attempt: count})
-            remaining = @max_attempts - count
-
-            message =
-              if remaining > 0,
-                do: "#{message} #{remaining} attempt(s) remaining.",
-                else: message
-
-            conn
-            |> put_status(:unprocessable_entity)
-            |> render_page(params, message)
-        end
+      {:error, :invalid, _left} = refused ->
+        conn
+        |> put_status(:unprocessable_entity)
+        |> render_page(SecondFactor.message(refused), backup?)
     end
   end
 
@@ -81,34 +67,9 @@ defmodule OpsCenterWeb.TotpController do
     end
   end
 
-  defp check(user, %{"backup_code" => code}) when is_binary(code) do
-    code = code |> String.trim() |> String.downcase()
-
-    with {:ok, backup_codes} <- BackupCode.list_for_user(user.id, actor: user),
-         %{} = match <- Enum.find(backup_codes, &TOTP.verify_backup_code(code, &1.code_hash)),
-         # authz: the signed-in user's own unused backup code, after a match
-         {:ok, _used} <- BackupCode.use_code(match, authorize?: false) do
-      {:ok, "backup_code_used"}
-    else
-      _ -> {:error, "backup_code_failed", "Invalid backup code."}
-    end
-  end
-
-  defp check(user, %{"code" => code}) when is_binary(code) do
-    if TOTP.valid_code?(user.totp_secret, String.trim(code)),
-      do: {:ok, "totp_verified"},
-      else: {:error, "totp_failed", "Invalid code."}
-  end
-
-  defp check(_user, _params), do: {:error, "totp_failed", "Enter a code."}
-
-  defp verified(conn, params) do
-    # Sign-in returns to the page AuthController parked in the session; a
-    # step-up returns to the page named in the form. Local paths only.
-    return_to =
-      if step_up?(params),
-        do: StepUp.safe_return_to(params["return_to"]),
-        else: StepUp.safe_return_to(get_session(conn, :return_to))
+  defp verified(conn) do
+    # Back to the page AuthController parked in the session. Local paths only.
+    return_to = StepUp.safe_return_to(get_session(conn, :return_to))
 
     conn
     |> put_session(:totp_verified, true)
@@ -119,29 +80,14 @@ defmodule OpsCenterWeb.TotpController do
     |> redirect(to: return_to || ~p"/")
   end
 
-  defp render_page(conn, params, error) do
-    step_up? = step_up?(params)
-
-    render(conn, :new,
-      page_title: "Verify Identity",
-      error: error,
-      step_up: step_up?,
-      return_to: if(step_up?, do: StepUp.safe_return_to(params["return_to"])),
-      backup_open: is_binary(params["backup_code"])
-    )
+  defp render_page(conn, error, backup_open?) do
+    render(conn, :new, page_title: "Verify Identity", error: error, backup_open: backup_open?)
   end
 
-  defp step_up?(params), do: params["step_up"] == "1"
-
-  defp log(user, event_type, conn, metadata \\ %{}) do
-    AuthEvent.log_event(%{
-      user_id: user.id,
-      event_type: event_type,
+  defp meta(conn) do
+    %{
       ip_address: conn.remote_ip |> :inet.ntoa() |> to_string(),
-      user_agent: conn |> get_req_header("user-agent") |> List.first(),
-      metadata: metadata
-    })
-  rescue
-    _ -> :ok
+      user_agent: conn |> get_req_header("user-agent") |> List.first()
+    }
   end
 end

@@ -8,9 +8,7 @@
         IDENTITY VERIFICATION
       </h1>
       <p class="text-xs tracking-wider text-base-content/40 uppercase mt-1">
-        {if @step_up,
-          do: "Confirm a fresh code to continue",
-          else: "Two-factor authentication required"}
+        Two-factor authentication required
       </p>
     </div>
 
@@ -21,7 +19,7 @@
     </p>
 
     <form id="totp-code-form" action={~p"/totp-verify"} method="post" class="space-y-4">
-      <.form_context step_up={@step_up} return_to={@return_to} />
+      <input type="hidden" name="_csrf_token" value={get_csrf_token()} />
       <div>
         <label
           for="totp-code"
@@ -55,7 +53,7 @@
       </summary>
 
       <form id="totp-backup-form" action={~p"/totp-verify"} method="post" class="space-y-4 mt-4">
-        <.form_context step_up={@step_up} return_to={@return_to} />
+        <input type="hidden" name="_csrf_token" value={get_csrf_token()} />
         <div>
           <label
             for="totp-backup-code"
