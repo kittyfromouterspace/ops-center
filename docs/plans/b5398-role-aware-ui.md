@@ -1,6 +1,6 @@
 # B-5398: role-aware UI
 
-Status: **proposal, waiting for owner review.** Branch
+Status: **approved 2026-12-27** (both decisions as recommended). Branch
 `plan/b5398-role-aware-ui`, stacked on B-5397 (both edit `nav.ex`).
 
 Part of the UI review family (ui-review-2026-12). Words follow the B-5402
@@ -125,10 +125,8 @@ This ticket touches those pages only in the router (moving the routes), in
 Settings' mount order, and in the step-up list. Wording elsewhere on those
 pages is theirs.
 
-## Decisions for the owner
+## Decisions (owner, 2026-12-27)
 
-1. Hide (recommended) or disable-with-reason for actions a role can never
-   run.
-2. A member-scoped `:user` sees Deployments and Logs filtered to their
-   missions (recommended, as the pages already filter), or only Missions,
-   like a mission user.
+1. Actions a role can never run are hidden.
+2. A member-scoped `:user` keeps Deployments and Logs, filtered to their
+   missions.
