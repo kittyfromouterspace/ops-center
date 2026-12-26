@@ -20,5 +20,21 @@ defmodule OpsCenterWeb.AuthRequestTest do
       assert redirected_to(conn) == "/sign-in"
       assert Phoenix.Flash.get(conn.assigns.flash, :info) =~ "If an account exists"
     end
+
+    # B-5406: the reset request raised for an address that has an account.
+    test "POST #{path} for an existing address answers like an unknown one", %{conn: conn} do
+      user = create_user()
+
+      answer = fn email, ip ->
+        conn = post(%{conn | remote_ip: ip}, unquote(path), %{"user" => %{"email" => email}})
+        {conn.status, redirected_to(conn), Phoenix.Flash.get(conn.assigns.flash, :info)}
+      end
+
+      known = answer.(to_string(user.email), {198, 51, 100, unquote(n) + 10})
+      unknown = answer.("nobody@example.invalid", {198, 51, 100, unquote(n) + 20})
+
+      assert {302, "/sign-in", "If an account exists" <> _} = known
+      assert known == unknown
+    end
   end
 end
