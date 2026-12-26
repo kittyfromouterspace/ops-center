@@ -36,7 +36,8 @@ custom classes must fully style the input
 
 - **Always use and maintain this import syntax** in the app.css file for projects generated with `phx.new`
 - **Never** use `@apply` when writing raw css
-- **Always** manually write your own tailwind-based components instead of using daisyUI for a unique, world-class design
+- daisyUI is the base layer of the shared components in `ops-center-ui` (B-5403). Pages use those components (`<.button>`, `<.table>`, `<.status_badge>`, `<.time>`, `<.empty_state>`, `<.page_header>`), not raw daisyUI classes. A generic component belongs in `ops-center-ui`; a core-only one in `lib/ops_center_web/components/`. `scripts/quality.sh precommit` runs `ui_lint`, a ratchet on raw tables, buttons, badges, `Calendar.strftime` and text below 12px (see `.ui-lint-allow`)
+- Text is at least 12px (`text-xs`) and muted text at least `/70` on `base-content`.
 - Out of the box **only the app.js and app.css bundles are supported**
   - You cannot reference an external vendor'd script `src` or link `href` in the layouts
   - You must import the vendor deps into app.js and app.css to use them

@@ -51,6 +51,7 @@ defmodule OpsCenter.QualityGate do
   alias OpsCenter.Steps.MigrationsStaged
   alias OpsCenter.Steps.Sobelow
   alias OpsCenter.Steps.Test
+  alias OpsCenter.Steps.UiLint
   alias OpsCenter.Steps.UnusedDeps
 
   @doc "The full gate's phases — both hook profiles, back to back."
@@ -75,7 +76,8 @@ defmodule OpsCenter.QualityGate do
         FirewallCheck,
         CheckDeps,
         AshCodegen,
-        MigrationsStaged
+        MigrationsStaged,
+        UiLint
       ],
       test: [Test],
       security: [DepsAudit, Sobelow, FalcoCheck]
@@ -100,7 +102,8 @@ defmodule OpsCenter.QualityGate do
         FirewallCheck,
         CheckDeps,
         AshCodegen,
-        MigrationsStaged
+        MigrationsStaged,
+        UiLint
       ]
     ]
   end
@@ -142,7 +145,8 @@ defmodule OpsCenter.QualityGate do
       "test" => Test,
       "deps.audit" => DepsAudit,
       "sobelow" => Sobelow,
-      "falco_check" => FalcoCheck
+      "falco_check" => FalcoCheck,
+      "ui_lint" => UiLint
     })
   end
 
@@ -157,7 +161,7 @@ defmodule OpsCenter.QualityGate do
 
   @doc "The fixable steps: checks whose repairs are safe and mechanical."
   @spec fixable_steps() :: [module()]
-  def fixable_steps, do: [Format]
+  def fixable_steps, do: [Format, UiLint]
 
   @doc """
   Repair what can be repaired mechanically, then report what changed.
@@ -260,10 +264,11 @@ defmodule OpsCenter.QualityGate do
       secret_scan_history   Gitleaks over all history (standalone, pre-release)
       no_debug_output       No IO.inspect/IO.puts/dbg in production code (ratcheted)
       no_unsafe_atoms       No String.to_atom in production code (ratcheted)
+      ui_lint               Raw tables, buttons, badges, strftime, text below 12px (ratcheted, B-5403)
       license_check         Repo root carries a LICENSE file
       coverage              Test coverage report (standalone, informational)
       gate                  The full quality gate — every step above
-      fix                   Repair what is mechanically repairable (format),
+      fix                   Repair what is mechanically repairable (format, ui_lint allowance),
                             report the touched paths — commit them, then re-run
       precommit             The fast profile (compile + lint + codegen checks)
       prepush               The slow profile (test + security scans)

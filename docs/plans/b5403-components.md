@@ -1,7 +1,11 @@
 # B-5403: component consolidation (daisyUI rule, shared components, legibility)
 
-Status: **proposal, waiting for owner review.** Nothing is implemented until
-the decisions below are made.
+Status: **approved 2026-12-26**, all recommendations accepted; scanline
+overlay kept, reduced (lower strength, below dialogs, off under
+`prefers-reduced-motion` and in the light theme). Steps 1 and 2 are on this
+branch and on `ops-center-ui` branch `feat/b5403-components`. Core pins that
+branch's commit for review; merging needs the `ops-center-ui` v1.2.0 tag
+first.
 
 Part of the UI review family (ui-review-2026-12). Words come from the B-5402
 glossary; B-5397, B-5394 and B-5404 are the first users of these
@@ -127,6 +131,10 @@ was considered; a grep ratchet is simpler and covers HEEx.)
   file), passes when it goes down.
 
 ## Decisions for the owner
+
+Decided 2026-12-26: A allow daisyUI inside shared components (AGENTS.md
+corrected); B keep the overlay, reduced; C generic components in
+`ops-center-ui`, core-only ones local; D local time with UTC on hover.
 
 - **A.** Allow daisyUI inside shared components and fix AGENTS.md
   (recommended), or replace daisyUI.

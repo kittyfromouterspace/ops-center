@@ -45,6 +45,7 @@ came from. Hence a closure per statement.
 | `runbook_controller.ex` `show/2` | Read is reachable only via `safe_path/1`'s containment check. |
 | `learning_loop.ex` `read_incident/1` | Reachable only via `sync_incidents/1`'s `DocAllowlist` gate. |
 | `security_live.ex` `qr_code/1` | `XSS.Raw` on the 2FA setup QR code. The SVG is drawn by EQRCode from the otpauth URI; the account's address is encoded in the QR modules and is not in the markup (`totp_qr_test.exs`). Was a line-number entry in `.sobelow-skips` until B-5393 moved the code. |
+| `steps/ui_lint.ex` `fix/1`, `counts/1`, `allowed/1` | `Traversal.FileModule` on the UI ratchet (B-5403), a gate step. It reads files found by `Path.wildcard` under fixed roots and reads/writes `.ui-lint-allow`, all inside the repo the gate runs in; no path comes from a request (`ui_lint_test.exs`). |
 
 Each names its test. If someone weakens a filter, the test fails — the comment
 cannot quietly become untrue.
