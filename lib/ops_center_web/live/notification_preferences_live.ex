@@ -149,9 +149,11 @@ defmodule OpsCenterWeb.NotificationPreferencesLive do
         <button
           :if={row}
           type="button"
+          id={"pref-reset-#{row.id}"}
           class="btn btn-xs btn-ghost"
           phx-click="reset"
           phx-value-id={row.id}
+          data-confirm="Reset these notification settings to the default? Your choices here are removed."
         >
           Reset
         </button>

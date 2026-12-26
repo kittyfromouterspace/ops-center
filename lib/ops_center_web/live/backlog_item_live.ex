@@ -11,6 +11,7 @@ defmodule OpsCenterWeb.BacklogItemLive do
 
   alias OpsCenter.Planning.BacklogActivity
   alias OpsCenter.Planning.BacklogItem
+  alias OpsCenterWeb.ErrorMessage
 
   @impl true
   def mount(%{"number" => number}, _session, socket) do
@@ -42,25 +43,37 @@ defmodule OpsCenterWeb.BacklogItemLive do
         project_slugs: parse_slugs(params["project_slugs"])
       }
 
-      run(socket, &BacklogItem.update(socket.assigns.item, attrs, actor: &1), editing: false)
+      run(socket, &BacklogItem.update(socket.assigns.item, attrs, actor: &1), "Saved.", editing: false)
     end)
   end
 
   def handle_event("ship", %{"summary" => summary}, socket) do
     admin_guard(socket, fn ->
-      run(socket, &BacklogItem.ship(socket.assigns.item, %{summary: summary}, actor: &1))
+      run(
+        socket,
+        &BacklogItem.ship(socket.assigns.item, %{summary: summary}, actor: &1),
+        "#{socket.assigns.number} is shipped."
+      )
     end)
   end
 
   def handle_event("defer", _params, socket) do
     admin_guard(socket, fn ->
-      run(socket, &BacklogItem.defer(socket.assigns.item, %{}, actor: &1))
+      run(
+        socket,
+        &BacklogItem.defer(socket.assigns.item, %{}, actor: &1),
+        "#{socket.assigns.number} is deferred."
+      )
     end)
   end
 
   def handle_event("reopen", _params, socket) do
     admin_guard(socket, fn ->
-      run(socket, &BacklogItem.reopen(socket.assigns.item, %{}, actor: &1))
+      run(
+        socket,
+        &BacklogItem.reopen(socket.assigns.item, %{}, actor: &1),
+        "#{socket.assigns.number} is open again."
+      )
     end)
   end
 
@@ -68,7 +81,8 @@ defmodule OpsCenterWeb.BacklogItemLive do
     admin_guard(socket, fn ->
       run(
         socket,
-        &BacklogItem.supersede(socket.assigns.item, %{superseded_by: target}, actor: &1)
+        &BacklogItem.supersede(socket.assigns.item, %{superseded_by: target}, actor: &1),
+        "#{socket.assigns.number} is superseded by #{target}."
       )
     end)
   end
@@ -173,18 +187,43 @@ defmodule OpsCenterWeb.BacklogItemLive do
           />
           <button class="btn btn-sm btn-success" type="submit">Ship</button>
         </form>
-        <form phx-submit="supersede" class="flex gap-2">
+        <%!-- B-5399: each asks first and names the ticket; only what fits the status is offered. --%>
+        <form :if={@item.status != :superseded} phx-submit="supersede" class="flex gap-2">
           <input
             name="target"
             placeholder="B-NNN"
+            aria-label="Ticket that replaces this one"
             class="input input-sm input-bordered w-32"
             required
           />
-          <button class="btn btn-sm btn-warning" type="submit">Supersede</button>
+          <button
+            id="ticket-supersede"
+            class="btn btn-sm btn-warning"
+            type="submit"
+            data-confirm={"Supersede #{@number}? It closes as replaced by the ticket you entered."}
+          >
+            Supersede
+          </button>
         </form>
         <div class="flex gap-2">
-          <button class="btn btn-sm btn-ghost" phx-click="defer">Defer</button>
-          <button class="btn btn-sm btn-ghost" phx-click="reopen">Reopen</button>
+          <button
+            :if={@item.status not in [:deferred, :shipped, :superseded]}
+            id="ticket-defer"
+            class="btn btn-sm btn-ghost"
+            phx-click="defer"
+            data-confirm={"Defer #{@number}? It leaves the active queue until someone reopens it."}
+          >
+            Defer
+          </button>
+          <button
+            :if={@item.status in [:deferred, :shipped, :superseded]}
+            id="ticket-reopen"
+            class="btn btn-sm btn-ghost"
+            phx-click="reopen"
+            data-confirm={"Reopen #{@number}? It goes back to the active queue as open."}
+          >
+            Reopen
+          </button>
         </div>
       </div>
 
@@ -225,7 +264,7 @@ defmodule OpsCenterWeb.BacklogItemLive do
   end
 
   # Runs an Ash action returning {:ok, _} | {:error, _}, reloads, sets flash.
-  defp run(socket, action_fun, extra_assigns \\ []) do
+  defp run(socket, action_fun, done, extra_assigns \\ []) do
     case action_fun.(socket.assigns.current_user) do
       {:ok, _} ->
         {:noreply,
@@ -233,10 +272,10 @@ defmodule OpsCenterWeb.BacklogItemLive do
          |> assign(extra_assigns)
          |> assign(action_error: nil)
          |> load_item()
-         |> put_flash(:info, "Saved")}
+         |> put_flash(:info, done)}
 
       {:error, error} ->
-        {:noreply, assign(socket, action_error: humanize_error(error))}
+        {:noreply, assign(socket, action_error: ErrorMessage.message(error))}
     end
   end
 
@@ -283,11 +322,4 @@ defmodule OpsCenterWeb.BacklogItemLive do
     |> Enum.map(&String.trim/1)
     |> Enum.reject(&(&1 == ""))
   end
-
-  defp humanize_error(%Ash.Error.Invalid{errors: errors}) do
-    Enum.map_join(errors, "; ", &Map.get(&1, :message, inspect(&1)))
-  end
-
-  defp humanize_error(%Ash.Error.Forbidden{}), do: "Not permitted"
-  defp humanize_error(error), do: inspect(error)
 end

@@ -21,8 +21,8 @@ defmodule OpsCenterWeb.UsersLiveDeactivateTest do
     view
     |> element(selector)
     |> render()
-    |> Floki.parse_fragment!()
-    |> Floki.attribute("data-confirm")
+    |> LazyHTML.from_fragment()
+    |> LazyHTML.attribute("data-confirm")
     |> List.first()
   end
 

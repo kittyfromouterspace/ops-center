@@ -9,7 +9,7 @@ The words the interface uses (one per concept) are listed in [glossary.md](gloss
 ### Login Flow
 
 1. Email + password at `/sign-in`
-2. If user status is `:pending` or `:rejected` → denied with flash message
+2. If user status is `:pending`, `:rejected` or `:deactivated` → denied with flash message
 3. If TOTP 2FA is enabled → redirected to `/totp-verify`
 4. TOTP code entry (6 digits) or backup code fallback. The code of the current and of the previous 30 second window is accepted; a backup code works once.
 5. Rate limited: 5 attempts per 5 minutes per user
@@ -17,11 +17,26 @@ The words the interface uses (one per concept) are listed in [glossary.md](gloss
 
 `/totp-verify` is a controller page with plain POST forms, not a LiveView (B-5392). It works without JavaScript, so a password manager can fill and submit it as soon as the page loads, and the code is never part of a URL. `TotpController` is the only code that writes `totp_verified` and `totp_verified_at` to the session.
 
+### Deactivating a user (B-5399)
+
+An admin deactivates an active user on the Users page (`User.deactivate`). Nothing is deleted, and "Reactivate" makes the account active again. Deactivation, like rejection, ends what the account can do:
+
+- API keys are revoked and stay revoked after a reactivation; API sockets close.
+- Every stored token is revoked: browser sessions, and reset, invitation and sign-in links still in a mailbox. OAuth refresh tokens are revoked.
+- Pages the user has open go to the sign-in page at once.
+- Sign-in by password, magic link and password reset is refused, and no reset or sign-in mail is sent to the address.
+
+An admin cannot deactivate their own account. The last active admin cannot be deactivated and cannot lose the Admin role. The code is `OpsCenter.Accounts.AccessRevocation`; the status is also checked wherever a credential is used (`LiveUserAuth`, `RequireApiAuth`, `AuthController`).
+
+### Confirmations and error messages (B-5399)
+
+A destructive or disruptive action asks first, and the question names what it acts on (`data-confirm` on the control, so the browser asks before the event is sent and before any step-up prompt). Pages offer only the actions that fit the current status (a stopped VM offers Start, not Stop). Errors are shown as sentences through `OpsCenterWeb.ErrorMessage`; a page never shows an inspected term. Detail that has no readable form goes to the server log.
+
 ### Step-up confirmation (B-5106)
 
 Sensitive actions need a TOTP code confirmed within the last 10 minutes (`:step_up_window_s`, default 600):
 - **Secrets:** saving, toggling and deleting secrets and bindings, and resolving secrets.
-- **Users:** creating, approving and rejecting users, and changing roles (a role changes on Save).
+- **Users:** creating, approving, rejecting and deactivating users, and changing roles (a role changes on Save).
 - **Settings:** revoking fleet keys, disconnecting GitHub, and adding, toggling and deleting add-ons.
 - **Security:** creating a personal API key.
 

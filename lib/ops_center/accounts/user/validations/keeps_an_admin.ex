@@ -9,6 +9,7 @@ defmodule OpsCenter.Accounts.User.Validations.KeepsAnAdmin do
   """
   use Ash.Resource.Validation
 
+  alias Ash.Error.Changes.InvalidChanges
   alias OpsCenter.Accounts.User
 
   require Ash.Query
@@ -18,7 +19,7 @@ defmodule OpsCenter.Accounts.User.Validations.KeepsAnAdmin do
     user = changeset.data
 
     if active_admin?(user) and loses_admin?(changeset) and not other_active_admin?(user) do
-      {:error, field: :platform_role, message: "this is the last active admin"}
+      {:error, InvalidChanges.exception(message: "This is the last active admin. Make someone else an admin first")}
     else
       :ok
     end

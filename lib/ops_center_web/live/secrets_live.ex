@@ -8,6 +8,7 @@ defmodule OpsCenterWeb.SecretsLive do
   alias OpsCenter.Domain.ContainerBinding
   alias OpsCenter.Domain.ContainerSecretResolver
   alias OpsCenter.Domain.Secret
+  alias OpsCenterWeb.ErrorMessage
 
   @impl true
   def mount(_params, _session, socket) do
@@ -125,23 +126,48 @@ defmodule OpsCenterWeb.SecretsLive do
   end
 
   def handle_event("toggle_secret", %{"id" => id}, socket) do
-    secret = Enum.find(socket.assigns.secrets, &(&1.id == id))
+    # B-5399: the result is reported; an id that is not on the page (a stale
+    # page) gets a message, not a crash.
+    with %{} = secret <- Enum.find(socket.assigns.secrets, &(&1.id == id)),
+         {:ok, updated} <-
+           secret
+           |> Ash.Changeset.for_update(:update, %{is_active: !secret.is_active})
+           |> Ash.update(actor: socket.assigns.current_user) do
+      state = if updated.is_active, do: "enabled", else: "disabled"
 
-    secret
-    |> Ash.Changeset.for_update(:update, %{is_active: !secret.is_active})
-    |> Ash.update(actor: socket.assigns.current_user)
+      {:noreply,
+       socket
+       |> reload_secrets()
+       |> put_flash(
+         :info,
+         "Secret #{secret.service} / #{secret.key} is #{state}. Missions that use it get the change."
+       )}
+    else
+      nil ->
+        {:noreply, put_flash(socket, :error, "Secret not found. Reload the page and try again.")}
 
-    {:noreply, reload_secrets(socket)}
+      {:error, error} ->
+        {:noreply, put_flash(socket, :error, ErrorMessage.message(error, "The secret was not changed"))}
+    end
   end
 
   def handle_event("delete_secret", %{"id" => id}, socket) do
-    secret = Enum.find(socket.assigns.secrets, &(&1.id == id))
-    Ash.destroy!(secret, actor: socket.assigns.current_user)
+    with %{} = secret <- Enum.find(socket.assigns.secrets, &(&1.id == id)),
+         :ok <- Ash.destroy(secret, actor: socket.assigns.current_user) do
+      {:noreply,
+       socket
+       |> reload_secrets()
+       |> put_flash(
+         :info,
+         "Secret #{secret.service} / #{secret.key} is deleted. Missions that used it get the change."
+       )}
+    else
+      nil ->
+        {:noreply, put_flash(socket, :error, "Secret not found. Reload the page and try again.")}
 
-    {:noreply,
-     socket
-     |> reload_secrets()
-     |> put_flash(:info, "CRYPTO KEY DESTROYED // Reconciler will converge")}
+      {:error, error} ->
+        {:noreply, put_flash(socket, :error, ErrorMessage.message(error, "The secret was not deleted"))}
+    end
   end
 
   # ── Binding events ─────────────────────────────────────────────────
@@ -225,7 +251,8 @@ defmodule OpsCenterWeb.SecretsLive do
         })
         |> Ash.update(actor: socket.assigns.current_user)
       else
-        ContainerBinding.create_binding!(
+        # B-5399: no bang call; an invalid entry is reported below.
+        ContainerBinding.create_binding(
           %{
             project_slug: socket.assigns.selected_project,
             env_var_name: params["env_var_name"],
@@ -235,8 +262,6 @@ defmodule OpsCenterWeb.SecretsLive do
           },
           actor: socket.assigns.current_user
         )
-
-        {:ok, :created}
       end
 
     case result do
@@ -248,31 +273,80 @@ defmodule OpsCenterWeb.SecretsLive do
          |> assign(bindings: bindings, show_binding_form: false, editing_binding: nil)
          |> put_flash(:info, "BINDING STORED // Reconciler will converge")}
 
-      {:error, _} ->
-        {:noreply, put_flash(socket, :error, "FAILED TO STORE BINDING")}
+      {:error, error} ->
+        {:noreply,
+         put_flash(
+           socket,
+           :error,
+           ErrorMessage.message(error, "The environment variable was not saved")
+         )}
     end
   end
 
   def handle_event("toggle_binding", %{"id" => id}, socket) do
-    binding = Enum.find(socket.assigns.bindings, &(&1.id == id))
+    with %{} = binding <- Enum.find(socket.assigns.bindings, &(&1.id == id)),
+         {:ok, updated} <-
+           binding
+           |> Ash.Changeset.for_update(:update, %{is_active: !binding.is_active})
+           |> Ash.update(actor: socket.assigns.current_user) do
+      bindings = reload_bindings(socket.assigns.selected_project, socket.assigns.current_user)
+      state = if updated.is_active, do: "enabled", else: "disabled"
 
-    binding
-    |> Ash.Changeset.for_update(:update, %{is_active: !binding.is_active})
-    |> Ash.update(actor: socket.assigns.current_user)
+      {:noreply,
+       socket
+       |> assign(bindings: bindings)
+       |> put_flash(
+         :info,
+         "Environment variable #{binding.env_var_name} is #{state}. The mission gets the change."
+       )}
+    else
+      nil ->
+        {:noreply,
+         put_flash(
+           socket,
+           :error,
+           "Environment variable not found. Reload the page and try again."
+         )}
 
-    bindings = reload_bindings(socket.assigns.selected_project, socket.assigns.current_user)
-    {:noreply, assign(socket, bindings: bindings)}
+      {:error, error} ->
+        {:noreply,
+         put_flash(
+           socket,
+           :error,
+           ErrorMessage.message(error, "The environment variable was not changed")
+         )}
+    end
   end
 
   def handle_event("delete_binding", %{"id" => id}, socket) do
-    binding = Enum.find(socket.assigns.bindings, &(&1.id == id))
-    Ash.destroy!(binding, actor: socket.assigns.current_user)
-    bindings = reload_bindings(socket.assigns.selected_project, socket.assigns.current_user)
+    with %{} = binding <- Enum.find(socket.assigns.bindings, &(&1.id == id)),
+         :ok <- Ash.destroy(binding, actor: socket.assigns.current_user) do
+      bindings = reload_bindings(socket.assigns.selected_project, socket.assigns.current_user)
 
-    {:noreply,
-     socket
-     |> assign(bindings: bindings)
-     |> put_flash(:info, "BINDING DESTROYED // Reconciler will converge")}
+      {:noreply,
+       socket
+       |> assign(bindings: bindings)
+       |> put_flash(
+         :info,
+         "Environment variable #{binding.env_var_name} is deleted. The mission gets the change."
+       )}
+    else
+      nil ->
+        {:noreply,
+         put_flash(
+           socket,
+           :error,
+           "Environment variable not found. Reload the page and try again."
+         )}
+
+      {:error, error} ->
+        {:noreply,
+         put_flash(
+           socket,
+           :error,
+           ErrorMessage.message(error, "The environment variable was not deleted")
+         )}
+    end
   end
 
   def handle_event("resolve_secrets", _params, socket) do
@@ -482,8 +556,13 @@ defmodule OpsCenterWeb.SecretsLive do
                   </button>
                   <button
                     class="btn btn-xs btn-ghost tracking-wider"
+                    id={"secret-toggle-#{secret.id}"}
                     phx-click="toggle_secret"
                     phx-value-id={secret.id}
+                    data-confirm={
+                      secret.is_active &&
+                        "Disable the secret #{secret.service} / #{secret.key}? Missions that use it lose the value at their next configuration update."
+                    }
                   >
                     {if secret.is_active, do: "DISABLE", else: "ENABLE"}
                   </button>
@@ -491,7 +570,7 @@ defmodule OpsCenterWeb.SecretsLive do
                     class="btn btn-xs btn-ghost text-error tracking-wider"
                     phx-click="delete_secret"
                     phx-value-id={secret.id}
-                    data-confirm="Are you sure you want to destroy this crypto key?"
+                    data-confirm={"Delete the secret #{secret.service} / #{secret.key}? Its value cannot be recovered, and missions that use it lose it."}
                   >
                     DESTROY
                   </button>
@@ -712,8 +791,13 @@ defmodule OpsCenterWeb.SecretsLive do
                   </button>
                   <button
                     class="btn btn-xs btn-ghost tracking-wider"
+                    id={"binding-toggle-#{binding.id}"}
                     phx-click="toggle_binding"
                     phx-value-id={binding.id}
+                    data-confirm={
+                      binding.is_active &&
+                        "Disable the environment variable #{binding.env_var_name}? The mission loses it at its next configuration update."
+                    }
                   >
                     {if binding.is_active, do: "DISABLE", else: "ENABLE"}
                   </button>
@@ -721,7 +805,7 @@ defmodule OpsCenterWeb.SecretsLive do
                     class="btn btn-xs btn-ghost text-error tracking-wider"
                     phx-click="delete_binding"
                     phx-value-id={binding.id}
-                    data-confirm="Are you sure?"
+                    data-confirm={"Delete the environment variable #{binding.env_var_name}? The mission loses it at its next configuration update."}
                   >
                     DESTROY
                   </button>
