@@ -20,16 +20,18 @@ schema change, no migration, no new route.
      and register form).
    - **Access**: every API key on this installation, with revoke, and a link
      to the user's own keys on Account (`/security?tab=api_keys`).
-   - **About**: running version, the MCP endpoint, the infrastructure path.
+   - **About**: the running version (release, commit, build hash) and the
+     MCP endpoint with how to authenticate.
 2. **The tab is part of the address** (`/settings?tab=access`), as on
    Account (B-5393): a reload or a link lands on the same tab. An unknown
    tab is Integrations. The old tab names map to the new ones (`github`,
    `notifications`, `addons` to Integrations; `api_keys` to Access;
    `general`, `ansible` to About), so an old link still opens the right
    place.
-3. **Removed**: the Display card (both values were constants), the "Tools: N
-   read-only" count, the MCP "Protocol" row. The MCP endpoint and how to
-   authenticate move to About.
+3. **Removed**: the Display card (both values were constants), the Ansible
+   "Infra Path" (also a constant: nothing sets that config key and the
+   Ansible runner is deprecated), the "Tools: N read-only" count and the MCP
+   "Protocol" row. The MCP endpoint and how to authenticate move to About.
 4. **Add-on form** leaves the card header: its own form (`#addon-form`)
    under the list, with a heading and one line of help.
 5. **No hand-rolled cards**: the GitHub "Actions" card becomes buttons under
@@ -51,8 +53,9 @@ schema change, no migration, no new route.
 ## Step-up (B-5106 / B-5393)
 The guarded events keep their names (`revoke_fleet_key`, `disconnect_github`,
 `save_addon`, `toggle_addon`, `delete_addon`), so `OpsCenterWeb.StepUp` needs
-no change. `test/ops_center_web/step_up_test.exs` must stay green; its
-`change_tab` to `addons` still works through the old-name mapping.
+no change. `test/ops_center_web/step_up_test.exs` stays green; its acceptance
+test loses one line (the switch to the old `addons` tab), because the add-on
+form is now on the landing tab.
 
 ## Order
 1. This plan, pushed.
@@ -68,4 +71,4 @@ no change. `test/ops_center_web/step_up_test.exs` must stay green; its
 - `test/ops_center_web/live/addons_settings_test.exs`,
   `github_settings_test.exs`, `notifications_settings_test.exs` (same
   behaviour on the Integrations tab).
-- `test/ops_center_web/step_up_test.exs` unchanged and green.
+- `test/ops_center_web/step_up_test.exs` green.
