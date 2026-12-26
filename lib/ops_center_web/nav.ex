@@ -80,6 +80,34 @@ defmodule OpsCenterWeb.Nav do
     end
   end
 
+  # B-5402: the sidebar label and the page title are one string, kept here
+  # (docs/glossary.md). A page renders `<.page_header title={Nav.title(:id)}>`.
+  @titles %{
+    dashboard: "Mission Control",
+    atlas: "Infrastructure atlas",
+    drift: "Drift",
+    cost_allocation: "Cost",
+    backlog: "Backlog",
+    documents: "Documents",
+    servers: "Servers",
+    databases: "Databases",
+    logs: "Logs",
+    backups: "Backups",
+    secrets: "Secrets",
+    host_security: "Host security",
+    approvals: "Approvals",
+    dispatch_audit: "Audit",
+    reboot_waves: "Reboot waves",
+    users: "Users",
+    settings: "System settings",
+    notifications: "Notifications",
+    security: "Account"
+  }
+
+  @doc "The title of a core page, which is also its sidebar label (B-5402)."
+  @spec title(atom()) :: String.t()
+  def title(id), do: Map.fetch!(@titles, id)
+
   @doc "The sidebar sections for `user`, given `load/2`'s data."
   @spec sections(map() | nil, data()) :: [map()]
   def sections(user, data) do
@@ -90,21 +118,21 @@ defmodule OpsCenterWeb.Nav do
     Enum.reject(
       [
         section(:main, nil, [
-          staff? && item(:dashboard, "Mission Control", "hero-command-line", "/"),
-          staff? && item(:atlas, "Infrastructure Atlas", "hero-globe-alt", "/atlas"),
-          staff? && item(:drift, "Drift", "hero-arrows-right-left", "/drift"),
-          staff? && item(:cost_allocation, "Cost", "hero-banknotes", "/cost-allocation"),
-          staff? && item(:backlog, "Backlog", "hero-queue-list", "/backlog"),
-          staff? && item(:documents, "Documents", "hero-document-text", "/documents")
+          staff? && item(:dashboard, "hero-command-line", "/"),
+          staff? && item(:atlas, "hero-globe-alt", "/atlas"),
+          staff? && item(:drift, "hero-arrows-right-left", "/drift"),
+          staff? && item(:cost_allocation, "hero-banknotes", "/cost-allocation"),
+          staff? && item(:backlog, "hero-queue-list", "/backlog"),
+          staff? && item(:documents, "hero-document-text", "/documents")
         ]),
         %{id: :missions, title: "Missions", items: Enum.map(data.projects, &mission(&1, data))},
         section(:infrastructure, "Infrastructure", [
-          staff? && item(:servers, "Nodes", "hero-server", "/servers"),
-          staff? && item(:databases, "Datastores", "hero-circle-stack", "/databases"),
-          staff? && item(:logs, "Signal Intel", "hero-signal", "/logs"),
-          staff? && item(:backups, "Data Vaults", "hero-archive-box", "/backups"),
-          staff? && item(:secrets, "Crypto Keys", "hero-key", "/secrets"),
-          staff? && item(:host_security, "Threat Detection", "hero-bug-ant", "/host-security")
+          staff? && item(:servers, "hero-server", "/servers"),
+          staff? && item(:databases, "hero-circle-stack", "/databases"),
+          staff? && item(:logs, "hero-signal", "/logs"),
+          staff? && item(:backups, "hero-archive-box", "/backups"),
+          staff? && item(:secrets, "hero-key", "/secrets"),
+          staff? && item(:host_security, "hero-bug-ant", "/host-security")
         ])
       ] ++
         Enum.map(data.addons, &addon_section/1) ++
@@ -112,19 +140,19 @@ defmodule OpsCenterWeb.Nav do
           section(:admin, "Admin", [
             admin? &&
               Map.put(
-                item(:approvals, "Approvals", "hero-hand-raised", "/approvals"),
+                item(:approvals, "hero-hand-raised", "/approvals"),
                 :badge,
                 data.approvals_count
               ),
             admin? &&
-              item(:dispatch_audit, "Dispatch Audit", "hero-shield-check", "/dispatch-audit"),
-            admin? && item(:reboot_waves, "Reboot Waves", "hero-arrow-path", "/reboot-waves"),
-            staff? && item(:users, "Operators", "hero-user-group", "/users"),
-            staff? && item(:settings, "Sys Config", "hero-adjustments-horizontal", "/settings")
+              item(:dispatch_audit, "hero-shield-check", "/dispatch-audit"),
+            admin? && item(:reboot_waves, "hero-arrow-path", "/reboot-waves"),
+            staff? && item(:users, "hero-user-group", "/users"),
+            staff? && item(:settings, "hero-adjustments-horizontal", "/settings")
           ]),
           section(:personal, "Personal", [
-            item(:notifications, "Notifications", "hero-bell", "/notifications"),
-            item(:security, "Security", "hero-shield-check", "/security")
+            item(:notifications, "hero-bell", "/notifications"),
+            item(:security, "hero-shield-check", "/security")
           ])
         ],
       &(&1.items == [] and &1.id != :missions)
@@ -152,7 +180,7 @@ defmodule OpsCenterWeb.Nav do
 
   defp section(id, title, items), do: %{id: id, title: title, items: Enum.filter(items, & &1)}
 
-  defp item(id, label, icon, href), do: %{id: id, label: label, icon: icon, href: href}
+  defp item(id, icon, href), do: %{id: id, label: title(id), icon: icon, href: href}
 
   defp mission(project, data) do
     %{

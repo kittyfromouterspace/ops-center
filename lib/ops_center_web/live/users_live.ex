@@ -157,7 +157,10 @@ defmodule OpsCenterWeb.UsersLive do
   @impl true
   def render(assigns) do
     ~H"""
-    <.page_header title="Operators" subtitle="Manage operator accounts and clearance levels">
+    <.page_header
+      title={OpsCenterWeb.Nav.title(:users)}
+      subtitle="Who can sign in, and what each role may do."
+    >
       <:actions>
         <button class="btn btn-primary btn-sm tracking-wider" phx-click="show_invite">
           <.icon name="hero-user-plus" class="size-4" /> ADD OPERATOR

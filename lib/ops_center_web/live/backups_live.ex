@@ -47,8 +47,8 @@ defmodule OpsCenterWeb.BackupsLive do
   def render(assigns) do
     ~H"""
     <.page_header
-      title="Data Vaults"
-      subtitle="Encrypted datastore snapshots // Tarsnap-backed retention"
+      title={OpsCenterWeb.Nav.title(:backups)}
+      subtitle="Encrypted database backups, kept with Tarsnap."
     >
       <:actions>
         <button phx-click="trigger-backup" class="btn btn-primary btn-sm">

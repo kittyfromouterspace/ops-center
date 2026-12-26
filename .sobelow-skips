@@ -43,5 +43,5 @@ Traversal.FileModule: Directory Traversal in `File.rm`,lib/ops_center/jobs/host_
 Traversal.FileModule: Directory Traversal in `File.write!`,lib/ops_center/planning/markdown_export.ex:79,74C7E7E
 Traversal.FileModule: Directory Traversal in `File.write`,lib/ops_center/dns_bootstrap.ex:229,7CE9F8A
 Traversal.FileModule: Directory Traversal in `File.write`,lib/ops_center/jobs/host_package_scan.ex:552,1ACE47C
-XSS.Raw: XSS,lib/ops_center_web/live/security_live.ex:445,44F5775
+XSS.Raw: XSS,lib/ops_center_web/live/security_live.ex:448,7363426
 DOS.StringToAtom: Unsafe `String.to_atom`,lib/ops_center/infrastructure/firecracker_manager.ex:483,15498FE

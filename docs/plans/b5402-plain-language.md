@@ -1,7 +1,11 @@
 # B-5402: plain-language pass (glossary, label = title, no ticket ids)
 
-Status: **proposal, waiting for owner review.** Nothing is implemented until
-the glossary and the rules below are approved or amended.
+Status: **approved 2026-12-26** (the owner accepted every recommendation;
+the new page names Account, Alerts, Activity, Platform health and Audit are
+final). Step 1 is in progress on this branch: `docs/glossary.md`,
+`OpsCenterWeb.Labels`, `OpsCenterWeb.Nav.title/1` (sidebar label = page
+title) and the guard test for the sidebar and page titles. The sweep of page
+bodies is step 6.
 
 Part of the UI review family (ui-review-2026-12). This plan owns the *words*;
 B-5397 (navigation), B-5394 (mission page), B-5404 (Mission Control and
@@ -128,6 +132,10 @@ All user-facing texts in this plan are drafts for the owner's review.
 - Nav test: each sidebar label equals the page's `page_header` title.
 
 ## Decisions for the owner
+
+Decided 2026-12-26, all as recommended: Mission; Database; Account; labels
+only, routes unchanged except where B-5397 merges pages; uppercase styling
+may stay on small labels with sentence-case source text.
 
 1. **Mission or Project** as the UI word. Recommendation: keep **Mission**
    (routes, sidebar and most pages already use it); the glossary notes that

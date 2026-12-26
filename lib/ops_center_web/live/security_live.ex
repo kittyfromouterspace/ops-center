@@ -304,7 +304,10 @@ defmodule OpsCenterWeb.SecurityLive do
   @impl true
   def render(assigns) do
     ~H"""
-    <.page_header title="Security" subtitle="Account management // Credentials & access control" />
+    <.page_header
+      title={OpsCenterWeb.Nav.title(:security)}
+      subtitle="Your password, two-step sign-in and API keys."
+    />
 
     <.tab_nav
       tabs={[

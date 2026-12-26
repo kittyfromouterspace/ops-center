@@ -38,7 +38,10 @@ defmodule OpsCenterWeb.RebootWavesLive do
   @impl true
   def render(assigns) do
     ~H"""
-    <.page_header title="Reboot Waves" subtitle="fleet kernel reboots, one host at a time (B-3041)" />
+    <.page_header
+      title={OpsCenterWeb.Nav.title(:reboot_waves)}
+      subtitle="Kernel reboots, one server at a time."
+    />
 
     <.empty_state :if={@current == nil} message="NO REBOOT WAVE HAS RUN" icon_name="hero-arrow-path" />
 

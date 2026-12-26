@@ -105,7 +105,10 @@ defmodule OpsCenterWeb.BacklogLive do
   @impl true
   def render(assigns) do
     ~H"""
-    <.page_header title="Backlog" subtitle="Planning store // Leverage-sorted queue" />
+    <.page_header
+      title={OpsCenterWeb.Nav.title(:backlog)}
+      subtitle="Tickets, highest impact for the least effort first."
+    />
 
     <div class="flex flex-wrap items-center gap-2 mb-4">
       <button

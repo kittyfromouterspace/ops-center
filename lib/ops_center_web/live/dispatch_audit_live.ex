@@ -42,10 +42,9 @@ defmodule OpsCenterWeb.DispatchAuditLive do
     <div class="p-6 max-w-6xl mx-auto">
       <div class="flex items-center justify-between mb-6">
         <div>
-          <h1 class="text-2xl font-bold">Dispatch Audit</h1>
+          <h1 class="text-2xl font-bold">{OpsCenterWeb.Nav.title(:dispatch_audit)}</h1>
           <p class="text-sm opacity-70">
-            Every action dispatched through <code>dispatch_approved_action</code>
-            — what, by which approval, by whom, and its outcome.
+            Every approved action that was carried out: what it was, which approval allowed it, who started it and how it ended.
           </p>
         </div>
         <button id="refresh-dispatches" phx-click="refresh" class="btn btn-sm btn-outline">

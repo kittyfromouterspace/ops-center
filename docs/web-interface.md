@@ -2,6 +2,8 @@
 
 OpsCenter provides a real-time LiveView dashboard with a cyberdeck/CRT-themed UI built on DaisyUI.
 
+The words the interface uses (one per concept) are listed in [glossary.md](glossary.md).
+
 ## Authentication
 
 ### Login Flow
