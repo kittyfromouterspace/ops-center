@@ -106,6 +106,14 @@ defmodule OpsCenter.Domain.ContainerBinding do
     end
   end
 
+  # B-5396: the name is written into the env file a VM boots from.
+  validations do
+    validate match(:env_var_name, ~r/\A[A-Za-z_][A-Za-z0-9_]*\z/),
+      on: [:create, :update],
+      where: [changing(:env_var_name)],
+      message: "must contain only letters, digits and underscores, and not start with a digit"
+  end
+
   attributes do
     uuid_primary_key :id
 

@@ -339,6 +339,31 @@ defmodule OpsCenter.Domain.Project do
     end
   end
 
+  # B-5396: sizes, the port and the health path reach the VM spec, the edge
+  # and the health checker. Checked only when the field changes, so a mission
+  # that already holds a bad value can still be edited to fix it.
+  validations do
+    validate numericality(:memory_mb, greater_than_or_equal_to: 1),
+      where: [changing(:memory_mb)],
+      message: "must be 1 or more"
+
+    validate numericality(:disk_size_mb, greater_than_or_equal_to: 1),
+      where: [changing(:disk_size_mb)],
+      message: "must be 1 or more"
+
+    validate numericality(:cpu_units, greater_than_or_equal_to: 1),
+      where: [changing(:cpu_units)],
+      message: "must be 1 or more"
+
+    validate numericality(:port, greater_than_or_equal_to: 1, less_than_or_equal_to: 65_535),
+      where: [changing(:port)],
+      message: "must be between 1 and 65535"
+
+    validate match(:health_path, ~r{\A/\S*\z}),
+      where: [changing(:health_path)],
+      message: "must start with / and contain no spaces"
+  end
+
   attributes do
     uuid_primary_key :id
 

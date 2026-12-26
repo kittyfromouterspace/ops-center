@@ -199,7 +199,8 @@ defmodule OpsCenter.Domain.CronControl do
             {:ok, describe_set(p, c, existing)}
 
           {:error, e} ->
-            {:error, "set_cron refused: #{Exception.message(e)}"}
+            # B-5396: one plain line, not Ash's dump with a stack trace.
+            {:error, "set_cron refused: #{OpsCenter.ErrorText.plain(e, %{schedule: nil})}"}
         end
       end)
     end
