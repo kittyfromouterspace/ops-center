@@ -39,6 +39,17 @@ defmodule OpsCenter.ErrorTextTest do
     assert ErrorText.plain(error) == "set_cron refused: no path"
   end
 
+  test "an error with no message of its own loses its bread crumbs" do
+    error =
+      Ash.Error.Invalid.NoSuchInput.exception(
+        input: :nope,
+        bread_crumbs: ["Error returned from: X.y"]
+      )
+
+    refute ErrorText.plain(error) =~ "Bread Crumbs"
+    assert ErrorText.plain(error) =~ "nope"
+  end
+
   test "a refusal by policy does not print the policy" do
     assert ErrorText.plain(%Ash.Error.Forbidden{}) == "You are not allowed to do that."
   end

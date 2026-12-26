@@ -46,7 +46,7 @@ defmodule OpsCenter.ErrorText do
   end
 
   def plain(error, _labels) when is_exception(error) do
-    case error |> Exception.message() |> first_line() do
+    case error |> without_bread_crumbs() |> Exception.message() |> first_line() do
       "" -> @unknown
       line -> line
     end
@@ -55,6 +55,10 @@ defmodule OpsCenter.ErrorText do
   end
 
   def plain(_other, _labels), do: @unknown
+
+  # Ash prints an error's bread crumbs above its message.
+  defp without_bread_crumbs(%{bread_crumbs: _} = error), do: %{error | bread_crumbs: []}
+  defp without_bread_crumbs(error), do: error
 
   defp field_label(nil, _labels), do: nil
 

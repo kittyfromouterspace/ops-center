@@ -42,7 +42,11 @@ defmodule OpsCenterWeb.DriftDispatchTest do
     refute has_element?(view, "#dispatch-form [phx-value-reason]")
   end
 
-  test "an empty reason is refused with a message and nothing is dispatched", %{view: view, project: p, server: s} do
+  test "an empty reason is refused with a message and nothing is dispatched", %{
+    view: view,
+    project: p,
+    server: s
+  } do
     open(view, p, s)
     view |> form("#dispatch-form", %{"reason" => "   "}) |> render_submit()
 
@@ -51,11 +55,26 @@ defmodule OpsCenterWeb.DriftDispatchTest do
     assert audit(p) == []
   end
 
-  test "the typed reason reaches the audit row and the dialog closes", %{view: view, project: p, server: s} do
+  test "the typed reason reaches the audit row and the dialog closes", %{
+    view: view,
+    project: p,
+    server: s
+  } do
     open(view, p, s)
-    view |> form("#dispatch-form", %{"reason" => "stuck swap, manual recovery"}) |> render_submit()
 
-    assert [%{action_type: :abandon_swap, reason: "stuck swap, manual recovery"}] = audit(p)
+    view
+    |> form("#dispatch-form", %{"reason" => "stuck swap, manual recovery"})
+    |> render_submit()
+
+    assert [
+             %{
+               action_type: :abandon_swap,
+               reason: "stuck swap, manual recovery",
+               actor_email: email
+             }
+           ] = audit(p)
+
+    assert is_binary(email)
     refute has_element?(view, "#dispatch-form")
   end
 
