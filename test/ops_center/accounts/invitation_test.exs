@@ -52,16 +52,27 @@ defmodule OpsCenter.Accounts.InvitationTest do
   defp accept(token, password \\ @password) do
     strategy = Info.strategy!(User, :password)
 
-    Strategy.action(strategy, :reset, %{
-      "reset_token" => token,
-      "password" => password,
-      "password_confirmation" => password
-    })
+    Strategy.action(
+      strategy,
+      :reset,
+      %{
+        "reset_token" => token,
+        "password" => password,
+        "password_confirmation" => password
+      },
+      []
+    )
   end
 
   defp sign_in(email, password) do
     strategy = Info.strategy!(User, :password)
-    Strategy.action(strategy, :sign_in, %{"email" => to_string(email), "password" => password})
+
+    Strategy.action(
+      strategy,
+      :sign_in,
+      %{"email" => to_string(email), "password" => password},
+      []
+    )
   end
 
   defp reload(user), do: Ash.get!(User, user.id, authorize?: false)
@@ -82,8 +93,8 @@ defmodule OpsCenter.Accounts.InvitationTest do
       assert_email_sent(fn mail ->
         assert mail.to == [{"", email}]
         assert mail.subject =~ "invited"
-        assert mail.text_body =~ ~r{/password-reset/[\w.\-]+}
         refute mail.text_body =~ "/confirm_new_user/"
+        assert mail.text_body =~ ~r{/password-reset/[\w.\-]+}
       end)
 
       refute_email_sent()

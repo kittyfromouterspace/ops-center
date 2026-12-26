@@ -24,16 +24,22 @@ defmodule OpsCenter.Accounts.User.Senders.AuthEmail do
        "If you do not expect this, ignore this mail."}
   }
 
+  # Mails that have no template in a Postmark account. They are sent with
+  # subject and body through every provider, so a deployment does not have to
+  # create a template before the feature works.
+  @without_template ~w(invitation)
+
   @spec build(String.t(), String.t(), map()) :: Swoosh.Email.t()
-  def build(to, template, %{action_url: url} = model) when is_map_key(@content, template) do
+  def build(to, template, %{action_url: url} = model)
+      when is_map_key(@content, template) or template in @without_template do
     email = new() |> from(Site.mailer_from()) |> to(to)
 
-    if postmark?() do
+    if postmark?() and template not in @without_template do
       email
       |> put_provider_option(:template_alias, template)
       |> put_provider_option(:template_model, model)
     else
-      {subject, intro, note} = Map.fetch!(@content, template)
+      {subject, intro, note} = content(template, model)
 
       email
       |> subject(subject)
@@ -41,6 +47,16 @@ defmodule OpsCenter.Accounts.User.Senders.AuthEmail do
       |> html_body(link_markup(intro, url, note))
     end
   end
+
+  # B-5405. Draft wording, for the owner's review.
+  defp content("invitation", model) do
+    {"You have been invited to OpsCenter",
+     "An administrator created an OpsCenter account for this address. Use this link to choose your password:",
+     "The link works once and is valid for #{model[:valid_for] || "a limited time"}. " <>
+       "If you do not expect this, ignore this mail."}
+  end
+
+  defp content(template, _model), do: Map.fetch!(@content, template)
 
   @doc """
   Delivers a sign-in mail and reports the outcome without raising.

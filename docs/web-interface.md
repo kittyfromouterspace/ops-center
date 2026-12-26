@@ -182,7 +182,8 @@ Alert visibility (B-2316): `admin` and `user` see every alert; a `mission_user` 
 **Users** (`/users`) — Admin-only:
 - Pending user approvals
 - Active user list with role management
-- Invite new users
+- Invite new users. The invitation is an email with a link on which the operator chooses a password (B-5405). The link is a password reset token: it works once, expires with the reset token lifetime (3 days) and confirms the address. No password is generated for the account, so nothing can sign in before the operator has chosen one. If the mail cannot be delivered, no account is created. After choosing a password the operator lands on Security to set up two-factor authentication.
+- Resend the invitation while the operator has not chosen a password
 
 **Settings** (`/settings`) — System configuration:
 - Add-ons: register, enable/disable, check and remove add-ons, and see their health (see [addons.md](addons.md))
