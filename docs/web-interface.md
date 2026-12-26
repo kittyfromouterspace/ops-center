@@ -199,6 +199,10 @@ Alert visibility (B-2316): `admin` and `user` see every alert; a `mission_user` 
 - Password change
 - TOTP 2FA setup/disable (QR code generation)
 - Backup code display/regeneration
+- API keys: revoked keys are hidden behind a "show revoked" toggle
+- A secret shown only once (a new API key, the backup codes) appears in a
+  card with copy and download buttons. It is dismissed by ticking "I have
+  stored it"; leaving the page while it is on screen asks first
 - Auth event audit log
 
 ## API Endpoints

@@ -21,6 +21,7 @@ defmodule OpsCenterWeb.SecurityLive do
        api_keys: load_api_keys(user),
        new_api_key: nil,
        new_key_label: "",
+       show_revoked_keys: false,
        # Account tab
        password_form:
          to_form(%{"current_password" => "", "password" => "", "password_confirmation" => ""},
@@ -102,8 +103,16 @@ defmodule OpsCenterWeb.SecurityLive do
     end
   end
 
-  def handle_event("dismiss_new_key", _params, socket) do
+  # B-5400: a show-once secret leaves the page only with the acknowledgement
+  # from its card ("I have stored it").
+  def handle_event("dismiss_new_key", %{"stored" => "true"}, socket) do
     {:noreply, assign(socket, new_api_key: nil)}
+  end
+
+  def handle_event("dismiss_new_key", _params, socket), do: {:noreply, not_stored(socket)}
+
+  def handle_event("toggle_revoked_keys", _params, socket) do
+    {:noreply, assign(socket, show_revoked_keys: !socket.assigns.show_revoked_keys)}
   end
 
   def handle_event("revoke_api_key", %{"id" => id}, socket) do
@@ -248,7 +257,7 @@ defmodule OpsCenterWeb.SecurityLive do
     end
   end
 
-  def handle_event("confirm_backup_codes", _params, socket) do
+  def handle_event("confirm_backup_codes", %{"stored" => "true"}, socket) do
     {:noreply,
      assign(socket,
        step: :overview,
@@ -257,6 +266,8 @@ defmodule OpsCenterWeb.SecurityLive do
        qr_svg: nil
      )}
   end
+
+  def handle_event("confirm_backup_codes", _params, socket), do: {:noreply, not_stored(socket)}
 
   def handle_event("disable_2fa", _params, socket) do
     {:noreply, assign(socket, step: :confirm_disable)}
@@ -515,24 +526,14 @@ defmodule OpsCenterWeb.SecurityLive do
           // BACKUP RECOVERY CODES
         </h3>
 
-        <div class="alert alert-warning text-xs mb-4">
-          <span class="hero-exclamation-triangle size-5" />
-          <span>
-            Save these codes in a secure location. Each code can only be used once. You will not see them again.
-          </span>
-        </div>
-
-        <div class="grid grid-cols-2 gap-2 p-4 bg-base-300 rounded font-mono text-sm">
-          <div :for={code <- @backup_codes} class="text-center py-1 text-primary tracking-widest">
-            {code}
-          </div>
-        </div>
-
-        <div class="mt-4">
-          <button phx-click="confirm_backup_codes" class="btn btn-primary btn-sm">
-            I'VE SAVED THESE CODES
-          </button>
-        </div>
+        <OpsCenterWeb.OneTimeSecret.card
+          id="backup-codes"
+          title="Backup codes"
+          values={@backup_codes}
+          hint="Store these codes somewhere safe, apart from your authenticator. Each one signs you in once when you do not have the authenticator. They are shown only this once."
+          dismiss="confirm_backup_codes"
+          download="opscenter-backup-codes.txt"
+        />
       </div>
 
       <%!-- CONFIRM DISABLE --%>
@@ -650,34 +651,14 @@ defmodule OpsCenterWeb.SecurityLive do
 
     <%!-- ═══ API KEYS TAB ═══ --%>
     <div :if={@active_tab == :api_keys}>
-      <div :if={@new_api_key} class="mb-4 cyber-card border-success/30">
-        <div class="px-4 py-2 border-b border-success/20 bg-success/[0.05]">
-          <span class="text-[0.55rem] text-success/60 tracking-widest">NEW API KEY</span>
-        </div>
-        <div class="px-4 py-4">
-          <p class="text-xs text-warning mb-2">
-            Copy this key now — it will not be shown again.
-          </p>
-          <div class="flex items-center gap-2">
-            <code
-              id="new-api-key"
-              class="flex-1 text-xs font-mono bg-base-300/50 px-3 py-2 rounded border border-primary/10 select-all break-all"
-            >
-              {@new_api_key}
-            </code>
-            <button
-              phx-click={JS.dispatch("phx:copy", to: "#new-api-key")}
-              class="btn btn-xs btn-ghost text-primary"
-              title="Copy"
-            >
-              <.icon name="hero-clipboard-document" class="size-4" />
-            </button>
-          </div>
-          <button phx-click="dismiss_new_key" class="btn btn-xs btn-ghost mt-2 text-base-content/40">
-            Dismiss
-          </button>
-        </div>
-      </div>
+      <OpsCenterWeb.OneTimeSecret.card
+        :if={@new_api_key}
+        id="new-api-key"
+        title="New API key"
+        values={[@new_api_key]}
+        hint="Copy this key now and store it where you keep secrets. It is shown only this once."
+        dismiss="dismiss_new_key"
+      />
 
       <div class="grid grid-cols-1 md:grid-cols-2 gap-4 mb-4">
         <div class="cyber-card">
@@ -743,9 +724,16 @@ defmodule OpsCenterWeb.SecurityLive do
           <p class="text-xs text-base-content/40">No API keys generated yet</p>
         </div>
 
+        <div
+          :if={@api_keys != [] and listed_keys(@api_keys, @show_revoked_keys) == []}
+          class="px-4 py-6 text-center"
+        >
+          <p class="text-xs text-base-content/40">No active API keys</p>
+        </div>
+
         <div :if={@api_keys != []} id="personal-api-keys" class="divide-y divide-primary/5">
           <div
-            :for={key <- @api_keys}
+            :for={key <- listed_keys(@api_keys, @show_revoked_keys)}
             id={"personal-api-key-#{key.id}"}
             class="px-4 py-3 flex items-center justify-between"
           >
@@ -780,12 +768,40 @@ defmodule OpsCenterWeb.SecurityLive do
             </button>
           </div>
         </div>
+
+        <%!-- B-5400: revoked keys stay on record but out of the way. --%>
+        <div :if={revoked_count(@api_keys) > 0} class="px-4 py-2 border-t border-primary/5">
+          <button
+            type="button"
+            id="toggle-revoked-keys"
+            phx-click="toggle_revoked_keys"
+            aria-expanded={to_string(@show_revoked_keys)}
+            class="btn btn-xs btn-ghost text-base-content/50"
+          >
+            {if @show_revoked_keys,
+              do: "Hide revoked",
+              else: "Show revoked (#{revoked_count(@api_keys)})"}
+          </button>
+        </div>
       </div>
     </div>
     """
   end
 
   # ── API Keys (admin) helpers ────────────────────────────────────────
+
+  defp not_stored(socket) do
+    put_flash(
+      socket,
+      :error,
+      "Confirm that you have stored it first: it will not be shown again."
+    )
+  end
+
+  defp listed_keys(keys, true), do: keys
+  defp listed_keys(keys, false), do: Enum.filter(keys, &is_nil(&1.revoked_at))
+
+  defp revoked_count(keys), do: Enum.count(keys, & &1.revoked_at)
 
   defp load_api_keys(user) do
     case Ash.read(ApiKey, actor: user) do
