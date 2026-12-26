@@ -5,15 +5,34 @@ defmodule OpsCenterWeb.StepUpTest do
   docs/addon-mounts-security.md) then meets a prompt instead of acting
   silently. Users without TOTP must set it up first (owner decision
   2026-12-21).
+
+  B-5393: the prompt is on the page. The refused event is kept on the server
+  and runs once the code is confirmed, with the params it came with, so
+  nothing typed is lost and the page does not reload.
   """
   use OpsCenterWeb.ConnCase, async: false
 
   import Phoenix.LiveViewTest
+  import Swoosh.TestAssertions
 
+  alias OpsCenter.Accounts.ApiKey
+  alias OpsCenter.Accounts.BackupCode
+  alias OpsCenter.Accounts.TOTP
+  alias OpsCenter.Accounts.User
   alias OpsCenter.Domain.Secret
+  alias OpsCenter.Factory
+  alias OpsCenterWeb.MissionLive
+  alias OpsCenterWeb.SecretsLive
+  alias OpsCenterWeb.SecurityLive
+  alias OpsCenterWeb.SettingsLive
   alias OpsCenterWeb.StepUp
+  alias OpsCenterWeb.UsersLive
+
+  require Ash.Query
 
   @secret %{"service" => "b5106svc", "key" => "B5106_KEY", "value" => "v", "description" => "d"}
+  @prompt "#step-up-prompt"
+  @form "#step-up-form"
 
   defp totp_admin do
     secret = NimbleTOTP.secret()
@@ -33,38 +52,190 @@ defmodule OpsCenterWeb.StepUpTest do
   end
 
   defp now, do: System.os_time(:second)
+  defp stale, do: now() - 3600
+
+  defp code(secret), do: NimbleTOTP.verification_code(secret)
+
+  defp confirm(view, code) do
+    view |> form(@form, %{"code" => code}) |> render_submit()
+  end
 
   defp stored? do
     match?({:ok, %{}}, Secret.get_by_service_and_key("b5106svc", "B5106_KEY", authorize?: false))
   end
 
-  describe "a guarded action" do
-    test "with a stale confirmation is refused and asks for a fresh code", %{conn: conn} do
+  defp page_path(SecretsLive, _), do: "/secrets"
+  defp page_path(UsersLive, _), do: "/users"
+  defp page_path(SettingsLive, _), do: "/settings"
+  defp page_path(SecurityLive, _), do: "/security"
+  defp page_path(MissionLive, project), do: "/missions/#{project.slug}"
+
+  describe "a guarded action with a stale confirmation" do
+    test "is not run, for every guarded event, and the page asks for a code", %{conn: conn} do
       {user, _} = totp_admin()
+      project = Factory.create!(:project, %{slug: "b5393-#{System.unique_integer([:positive])}"})
 
-      for verified_at <- [now() - 3600, nil] do
-        {:ok, view, _} = live(sign_in(conn, user, verified_at), "/secrets")
-        render_hook(view, "save_secret", %{"secret" => @secret})
+      for {view_module, events} <- StepUp.guarded(),
+          event <- events,
+          verified_at <- [stale(), nil] do
+        {:ok, view, _} = live(sign_in(conn, user, verified_at), page_path(view_module, project))
+        refute has_element?(view, @prompt)
 
-        {to, _flash} = assert_redirect(view)
+        # No handler of these LiveViews accepts empty params: had the event
+        # reached one, the LiveView would have crashed.
+        html = render_hook(view, event, %{})
 
-        assert to ==
-                 "/totp-verify?" <>
-                   URI.encode_query(%{"step_up" => "1", "return_to" => "/secrets"})
-
-        refute stored?()
+        assert has_element?(view, @prompt), "#{inspect(view_module)} #{event}: no prompt"
+        assert has_element?(view, "#{@form} input[name='code'][autocomplete='one-time-code']")
+        refute html =~ "Identity verified"
+        refute_redirected(view)
       end
     end
 
-    test "with a confirmation from the last 10 minutes runs", %{conn: conn} do
+    test "a correct code runs the kept event once, with its params", %{conn: conn} do
+      {user, secret} = totp_admin()
+      {:ok, view, _} = live(sign_in(conn, user, stale()), "/secrets")
+
+      render_hook(view, "save_secret", %{"secret" => @secret})
+      refute stored?()
+
+      confirm(view, code(secret))
+
+      assert stored?()
+      refute has_element?(view, @prompt)
+      refute_redirected(view)
+
+      # Nothing is kept after it ran: a second confirm has nothing to run.
+      "b5106svc"
+      |> Secret.get_by_service_and_key!("B5106_KEY", authorize?: false)
+      |> Ash.destroy!(authorize?: false)
+
+      render_hook(view, "step_up_confirm", %{"code" => code(secret)})
+      refute stored?()
+    end
+
+    test "a wrong code keeps the prompt, says so and runs nothing", %{conn: conn} do
+      {user, secret} = totp_admin()
+      {:ok, view, _} = live(sign_in(conn, user, stale()), "/secrets")
+
+      render_hook(view, "save_secret", %{"secret" => @secret})
+      confirm(view, "000000")
+
+      assert has_element?(view, "#step-up-error")
+      assert has_element?(view, @prompt)
+      refute stored?()
+
+      # The event is still kept: the right code runs it.
+      confirm(view, code(secret))
+      assert stored?()
+    end
+
+    test "five wrong codes lock the prompt; a correct code is then refused", %{conn: conn} do
+      {user, secret} = totp_admin()
+      {:ok, view, _} = live(sign_in(conn, user, stale()), "/secrets")
+
+      render_hook(view, "save_secret", %{"secret" => @secret})
+      for _ <- 1..5, do: confirm(view, "000000")
+
+      html = confirm(view, code(secret))
+
+      assert html =~ "Too many attempts"
+      refute stored?()
+    end
+
+    test "cancel runs nothing and forgets the event", %{conn: conn} do
+      {user, secret} = totp_admin()
+      {:ok, view, _} = live(sign_in(conn, user, stale()), "/secrets")
+
+      render_hook(view, "save_secret", %{"secret" => @secret})
+      view |> element("#step-up-cancel") |> render_click()
+
+      refute has_element?(view, @prompt)
+      refute stored?()
+
+      render_hook(view, "step_up_confirm", %{"code" => code(secret)})
+      refute stored?()
+    end
+
+    test "a second guarded event replaces the kept one", %{conn: conn} do
+      {user, secret} = totp_admin()
+      {:ok, view, _} = live(sign_in(conn, user, stale()), "/secrets")
+
+      render_hook(view, "save_secret", %{"secret" => %{@secret | "key" => "B5106_OTHER"}})
+      render_hook(view, "save_secret", %{"secret" => @secret})
+      confirm(view, code(secret))
+
+      assert stored?()
+
+      assert {:error, _} =
+               Secret.get_by_service_and_key("b5106svc", "B5106_OTHER", authorize?: false)
+    end
+
+    test "a backup code confirms, once", %{conn: conn} do
+      {user, _} = totp_admin()
+
+      BackupCode.create_code!(%{user_id: user.id, code_hash: TOTP.hash_backup_code("abcd2345")},
+        authorize?: false
+      )
+
+      {:ok, view, _} = live(sign_in(conn, user, stale()), "/secrets")
+      render_hook(view, "save_secret", %{"secret" => @secret})
+      confirm(view, "abcd2345")
+      assert stored?()
+
+      {:ok, view, _} = live(sign_in(conn, user, stale()), "/secrets")
+      render_hook(view, "save_secret", %{"secret" => %{@secret | "key" => "B5106_OTHER"}})
+      confirm(view, "abcd2345")
+
+      assert has_element?(view, "#step-up-error")
+
+      assert {:error, _} =
+               Secret.get_by_service_and_key("b5106svc", "B5106_OTHER", authorize?: false)
+    end
+  end
+
+  describe "a guarded action with a fresh confirmation" do
+    test "from the session runs without a prompt", %{conn: conn} do
       {user, _} = totp_admin()
       {:ok, view, _} = live(sign_in(conn, user, now() - 60), "/secrets")
 
       render_hook(view, "save_secret", %{"secret" => @secret})
+
       assert stored?()
+      refute has_element?(view, @prompt)
     end
 
-    test "by a user without TOTP is refused until TOTP is set up", %{conn: conn} do
+    test "from an earlier prompt on the page runs without a second prompt", %{conn: conn} do
+      {user, secret} = totp_admin()
+      {:ok, view, _} = live(sign_in(conn, user, stale()), "/secrets")
+
+      render_hook(view, "save_secret", %{"secret" => %{@secret | "key" => "B5106_FIRST"}})
+      confirm(view, code(secret))
+
+      render_hook(view, "save_secret", %{"secret" => @secret})
+
+      assert stored?()
+      refute has_element?(view, @prompt)
+    end
+
+    test "a confirmation on the page ages like one from sign-in", %{conn: conn} do
+      {user, secret} = totp_admin()
+      {:ok, view, _} = live(sign_in(conn, user, stale()), "/secrets")
+      render_hook(view, "save_secret", %{"secret" => %{@secret | "key" => "B5106_FIRST"}})
+      confirm(view, code(secret))
+
+      Application.put_env(:ops_center, :step_up_window_s, -1)
+      on_exit(fn -> Application.delete_env(:ops_center, :step_up_window_s) end)
+
+      render_hook(view, "save_secret", %{"secret" => @secret})
+
+      assert has_element?(view, @prompt)
+      refute stored?()
+    end
+  end
+
+  describe "without TOTP" do
+    test "a guarded action is refused until TOTP is set up", %{conn: conn} do
       user = create_admin()
       {:ok, view, _} = live(sign_in(conn, user, now()), "/secrets")
 
@@ -75,48 +246,182 @@ defmodule OpsCenterWeb.StepUpTest do
       assert flash["error"] =~ "two-factor"
       refute stored?()
     end
+
+    test "on /security the notice appears without leaving the page", %{conn: conn} do
+      user = create_user()
+      {:ok, view, _} = live(sign_in(conn, user, now()), "/security?tab=api_keys")
+
+      html = view |> element("#personal-api-key-form") |> render_submit(%{"label" => "first"})
+
+      assert html =~ "two-factor"
+      refute_redirected(view)
+      refute has_element?(view, @prompt)
+      assert {:ok, []} = ApiKey.list(actor: user)
+    end
   end
 
   test "an unguarded event is not affected", %{conn: conn} do
     {user, _} = totp_admin()
-    {:ok, view, _} = live(sign_in(conn, user, now() - 3600), "/secrets")
+    {:ok, view, _} = live(sign_in(conn, user, stale()), "/secrets")
 
     assert is_binary(render_hook(view, "new_secret", %{}))
+    refute has_element?(view, @prompt)
   end
 
-  describe "confirming" do
-    test "step-up asks for a code even in a verified session, then returns with a fresh confirmation",
-         %{conn: conn} do
+  test "the confirm event means nothing on an unguarded page", %{conn: conn} do
+    {user, secret} = totp_admin()
+    {:ok, view, _} = live(sign_in(conn, user, stale()), "/missions")
+    Process.flag(:trap_exit, true)
+
+    # No hook takes it and MissionsLive has no such handler.
+    ExUnit.CaptureLog.capture_log(fn ->
+      assert catch_exit(render_hook(view, "step_up_confirm", %{"code" => code(secret)}))
+    end)
+  end
+
+  describe "acceptance (B-5393)" do
+    test "registering an add-on with a stale confirmation needs one code and no retyping", %{
+      conn: conn
+    } do
+      # The add-on check goes to a stub, as in OpsCenterWeb.AddonsSettingsTest.
+      saved = Application.fetch_env(:ops_center, :addon_http_opts)
+      Req.Test.set_req_test_to_shared()
+      Application.put_env(:ops_center, :addon_http_opts, plug: {Req.Test, __MODULE__.Addon})
+
+      Req.Test.stub(__MODULE__.Addon, fn conn ->
+        Req.Test.json(conn, %{"slug" => "b5393", "name" => "B5393"})
+      end)
+
+      on_exit(fn ->
+        Req.Test.set_req_test_to_private()
+        OpsCenter.Addons.reset_cache()
+
+        case saved do
+          {:ok, value} -> Application.put_env(:ops_center, :addon_http_opts, value)
+          :error -> Application.delete_env(:ops_center, :addon_http_opts)
+        end
+      end)
+
+      registered? = fn -> Enum.any?(OpsCenter.Addons.all(), &(&1.slug == "b5393")) end
+
       {user, secret} = totp_admin()
-      conn = sign_in(conn, user, now() - 3600)
+      {:ok, view, _} = live(sign_in(conn, user, stale()), "/settings")
+      render_click(view, "change_tab", %{"tab" => "addons"})
 
-      {:ok, view, html} = live(conn, "/totp-verify?step_up=1&return_to=/secrets")
-      assert html =~ "verify_totp"
+      view
+      |> form("#addon-form", %{
+        addon: %{
+          slug: "b5393",
+          name: "B5393",
+          base_url: "http://b5393.test",
+          token: "a-core-token"
+        }
+      })
+      |> render_submit()
 
-      {:error, {:redirect, %{to: callback}}} =
-        render_hook(view, "verify_totp", %{"code" => NimbleTOTP.verification_code(secret)})
+      assert has_element?(view, @prompt)
+      refute registered?.()
 
-      conn = get(conn, callback)
-      assert redirected_to(conn) == "/secrets"
-      assert_in_delta get_session(conn, :totp_verified_at), now(), 5
+      confirm(view, code(secret))
+
+      assert registered?.()
+
+      assert Enum.find(OpsCenter.Addons.all(), &(&1.slug == "b5393")).base_url ==
+               "http://b5393.test"
+
+      refute has_element?(view, @prompt)
+      refute_redirected(view)
     end
 
-    test "an unsafe return_to falls back to /", %{conn: conn} do
+    test "a new user enables 2FA and creates an API key in one visit, with no further prompt", %{
+      conn: conn
+    } do
+      user = create_user()
+      {:ok, view, _} = live(sign_in(conn, user, nil), "/security?tab=security")
+
+      render_click(view, "start_setup", %{})
+      secret = :sys.get_state(view.pid).socket.assigns.totp_secret
+      render_hook(view, "verify_setup", %{"code" => code(secret)})
+      render_click(view, "confirm_backup_codes", %{})
+
+      render_patch(view, "/security?tab=api_keys")
+      view |> element("#personal-api-key-form") |> render_submit(%{"label" => "first key"})
+
+      assert has_element?(view, "#new-api-key")
+      refute has_element?(view, @prompt)
+      assert {:ok, [%{label: "first key"}]} = ApiKey.list(actor: user)
+    end
+
+    test "after enabling 2FA the page checks disable against the new secret", %{conn: conn} do
+      user = create_user()
+      {:ok, view, _} = live(sign_in(conn, user, nil), "/security?tab=security")
+
+      render_click(view, "start_setup", %{})
+      secret = :sys.get_state(view.pid).socket.assigns.totp_secret
+      render_hook(view, "verify_setup", %{"code" => code(secret)})
+      render_click(view, "confirm_backup_codes", %{})
+
+      render_click(view, "disable_2fa", %{})
+      render_hook(view, "confirm_disable", %{"code" => code(secret)})
+
+      refute Ash.get!(User, user.id, authorize?: false).totp_enabled
+    end
+
+    test "inviting an operator completes after one code entry", %{conn: conn} do
       {user, secret} = totp_admin()
+      assert_email_sent()
+      {:ok, view, _} = live(sign_in(conn, user, stale()), "/users")
+      email = "b5393-invited@example.com"
 
-      for bad <- ["//evil.example/x", "https://evil.example", "/\\evil.example", "secrets"] do
-        conn = sign_in(build_conn(), user, now() - 3600)
+      render_click(view, "show_invite", %{})
 
-        {:ok, view, _} =
-          live(conn, "/totp-verify?" <> URI.encode_query(%{"step_up" => "1", "return_to" => bad}))
+      view
+      |> form("form[phx-submit='create_user']", %{
+        "invite" => %{"email" => email, "role" => "admin"}
+      })
+      |> render_submit()
 
-        {:error, {:redirect, %{to: callback}}} =
-          render_hook(view, "verify_totp", %{"code" => NimbleTOTP.verification_code(secret)})
+      assert has_element?(view, @prompt)
+      refute_email_sent()
 
-        assert redirected_to(get(conn, callback)) == "/", bad
-      end
+      confirm(view, code(secret))
 
-      _ = conn
+      invited = User |> Ash.Query.filter(email == ^email) |> Ash.read_one!(authorize?: false)
+      assert invited.platform_role == :admin
+      refute has_element?(view, @prompt)
+    end
+
+    test "a role changes on Save, not on select, and after one code entry", %{conn: conn} do
+      {user, secret} = totp_admin()
+      other = create_user()
+      {:ok, view, _} = live(sign_in(conn, user, stale()), "/users")
+
+      render_click(view, "toggle_edit", %{"id" => other.id})
+      form = form(view, "#user-role-form-#{other.id}", %{"role" => "admin"})
+
+      # Choosing a role in the select sends nothing: the form has no change event.
+      refute has_element?(view, "#user-role-form-#{other.id}[phx-change]")
+
+      render_submit(form)
+      assert has_element?(view, @prompt)
+      assert Ash.get!(User, other.id, authorize?: false).platform_role == :user
+
+      confirm(view, code(secret))
+      assert Ash.get!(User, other.id, authorize?: false).platform_role == :admin
+    end
+  end
+
+  describe "/security tabs" do
+    test "the tab is part of the address", %{conn: conn} do
+      {user, _} = totp_admin()
+      {:ok, view, _} = live(sign_in(conn, user, now()), "/security?tab=api_keys")
+      assert has_element?(view, "#personal-api-key-form")
+
+      view |> element("button[role='tab']", "ACTIVITY LOG") |> render_click()
+      assert_patch(view, "/security?tab=activity")
+
+      {:ok, view, _} = live(sign_in(conn, user, now()), "/security?tab=nonsense")
+      refute has_element?(view, "#personal-api-key-form")
     end
   end
 

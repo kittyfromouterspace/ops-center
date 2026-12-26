@@ -145,6 +145,7 @@ defmodule OpsCenterWeb.Layouts do
             <.link
               :if={assigns[:current_user] && @current_user}
               href="/sign-out"
+              method="delete"
               class="btn btn-ghost btn-xs text-error/70 hover:text-error"
             >
               Disconnect
@@ -157,6 +158,8 @@ defmodule OpsCenterWeb.Layouts do
     </.app_shell>
 
     <.flash_group flash={@flash} />
+    <%!-- B-5393: a guarded action asks for a fresh TOTP code on the page. --%>
+    <OpsCenterWeb.StepUpPrompt.prompt :if={assigns[:step_up]} state={assigns[:step_up]} />
     """
   end
 

@@ -4,6 +4,7 @@ defmodule OpsCenterWeb.UsersLive do
 
   import OpsCenterWeb.Helpers, only: [format_datetime: 1]
 
+  alias Ash.Error.Changes.InvalidAttribute
   alias OpsCenter.Accounts.User
   alias OpsCenter.Ash.SafeRead
   alias OpsCenter.Domain.AutoMembership
@@ -52,14 +53,17 @@ defmodule OpsCenterWeb.UsersLive do
   def handle_event("create_user", %{"invite" => params}, socket) do
     email = String.trim(params["email"])
     role = String.to_existing_atom(params["role"])
+    admin = socket.assigns.current_user
 
-    case create_user_with_password(email) do
+    # B-5405: no password is generated here. The operator chooses one through
+    # the link in the invitation mail.
+    case User.invite(email, actor: admin) do
       {:ok, user} ->
         # Admin-invited users are pre-approved
-        {:ok, user} = User.approve_user(user, actor: socket.assigns.current_user)
+        {:ok, user} = User.approve_user(user, actor: admin)
 
         if role != :user do
-          User.set_role(user, role, actor: socket.assigns.current_user)
+          User.set_role(user, role, actor: admin)
         end
 
         AutoMembership.join_all_projects(user)
@@ -68,10 +72,25 @@ defmodule OpsCenterWeb.UsersLive do
          socket
          |> reload_users()
          |> assign(show_invite_form: false)
-         |> put_flash(:info, "OPERATOR #{email} REGISTERED // STATUS: ACTIVE")}
+         |> put_flash(:info, invitation_sent(email))}
 
-      {:error, _} ->
-        {:noreply, put_flash(socket, :error, "REGISTRATION FAILED // Identity may already exist")}
+      {:error, error} ->
+        {:noreply, put_flash(socket, :error, invite_error(error, email))}
+    end
+  end
+
+  def handle_event("resend_invitation", %{"id" => id}, socket) do
+    user = Enum.find(socket.assigns.users, &(&1.id == id))
+
+    case user && User.resend_invitation(user, actor: socket.assigns.current_user) do
+      {:ok, _} ->
+        {:noreply, put_flash(socket, :info, invitation_sent(user.email))}
+
+      nil ->
+        {:noreply, put_flash(socket, :error, "Operator not found.")}
+
+      {:error, error} ->
+        {:noreply, put_flash(socket, :error, invite_error(error, user.email))}
     end
   end
 
@@ -113,7 +132,11 @@ defmodule OpsCenterWeb.UsersLive do
 
     case User.set_role(user, role_atom, actor: socket.assigns.current_user) do
       {:ok, _} ->
-        {:noreply, reload_users(socket)}
+        {:noreply,
+         socket
+         |> reload_users()
+         |> assign(editing_user_id: nil)
+         |> put_flash(:info, "Clearance of #{user.email} set to #{role}.")}
 
       {:error, _} ->
         {:noreply, put_flash(socket, :error, "CLEARANCE UPDATE FAILED")}
@@ -137,22 +160,30 @@ defmodule OpsCenterWeb.UsersLive do
     assign(socket, users: users, pending_users: pending_users, active_users: active_users)
   end
 
-  defp create_user_with_password(email) do
-    password = generate_temp_password()
-
-    User
-    |> Ash.Changeset.for_create(:register_with_password, %{
-      email: email,
-      password: password,
-      password_confirmation: password
-    })
-    # authz: admin-only page (mount checks :admin); registration has no actor path
-    |> Ash.create(authorize?: false)
+  # Draft wording (B-5405), for the owner's review.
+  defp invitation_sent(email) do
+    "Invitation sent to #{email}. They choose their password through the link in the mail."
   end
 
-  defp generate_temp_password do
-    16 |> :crypto.strong_rand_bytes() |> Base.encode64(padding: false)
+  defp invite_error(%{errors: errors}, email) when is_list(errors) do
+    cond do
+      Enum.any?(errors, &match?(%Ash.Error.Changes.InvalidChanges{}, &1)) ->
+        "The invitation to #{email} could not be sent, so nothing was changed. Check the mail settings and try again."
+
+      Enum.any?(errors, &match?(%InvalidAttribute{field: :email}, &1)) ->
+        "#{email} already has an account, or is not a valid address."
+
+      Enum.any?(errors, &match?(%InvalidAttribute{field: :confirmed_at}, &1)) ->
+        "#{email} has already chosen a password. They can use \"Forgot your password?\" on the sign-in page."
+
+      true ->
+        "The invitation to #{email} failed."
+    end
   end
+
+  defp invite_error(_error, email), do: "The invitation to #{email} failed."
+
+  defp invitation_pending?(user), do: user.status == :active and is_nil(user.confirmed_at)
 
   @impl true
   def render(assigns) do
@@ -212,10 +243,11 @@ defmodule OpsCenterWeb.UsersLive do
         <h3 class="font-bold text-sm tracking-wider uppercase text-primary/90">
           // Register New Operator
         </h3>
-        <p class="text-xs text-base-content/60 tracking-wider mt-1 mb-3">
-          Creates an operator account with a temporary passphrase. The operator is automatically approved.
+        <p id="invite-help" class="text-xs text-base-content/60 tracking-wider mt-1 mb-3">
+          Sends an invitation by email. The operator chooses a password through the link in it; the link
+          works once. The account is approved right away.
         </p>
-        <.form for={%{}} as={:invite} phx-submit="create_user">
+        <.form for={%{}} as={:invite} id="invite-form" phx-submit="create_user">
           <div class="grid grid-cols-1 md:grid-cols-3 gap-4">
             <div class="form-control md:col-span-2">
               <label class="label">
@@ -252,7 +284,7 @@ defmodule OpsCenterWeb.UsersLive do
               CANCEL
             </button>
             <button type="submit" class="btn btn-primary btn-sm tracking-wider">
-              REGISTER OPERATOR
+              SEND INVITATION
             </button>
           </div>
         </.form>
@@ -309,6 +341,15 @@ defmodule OpsCenterWeb.UsersLive do
             >
               REACTIVATE
             </button>
+            <button
+              :if={invitation_pending?(user)}
+              id={"resend-invitation-#{user.id}"}
+              class="text-primary/60 hover:text-primary text-[0.6rem] tracking-widest uppercase"
+              phx-click="resend_invitation"
+              phx-value-id={user.id}
+            >
+              RESEND INVITATION
+            </button>
           </div>
         </:field>
       </.dossier_card>
@@ -323,7 +364,7 @@ defmodule OpsCenterWeb.UsersLive do
       <form
         :if={user}
         id={"user-role-form-#{user.id}"}
-        phx-change="set_role"
+        phx-submit="set_role"
         class="flex items-center gap-3"
       >
         <input type="hidden" name="user_id" value={user.id} />
@@ -334,13 +375,17 @@ defmodule OpsCenterWeb.UsersLive do
           </option>
           <option value="admin" selected={user.platform_role == :admin}>ADMIN</option>
         </select>
+        <%!-- B-5393: the role changes on Save, not when the select changes. --%>
+        <button type="submit" class="btn btn-primary btn-sm tracking-wider">
+          SAVE
+        </button>
         <button
           type="button"
           class="btn btn-ghost btn-sm tracking-wider"
           phx-click="toggle_edit"
           phx-value-id={user.id}
         >
-          DONE
+          CLOSE
         </button>
       </form>
     </div>
@@ -355,9 +400,14 @@ defmodule OpsCenterWeb.UsersLive do
 
   defp status_subtitle(user) do
     case user.status do
-      :active -> if user.confirmed_at, do: "verified operator", else: "active (unconfirmed)"
-      :rejected -> "access denied"
-      :pending -> "pending approval"
+      :active ->
+        if user.confirmed_at, do: "verified operator", else: "invited, no password chosen yet"
+
+      :rejected ->
+        "access denied"
+
+      :pending ->
+        "pending approval"
     end
   end
 

@@ -9,19 +9,23 @@ OpsCenter provides a real-time LiveView dashboard with a cyberdeck/CRT-themed UI
 1. Email + password at `/sign-in`
 2. If user status is `:pending` or `:rejected` → denied with flash message
 3. If TOTP 2FA is enabled → redirected to `/totp-verify`
-4. TOTP code entry (6 digits) or backup code fallback
-5. Rate limited: 5 TOTP attempts per 5 minutes per user
+4. TOTP code entry (6 digits) or backup code fallback. The code of the current and of the previous 30 second window is accepted; a backup code works once.
+5. Rate limited: 5 attempts per 5 minutes per user
 6. On success → redirect to original destination
+
+`/totp-verify` is a controller page with plain POST forms, not a LiveView (B-5392). It works without JavaScript, so a password manager can fill and submit it as soon as the page loads, and the code is never part of a URL. `TotpController` is the only code that writes `totp_verified` and `totp_verified_at` to the session.
 
 ### Step-up confirmation (B-5106)
 
 Sensitive actions need a TOTP code confirmed within the last 10 minutes (`:step_up_window_s`, default 600):
 - **Secrets:** saving, toggling and deleting secrets and bindings, and resolving secrets.
-- **Users:** creating, approving and rejecting users, and changing roles.
+- **Users:** creating, approving and rejecting users, and changing roles (a role changes on Save).
 - **Settings:** revoking fleet keys, disconnecting GitHub, and adding, toggling and deleting add-ons.
 - **Security:** creating a personal API key.
 
-If the last confirmation is older than that, the action does not run. The user enters a code at `/totp-verify?step_up=1`, returns to the page and repeats the action. Users without TOTP cannot run these actions until they set it up under Security. The list of guarded actions is in `OpsCenterWeb.StepUp`.
+If the last confirmation is older than that, the action does not run yet. The page shows a prompt for a code (authenticator or backup code). A correct code runs the action with what the user had entered; nothing is typed again and the page does not reload (B-5393). Cancel drops the action. The confirmation then holds for that page for the same 10 minutes; another page asks again once the confirmation from sign-in is too old. Users without TOTP cannot run these actions until they set it up under Security. The list of guarded actions is in `OpsCenterWeb.StepUp`.
+
+Codes are checked in one place, `OpsCenter.Accounts.SecondFactor`: 5 attempts per 5 minutes per user, counted together for sign-in and for the prompt.
 
 Sign-in counts as a confirmation. Step-up guards against code acting as the user without asking them, for example a script on a mounted add-on page (see [addon-mounts-security.md](addon-mounts-security.md)).
 
@@ -182,7 +186,8 @@ Alert visibility (B-2316): `admin` and `user` see every alert; a `mission_user` 
 **Users** (`/users`) — Admin-only:
 - Pending user approvals
 - Active user list with role management
-- Invite new users
+- Invite new users. The invitation is an email with a link on which the operator chooses a password (B-5405). The link is a password reset token: it works once, expires with the reset token lifetime (3 days) and confirms the address. No password is generated for the account, so nothing can sign in before the operator has chosen one. If the mail cannot be delivered, no account is created. After choosing a password the operator lands on Security to set up two-factor authentication.
+- Resend the invitation while the operator has not chosen a password
 
 **Settings** (`/settings`) — System configuration:
 - Add-ons: register, enable/disable, check and remove add-ons, and see their health (see [addons.md](addons.md))
@@ -194,6 +199,10 @@ Alert visibility (B-2316): `admin` and `user` see every alert; a `mission_user` 
 - Password change
 - TOTP 2FA setup/disable (QR code generation)
 - Backup code display/regeneration
+- API keys: revoked keys are hidden behind a "show revoked" toggle
+- A secret shown only once (a new API key, the backup codes) appears in a
+  card with copy and download buttons. It is dismissed by ticking "I have
+  stored it"; leaving the page while it is on screen asks first
 - Auth event audit log
 
 ## API Endpoints

@@ -52,17 +52,36 @@ defmodule OpsCenterWeb.AuthController do
         :active ->
           conn = conn |> store_in_session(user) |> assign(:current_user, user)
 
-          if user.totp_enabled && activity not in [{:confirm_new_user, :confirm}] do
-            conn
-            |> put_session(:totp_verified, false)
-            |> put_session(:return_to, return_to)
-            |> redirect(to: ~p"/totp-verify")
-          else
-            conn
-            |> delete_session(:return_to)
-            |> put_session(:totp_verified, true)
-            |> put_flash(:info, message)
-            |> redirect(to: return_to)
+          cond do
+            # Every way in asks a TOTP user for the code, a confirmation
+            # link included (B-5405): the link arrives by mail, and the
+            # second factor is there for the case that the mailbox is not
+            # the user's alone.
+            user.totp_enabled ->
+              conn
+              |> put_session(:totp_verified, false)
+              |> put_session(:return_to, return_to)
+              |> redirect(to: ~p"/totp-verify")
+
+            # B-5405: a password was just chosen (invitation or reset) and
+            # there is no second factor yet. Sensitive actions need one, so
+            # lead on to its setup.
+            activity == {:password, :reset} ->
+              conn
+              |> delete_session(:return_to)
+              |> put_session(:totp_verified, true)
+              |> put_flash(
+                :info,
+                "Your password is set. Set up two-factor authentication next: sensitive actions need it."
+              )
+              |> redirect(to: ~p"/security")
+
+            true ->
+              conn
+              |> delete_session(:return_to)
+              |> put_session(:totp_verified, true)
+              |> put_flash(:info, message)
+              |> redirect(to: return_to)
           end
 
         :pending ->

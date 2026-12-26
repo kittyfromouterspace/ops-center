@@ -41,9 +41,27 @@ defmodule OpsCenterWeb.Plugs.RequireTotpVerifiedTest do
     assert redirected_to(conn) == "/totp-verify"
   end
 
+  # B-5392: the second factor became a controller page; nothing else may open
+  # for a half-authenticated session.
+  for path <- ["/", "/missions", "/secrets", "/security", "/nav"] do
+    test "#{path} is refused until the second factor is done", %{conn: conn} do
+      conn = conn |> half_logged_in(totp_user()) |> get(unquote(path))
+      assert redirected_to(conn) == "/totp-verify"
+    end
+  end
+
+  test "posting a wrong code does not open anything", %{conn: conn} do
+    user = totp_user()
+    conn = conn |> half_logged_in(user) |> post("/totp-verify", %{"code" => "000000"})
+    assert conn.status == 422
+
+    conn = conn |> recycle() |> half_logged_in(user) |> get("/nav")
+    assert redirected_to(conn) == "/totp-verify"
+  end
+
   test "the TOTP verification page itself stays reachable", %{conn: conn} do
     conn = conn |> half_logged_in(totp_user()) |> get("/totp-verify")
-    refute conn.status == 302 and redirected_to(conn) == "/totp-verify"
+    assert conn.status == 200
   end
 
   test "a fully verified session passes", %{conn: conn} do

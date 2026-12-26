@@ -7,7 +7,6 @@ defmodule OpsCenter.Accounts.User.Senders.SendMagicLinkEmail do
   use OpsCenterWeb, :verified_routes
 
   alias OpsCenter.Accounts.User.Senders.AuthEmail
-  alias OpsCenter.Mailer
 
   @impl true
   def send(user_or_email, token, _) do
@@ -23,6 +22,6 @@ defmodule OpsCenter.Accounts.User.Senders.SendMagicLinkEmail do
 
     email
     |> AuthEmail.build("magic-link", %{action_url: magic_link_url, email: email})
-    |> Mailer.deliver!()
+    |> AuthEmail.deliver_quietly("magic-link")
   end
 end

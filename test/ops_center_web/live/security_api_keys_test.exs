@@ -42,6 +42,10 @@ defmodule OpsCenterWeb.SecurityApiKeysTest do
 
       assert {:ok, reloaded} = Ash.get(ApiKey, key.id, actor: user)
       assert reloaded.revoked_at
+
+      # B-5400: revoked keys are hidden behind a toggle.
+      refute has_element?(view, "#personal-api-key-#{key.id}")
+      view |> element("#toggle-revoked-keys") |> render_click()
       assert render(view) =~ "REVOKED"
     end
 
