@@ -29,7 +29,7 @@ defmodule OpsCenterWeb.StepUp do
 
   @guarded %{
     SecretsLive => ~w(save_secret toggle_secret delete_secret save_binding toggle_binding delete_binding resolve_secrets),
-    UsersLive => ~w(create_user approve_user reject_user set_role),
+    UsersLive => ~w(create_user resend_invitation approve_user reject_user set_role),
     SettingsLive => ~w(revoke_fleet_key disconnect_github save_addon toggle_addon delete_addon),
     SecurityLive => ~w(create_api_key),
     # B-30: where a project is built from decides which code gets its secrets.

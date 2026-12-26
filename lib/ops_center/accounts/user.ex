@@ -10,6 +10,7 @@ defmodule OpsCenter.Accounts.User do
   alias AshAuthentication.Strategy.Password.HashPasswordChange
   alias AshAuthentication.Strategy.Password.PasswordConfirmationValidation
   alias OpsCenter.Accounts.ApiKey
+  alias OpsCenter.Accounts.User.Changes.SendInvitation
 
   authentication do
     add_ons do
@@ -86,10 +87,39 @@ defmodule OpsCenter.Accounts.User do
     define :enable_totp, args: [:totp_secret]
     define :disable_totp
     define :set_agent_principal, args: [:agent_principal]
+    define :invite, args: [:email]
+    define :resend_invitation
   end
 
   actions do
     defaults [:read]
+
+    # B-5405: an admin invites an operator. No password is stored: the
+    # operator chooses one through the link in the invitation mail, which is
+    # a password reset token. Until then nothing can sign in to the account.
+    create :invite do
+      description "Create an operator account and mail an invitation to choose a password."
+      accept []
+
+      argument :email, :ci_string do
+        allow_nil? false
+      end
+
+      change set_attribute(:email, arg(:email))
+      change SendInvitation
+    end
+
+    # B-5405: only while the address is unconfirmed, which is the case until
+    # the operator has used an invitation or reset link.
+    update :resend_invitation do
+      description "Mail a new invitation to an operator who has not chosen a password yet."
+      accept []
+      require_atomic? false
+
+      validate absent(:confirmed_at), message: "has already accepted an invitation"
+
+      change SendInvitation
+    end
 
     update :set_role do
       accept []
@@ -417,6 +447,10 @@ defmodule OpsCenter.Accounts.User do
     end
 
     policy action([:approve_user, :reject_user]) do
+      authorize_if actor_attribute_equals(:platform_role, :admin)
+    end
+
+    policy action([:invite, :resend_invitation]) do
       authorize_if actor_attribute_equals(:platform_role, :admin)
     end
 
