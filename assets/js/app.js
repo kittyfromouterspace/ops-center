@@ -23,11 +23,13 @@ import "phoenix_html"
 import {Socket} from "phoenix"
 import {LiveSocket} from "phoenix_live_view"
 import {hooks as colocatedHooks} from "phoenix-colocated/ops_center"
-import {hooks as opscenterUiHooks} from "../../deps/ops_center_ui/priv/js/hooks"
+import {hooks as opscenterUiHooks, localTimes} from "../../deps/ops_center_ui/priv/js/hooks"
 import {initTheme} from "../../deps/ops_center_ui/priv/js/theme"
 import topbar from "../vendor/topbar"
 
 initTheme()
+// <.time>: local time in the browser, UTC in the tooltip (B-5403).
+localTimes()
 
 // Scrolls the element into view when it first mounts (e.g. active build banner appearing).
 // Does not fire on subsequent updates — only on initial mount so it doesn't hijack scroll.

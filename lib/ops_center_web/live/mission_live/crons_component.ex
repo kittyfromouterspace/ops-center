@@ -235,9 +235,6 @@ defmodule OpsCenterWeb.MissionLive.CronsComponent do
   defp status_class(:running), do: "badge-info"
   defp status_class(_), do: "badge-warning"
 
-  defp time(nil), do: "—"
-  defp time(%DateTime{} = at), do: Calendar.strftime(at, "%Y-%m-%d %H:%M UTC")
-
   defp duration(nil), do: "—"
   defp duration(ms) when ms < 10_000, do: "#{ms} ms"
   defp duration(ms), do: "#{Float.round(ms / 1000, 1)} s"
@@ -310,12 +307,17 @@ defmodule OpsCenterWeb.MissionLive.CronsComponent do
                   <span :if={row.cron.kind == :http}>{up(row.cron.method)} {row.cron.path}</span>
                 </td>
                 <td class="font-mono text-xs">{row.cron.schedule} {row.cron.timezone}</td>
-                <td class="text-xs">{if row.cron.paused, do: "PAUSED", else: time(row.next)}</td>
+                <td class="text-xs">
+                  <span :if={row.cron.paused}>PAUSED</span><.time
+                    :if={!row.cron.paused}
+                    at={row.next}
+                  />
+                </td>
                 <td class="text-xs">
                   <span :if={row.last} class={"badge badge-sm " <> status_class(row.last.status)}>
                     {row.last.status}
                   </span>
-                  <span :if={row.last} class="text-base-content/50">{time(row.last.slot_at)}</span>
+                  <span :if={row.last} class="text-base-content/50"><.time at={row.last.slot_at} /></span>
                   <span :if={!row.last} class="text-base-content/40">never run</span>
                 </td>
                 <td class="text-xs space-x-1">
@@ -429,9 +431,9 @@ defmodule OpsCenterWeb.MissionLive.CronsComponent do
         </thead>
         <tbody>
           <tr :for={r <- @runs}>
-            <td class="font-mono">{time(r.slot_at)}</td>
+            <td class="font-mono"><.time at={r.slot_at} /></td>
             <td>{r.trigger}</td>
-            <td class="font-mono">{time(r.started_at)}</td>
+            <td class="font-mono"><.time at={r.started_at} /></td>
             <td>{duration(r.duration_ms)}</td>
             <td><span class={"badge badge-xs " <> status_class(r.status)}>{r.status}</span></td>
             <td>{r.http_status || "—"}</td>

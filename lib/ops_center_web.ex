@@ -79,15 +79,8 @@ defmodule OpsCenterWeb do
       import OpsCenter.Ui.CoreComponents
       import OpsCenter.Ui.CyberComponents
       import OpsCenter.Ui.LayoutComponents
-
-      import OpsCenterWeb.OpsComponents,
-        only: [
-          deployment_progress: 1,
-          resource_allocation: 1,
-          server_card: 1,
-          step_tracker: 1,
-          vm_row: 1
-        ]
+      import OpsCenter.Ui.TimeComponents
+      import OpsCenterWeb.OpsComponents, only: [deployment_progress: 1, step_tracker: 1]
 
       # HTML escaping functionality
       import Phoenix.HTML
