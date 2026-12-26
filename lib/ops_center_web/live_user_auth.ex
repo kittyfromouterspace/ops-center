@@ -7,6 +7,7 @@ defmodule OpsCenterWeb.LiveUserAuth do
 
   import Phoenix.Component
 
+  alias OpsCenter.Accounts.AccessRevocation
   alias OpsCenterWeb.Live.AuthHelpers
 
   def on_mount(:current_user, _params, session, socket) do
@@ -41,7 +42,7 @@ defmodule OpsCenterWeb.LiveUserAuth do
         else
           # Load membership data for mission users (used for access control)
           socket = AuthHelpers.load_memberships(socket)
-          {:cont, socket}
+          {:cont, close_when_access_ends(socket, user)}
         end
       else
         {:halt,
@@ -79,6 +80,25 @@ defmodule OpsCenterWeb.LiveUserAuth do
     else
       {:cont, assign(socket, :current_user, nil)}
     end
+  end
+
+  # B-5399: a page that is open when the account is deactivated or rejected
+  # goes to the sign-in page at once, not at the next navigation.
+  defp close_when_access_ends(socket, user) do
+    if Phoenix.LiveView.connected?(socket), do: AccessRevocation.subscribe(user.id)
+
+    socket
+    |> Phoenix.LiveView.detach_hook(:access_revoked, :handle_info)
+    |> Phoenix.LiveView.attach_hook(:access_revoked, :handle_info, fn
+      {:user_access_revoked, id}, socket when id == user.id ->
+        {:halt,
+         socket
+         |> Phoenix.LiveView.put_flash(:error, "Account not active. Contact an administrator.")
+         |> Phoenix.LiveView.redirect(to: ~p"/sign-in")}
+
+      _message, socket ->
+        {:cont, socket}
+    end)
   end
 
   defp totp_verified?(session) do

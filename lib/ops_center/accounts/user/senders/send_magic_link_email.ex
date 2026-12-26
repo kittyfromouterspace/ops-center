@@ -9,6 +9,9 @@ defmodule OpsCenter.Accounts.User.Senders.SendMagicLinkEmail do
   alias OpsCenter.Accounts.User.Senders.AuthEmail
 
   @impl true
+  # B-5399: a deactivated account gets no sign-in link.
+  def send(%{status: :deactivated}, _token, _), do: :ok
+
   def send(user_or_email, token, _) do
     email =
       case user_or_email do
