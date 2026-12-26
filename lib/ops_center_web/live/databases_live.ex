@@ -65,8 +65,8 @@ defmodule OpsCenterWeb.DatabasesLive do
 
     ~H"""
     <.page_header
-      title="Datastores"
-      subtitle="PostgreSQL, MySQL, MariaDB and Redis // Persistence layer"
+      title={OpsCenterWeb.Nav.title(:databases)}
+      subtitle="PostgreSQL, MySQL, MariaDB and Redis."
     />
 
     <div :if={@databases != []} class="flex flex-wrap gap-2 mb-4">

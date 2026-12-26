@@ -93,8 +93,8 @@ defmodule OpsCenterWeb.NotificationPreferencesLive do
   def render(assigns) do
     ~H"""
     <.page_header
-      title="Notifications"
-      subtitle="What reaches your phone // the board always shows everything you can see"
+      title={OpsCenterWeb.Nav.title(:notifications)}
+      subtitle="What reaches your phone. Mission Control always shows everything you can see."
     />
 
     <p class="text-xs text-base-content/60 mb-4 max-w-3xl">

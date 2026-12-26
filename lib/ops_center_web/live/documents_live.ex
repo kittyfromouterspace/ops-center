@@ -45,7 +45,10 @@ defmodule OpsCenterWeb.DocumentsLive do
   @impl true
   def render(assigns) do
     ~H"""
-    <.page_header title="Documents" subtitle="Planning store // Narrative corpus" />
+    <.page_header
+      title={OpsCenterWeb.Nav.title(:documents)}
+      subtitle="Plans, decisions and write-ups."
+    />
 
     <div class="flex flex-wrap items-center gap-2 mb-4">
       <button

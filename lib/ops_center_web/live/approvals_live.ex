@@ -139,7 +139,7 @@ defmodule OpsCenterWeb.ApprovalsLive do
     ~H"""
     <div class="p-6 max-w-6xl mx-auto space-y-8">
       <div>
-        <h1 class="text-2xl font-bold">Approvals</h1>
+        <h1 class="text-2xl font-bold">{OpsCenterWeb.Nav.title(:approvals)}</h1>
         <p class="text-sm opacity-70">
           Actions that wait for a human: agent proposals and, with the Agents add-on, its gates and held pull requests.
         </p>

@@ -147,8 +147,8 @@ defmodule OpsCenterWeb.DriftLive do
   def render(assigns) do
     ~H"""
     <.page_header
-      title="Drift"
-      subtitle="Desired vs observed // Reconciler debug view"
+      title={OpsCenterWeb.Nav.title(:drift)}
+      subtitle="Desired versions compared with what is running."
     />
 
     <div class="mb-4 flex items-center gap-2">

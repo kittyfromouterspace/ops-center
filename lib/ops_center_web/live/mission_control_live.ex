@@ -127,8 +127,8 @@ defmodule OpsCenterWeb.MissionControlLive do
   def render(assigns) do
     ~H"""
     <.page_header
-      title="Mission Control"
-      subtitle="cross-mission watchtower // declarative reconciliation"
+      title={OpsCenterWeb.Nav.title(:dashboard)}
+      subtitle="Every mission at a glance."
     >
       <:actions>
         <span class="text-xs font-mono text-base-content/40">// {@total_replicas} replicas</span>

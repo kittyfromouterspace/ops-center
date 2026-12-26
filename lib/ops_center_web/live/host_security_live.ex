@@ -130,7 +130,10 @@ defmodule OpsCenterWeb.HostSecurityLive do
   @impl true
   def render(assigns) do
     ~H"""
-    <.page_header title="Host Security" subtitle="eBPF + Periodic Scanner Monitoring" />
+    <.page_header
+      title={OpsCenterWeb.Nav.title(:host_security)}
+      subtitle="Intrusion detection and periodic scans on each server."
+    />
 
     <div class="grid grid-cols-1 lg:grid-cols-4 gap-4 mb-6">
       <.host_posture_card
