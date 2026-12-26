@@ -10,7 +10,10 @@ defmodule OpsCenter.Accounts.User do
   alias AshAuthentication.Strategy.Password.HashPasswordChange
   alias AshAuthentication.Strategy.Password.PasswordConfirmationValidation
   alias OpsCenter.Accounts.ApiKey
+  alias OpsCenter.Accounts.User.Changes.RevokeAccess
   alias OpsCenter.Accounts.User.Changes.SendInvitation
+  alias OpsCenter.Accounts.User.Validations.KeepsAnAdmin
+  alias OpsCenter.Accounts.User.Validations.NotSelf
 
   authentication do
     add_ons do
@@ -84,6 +87,7 @@ defmodule OpsCenter.Accounts.User do
     define :set_db_query_group, args: [:db_query_group]
     define :approve_user
     define :reject_user
+    define :deactivate
     define :enable_totp, args: [:totp_secret]
     define :disable_totp
     define :set_agent_principal, args: [:agent_principal]
@@ -117,6 +121,9 @@ defmodule OpsCenter.Accounts.User do
       require_atomic? false
 
       validate absent(:confirmed_at), message: "has already accepted an invitation"
+      # B-5399: an account with a password (a seeded first admin, for
+      # example) is not waiting for an invitation, confirmed or not.
+      validate absent(:hashed_password), message: "has already chosen a password"
 
       change SendInvitation
     end
@@ -134,6 +141,9 @@ defmodule OpsCenter.Accounts.User do
         constraints: [one_of: [:admin, :user, :mission_user]]
 
       change set_attribute(:platform_role, arg(:platform_role))
+
+      # B-5399: after the change, so it sees the new role.
+      validate KeepsAnAdmin
     end
 
     update :approve_user do
@@ -176,23 +186,29 @@ defmodule OpsCenter.Accounts.User do
       change set_attribute(:status, :rejected)
 
       # B-1458 (SEC-07): credentials must not outlive account rejection.
-      # Revoking the user-backed API keys here closes the key half; the
-      # API/MCP pipelines also enforce status == :active at request time
-      # (RequireApiAuth), which covers keys minted before this change ran.
-      change after_action(fn _changeset, user, _context ->
-               require Ash.Query
+      # The user's API keys are revoked and their API sockets closed
+      # (B-3023); the API/MCP pipelines also enforce status == :active at
+      # request time (RequireApiAuth). B-5399: session tokens and OAuth
+      # refresh tokens go the same way.
+      change RevokeAccess
+    end
 
-               ApiKey
-               |> Ash.Query.filter(is_nil(revoked_at) and user_id == ^user.id)
-               |> Ash.bulk_update(:revoke, %{}, authorize?: false, return_records?: false)
+    # B-5399: an admin takes an active account out of use. Nothing is
+    # deleted: `approve_user` makes it active again (revoked API keys stay
+    # revoked). Every credential is revoked here, and every way in checks the
+    # status as well.
+    update :deactivate do
+      description "Deactivate a user: ends their sessions, API keys and sign-in."
+      accept []
+      require_atomic? false
 
-               # B-3023: closing the sockets here (in addition to revoking
-               # the keys above) also drops sockets authenticated by a
-               # session JWT or OAuth access token, which have no key row.
-               OpsCenterWeb.ApiSocket.disconnect_user(user.id)
+      validate NotSelf
 
-               {:ok, user}
-             end)
+      change set_attribute(:status, :deactivated)
+      # After the change, so it sees the new status.
+      validate KeepsAnAdmin
+
+      change RevokeAccess
     end
 
     # B-531: confine this user's read-only DB-query (run_project_query) access to a
@@ -376,6 +392,10 @@ defmodule OpsCenter.Accounts.User do
       # validates the provided reset token
       validate AshAuthentication.Strategy.Password.ResetTokenValidation
 
+      # B-5399: a deactivated account gets no new password.
+      validate attribute_does_not_equal(:status, :deactivated),
+        message: "this account is deactivated"
+
       # validates that the password matches the confirmation
       validate PasswordConfirmationValidation
 
@@ -446,7 +466,7 @@ defmodule OpsCenter.Accounts.User do
       authorize_if actor_attribute_equals(:platform_role, :admin)
     end
 
-    policy action([:approve_user, :reject_user]) do
+    policy action([:approve_user, :reject_user, :deactivate]) do
       authorize_if actor_attribute_equals(:platform_role, :admin)
     end
 
@@ -483,7 +503,7 @@ defmodule OpsCenter.Accounts.User do
     end
 
     attribute :status, :atom do
-      constraints one_of: [:active, :pending, :rejected]
+      constraints one_of: [:active, :pending, :rejected, :deactivated]
       default :pending
       allow_nil? false
       public? true

@@ -8,6 +8,7 @@ defmodule OpsCenterWeb.ServerLive do
   alias OpsCenter.Domain.MetricHelpers
   alias OpsCenter.Domain.Server
   alias OpsCenter.PubSub.Broadcaster
+  alias OpsCenterWeb.ErrorMessage
 
   require Ash.Query
 
@@ -74,16 +75,41 @@ defmodule OpsCenterWeb.ServerLive do
   end
 
   def handle_event("drain", _params, socket) do
-    case Server.drain(socket.assigns.server.id, actor: socket.assigns.current_user) do
-      {:ok, msg} -> {:noreply, put_flash(socket, :info, msg)}
-      {:error, reason} -> {:noreply, put_flash(socket, :error, "Failed: #{inspect(reason)}")}
+    server = socket.assigns.server
+    actor = socket.assigns.current_user
+
+    case ErrorMessage.attempt(fn -> Server.drain(server.id, actor: actor) end) do
+      {:ok, _} ->
+        {:noreply, socket |> reload_server() |> put_flash(:info, "#{server.name} is draining.")}
+
+      {:error, reason} ->
+        {:noreply, put_flash(socket, :error, ErrorMessage.message(reason, "#{server.name} was not drained"))}
     end
   end
 
   def handle_event("bring_online", _params, socket) do
-    case Server.bring_online(socket.assigns.server.id, actor: socket.assigns.current_user) do
-      {:ok, msg} -> {:noreply, put_flash(socket, :info, msg)}
-      {:error, reason} -> {:noreply, put_flash(socket, :error, "Failed: #{inspect(reason)}")}
+    server = socket.assigns.server
+    actor = socket.assigns.current_user
+
+    case ErrorMessage.attempt(fn -> Server.bring_online(server.id, actor: actor) end) do
+      {:ok, _} ->
+        {:noreply, socket |> reload_server() |> put_flash(:info, "#{server.name} is online.")}
+
+      {:error, reason} ->
+        {:noreply,
+         put_flash(
+           socket,
+           :error,
+           ErrorMessage.message(reason, "#{server.name} was not brought online")
+         )}
+    end
+  end
+
+  # B-5399: the buttons follow the status, so read it again after an action.
+  defp reload_server(socket) do
+    case SafeRead.get(Server, socket.assigns.server.id, actor: socket.assigns.current_user) do
+      {:ok, server} when not is_nil(server) -> assign(socket, server: server)
+      _ -> socket
     end
   end
 
@@ -93,10 +119,27 @@ defmodule OpsCenterWeb.ServerLive do
     <.page_header title={@server.name} subtitle={"#{@server.role} // #{@server.ip_address}"}>
       <:actions>
         <.status_badge status={@server.status} class="badge-lg" />
-        <button class="btn btn-sm btn-warning tracking-wider" phx-click="drain">DRAIN</button>
-        <button class="btn btn-sm btn-success tracking-wider" phx-click="bring_online">
-          BRING ONLINE
-        </button>
+        <%!-- B-5399: only the action that fits the status, and it asks first. --%>
+        <.button
+          :if={@server.status == :online}
+          id="server-drain"
+          variant="danger"
+          size="sm"
+          phx-click="drain"
+          confirm={"Drain #{@server.name}? No new work is placed on it until you bring it online again."}
+        >
+          Drain
+        </.button>
+        <.button
+          :if={@server.status != :online}
+          id="server-bring-online"
+          variant="primary"
+          size="sm"
+          phx-click="bring_online"
+          confirm={"Bring #{@server.name} online? New work can be placed on it again."}
+        >
+          Bring online
+        </.button>
       </:actions>
     </.page_header>
 

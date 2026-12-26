@@ -72,7 +72,12 @@ defmodule OpsCenterWeb.BacklogLive do
            )}
 
         {:error, reason} ->
-          {:noreply, put_flash(socket, :error, "Backfill failed to enqueue: #{inspect(reason)}")}
+          {:noreply,
+           put_flash(
+             socket,
+             :error,
+             OpsCenterWeb.ErrorMessage.message(reason, "The backfill was not queued")
+           )}
       end
     else
       {:noreply, put_flash(socket, :error, "Admins only")}

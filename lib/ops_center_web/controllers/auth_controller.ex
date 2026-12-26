@@ -100,6 +100,14 @@ defmodule OpsCenterWeb.AuthController do
           conn
           |> put_flash(:error, "Account access has been denied. Contact an administrator.")
           |> redirect(to: ~p"/sign-in")
+
+        # B-5399. Any status that is not listed above is refused as well.
+        _deactivated ->
+          log_auth_event(user.id, "login_blocked_deactivated", conn)
+
+          conn
+          |> put_flash(:error, "This account is deactivated. Ask an admin to reactivate it.")
+          |> redirect(to: ~p"/sign-in")
       end
     end
   end

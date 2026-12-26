@@ -8,6 +8,10 @@ defmodule OpsCenterWeb.UsersLive do
   alias OpsCenter.Accounts.User
   alias OpsCenter.Ash.SafeRead
   alias OpsCenter.Domain.AutoMembership
+  alias OpsCenterWeb.ErrorMessage
+  alias OpsCenterWeb.Labels
+
+  @roles ~w(user mission_user admin)
 
   @impl true
   def mount(_params, _session, socket) do
@@ -31,6 +35,7 @@ defmodule OpsCenterWeb.UsersLive do
          active_users: active_users,
          show_invite_form: false,
          invite_form: %{"email" => "", "role" => "user"},
+         invite_error: nil,
          editing_user_id: nil
        )}
     else
@@ -43,7 +48,12 @@ defmodule OpsCenterWeb.UsersLive do
 
   @impl true
   def handle_event("show_invite", _params, socket) do
-    {:noreply, assign(socket, show_invite_form: true, invite_form: %{"email" => "", "role" => "user"})}
+    {:noreply,
+     assign(socket,
+       show_invite_form: true,
+       invite_form: %{"email" => "", "role" => "user"},
+       invite_error: nil
+     )}
   end
 
   def handle_event("cancel_invite", _params, socket) do
@@ -51,31 +61,61 @@ defmodule OpsCenterWeb.UsersLive do
   end
 
   def handle_event("create_user", %{"invite" => params}, socket) do
-    email = String.trim(params["email"])
-    role = String.to_existing_atom(params["role"])
+    email = String.trim(params["email"] || "")
     admin = socket.assigns.current_user
 
-    # B-5405: no password is generated here. The operator chooses one through
+    socket =
+      assign(socket,
+        invite_form: %{"email" => email, "role" => params["role"]},
+        invite_error: nil
+      )
+
+    # B-5405: no password is generated here. The user chooses one through
     # the link in the invitation mail.
-    case User.invite(email, actor: admin) do
-      {:ok, user} ->
-        # Admin-invited users are pre-approved
-        {:ok, user} = User.approve_user(user, actor: admin)
+    with {:ok, role} <- parse_role(params["role"]),
+         :ok <- plausible_address(email),
+         {:ok, user} <- User.invite(email, actor: admin) do
+      # Admin-invited users are pre-approved. B-5399: a failure after the
+      # mail went out is reported, it does not take the page down.
+      case complete_invitation(user, role, admin) do
+        {:ok, user} ->
+          AutoMembership.join_all_projects(user)
 
-        if role != :user do
-          User.set_role(user, role, actor: admin)
-        end
+          {:noreply,
+           socket
+           |> reload_users()
+           |> assign(show_invite_form: false)
+           |> put_flash(:info, invitation_sent(email))}
 
-        AutoMembership.join_all_projects(user)
+        {:error, error} ->
+          {:noreply,
+           socket
+           |> reload_users()
+           |> put_flash(
+             :error,
+             ErrorMessage.message(
+               error,
+               "The invitation to #{email} was sent, but the account is not ready"
+             )
+           )}
+      end
+    else
+      {:error, :role} ->
+        {:noreply, put_flash(socket, :error, "Choose a role: User, Mission user or Admin.")}
 
+      {:error, :address} ->
         {:noreply,
-         socket
-         |> reload_users()
-         |> assign(show_invite_form: false)
-         |> put_flash(:info, invitation_sent(email))}
+         assign(socket,
+           show_invite_form: true,
+           invite_error: "Enter an email address, like name@example.org."
+         )}
 
       {:error, error} ->
-        {:noreply, put_flash(socket, :error, invite_error(error, email))}
+        if ErrorMessage.field_errors(error, :email) == [] do
+          {:noreply, put_flash(socket, :error, invite_error(error, email))}
+        else
+          {:noreply, assign(socket, show_invite_form: true, invite_error: invite_error(error, email))}
+        end
     end
   end
 
@@ -87,7 +127,7 @@ defmodule OpsCenterWeb.UsersLive do
         {:noreply, put_flash(socket, :info, invitation_sent(user.email))}
 
       nil ->
-        {:noreply, put_flash(socket, :error, "Operator not found.")}
+        {:noreply, put_flash(socket, :error, "User not found.")}
 
       {:error, error} ->
         {:noreply, put_flash(socket, :error, invite_error(error, user.email))}
@@ -95,57 +135,122 @@ defmodule OpsCenterWeb.UsersLive do
   end
 
   def handle_event("approve_user", %{"id" => id}, socket) do
-    user = Enum.find(socket.assigns.users, &(&1.id == id))
+    with_user(socket, id, fn user ->
+      case User.approve_user(user, actor: socket.assigns.current_user) do
+        {:ok, approved_user} ->
+          AutoMembership.join_all_projects(approved_user)
 
-    case User.approve_user(user, actor: socket.assigns.current_user) do
-      {:ok, approved_user} ->
-        AutoMembership.join_all_projects(approved_user)
+          text =
+            if user.status == :pending,
+              do: "#{user.email} is approved and can sign in.",
+              else: "#{user.email} can sign in again."
 
-        {:noreply,
-         socket
-         |> reload_users()
-         |> put_flash(:info, "OPERATOR #{user.email} APPROVED // Access granted")}
+          {:noreply, socket |> reload_users() |> put_flash(:info, text)}
 
-      {:error, _} ->
-        {:noreply, put_flash(socket, :error, "APPROVAL FAILED")}
-    end
+        {:error, error} ->
+          {:noreply,
+           put_flash(
+             socket,
+             :error,
+             ErrorMessage.message(error, "#{user.email} was not approved")
+           )}
+      end
+    end)
   end
 
   def handle_event("reject_user", %{"id" => id}, socket) do
-    user = Enum.find(socket.assigns.users, &(&1.id == id))
+    with_user(socket, id, fn user ->
+      case User.reject_user(user, actor: socket.assigns.current_user) do
+        {:ok, _} ->
+          {:noreply,
+           socket
+           |> reload_users()
+           |> put_flash(:info, "#{user.email} is rejected and cannot sign in.")}
 
-    case User.reject_user(user, actor: socket.assigns.current_user) do
-      {:ok, _} ->
-        {:noreply,
-         socket
-         |> reload_users()
-         |> put_flash(:info, "OPERATOR #{user.email} REJECTED // Access denied")}
+        {:error, error} ->
+          {:noreply,
+           put_flash(
+             socket,
+             :error,
+             ErrorMessage.message(error, "#{user.email} was not rejected")
+           )}
+      end
+    end)
+  end
 
-      {:error, _} ->
-        {:noreply, put_flash(socket, :error, "REJECTION FAILED")}
-    end
+  # B-5399: ends the user's sessions, API keys and sign-in. Reactivate is
+  # approve_user.
+  def handle_event("deactivate_user", %{"id" => id}, socket) do
+    with_user(socket, id, fn user ->
+      case User.deactivate(user, actor: socket.assigns.current_user) do
+        {:ok, _} ->
+          {:noreply,
+           socket
+           |> reload_users()
+           |> assign(editing_user_id: nil)
+           |> put_flash(
+             :info,
+             "#{user.email} is deactivated. Their sessions and API keys have ended, and they cannot sign in."
+           )}
+
+        {:error, error} ->
+          {:noreply, put_flash(socket, :error, ErrorMessage.message(error))}
+      end
+    end)
   end
 
   def handle_event("set_role", %{"user_id" => id, "role" => role}, socket) do
-    user = Enum.find(socket.assigns.users, &(&1.id == id))
-    role_atom = String.to_existing_atom(role)
-
-    case User.set_role(user, role_atom, actor: socket.assigns.current_user) do
-      {:ok, _} ->
+    with_user(socket, id, fn user ->
+      with {:ok, role} <- parse_role(role),
+           {:ok, _} <- User.set_role(user, role, actor: socket.assigns.current_user) do
         {:noreply,
          socket
          |> reload_users()
          |> assign(editing_user_id: nil)
-         |> put_flash(:info, "Clearance of #{user.email} set to #{role}.")}
+         |> put_flash(:info, "#{user.email} now has the role #{Labels.role(role)}.")}
+      else
+        {:error, :role} ->
+          {:noreply, put_flash(socket, :error, "Choose a role: User, Mission user or Admin.")}
 
-      {:error, _} ->
-        {:noreply, put_flash(socket, :error, "CLEARANCE UPDATE FAILED")}
-    end
+        {:error, error} ->
+          {:noreply,
+           put_flash(
+             socket,
+             :error,
+             ErrorMessage.message(error, "The role of #{user.email} was not changed")
+           )}
+      end
+    end)
   end
 
   def handle_event("toggle_edit", %{"id" => id}, socket) do
     current = socket.assigns.editing_user_id
     {:noreply, assign(socket, editing_user_id: if(current == id, do: nil, else: id))}
+  end
+
+  # Runs `fun` with the user of `id` from the list on the page. An id that is
+  # not there (a stale page, a crafted event) gets a message, not a crash.
+  defp with_user(socket, id, fun) do
+    case Enum.find(socket.assigns.users, &(&1.id == id)) do
+      nil ->
+        {:noreply, put_flash(socket, :error, "User not found. Reload the page and try again.")}
+
+      user ->
+        fun.(user)
+    end
+  end
+
+  defp parse_role(role) when role in @roles, do: {:ok, String.to_existing_atom(role)}
+  defp parse_role(_role), do: {:error, :role}
+
+  defp plausible_address(email) do
+    if email =~ ~r/\A[^\s@]+@[^\s@]+\z/, do: :ok, else: {:error, :address}
+  end
+
+  defp complete_invitation(user, role, admin) do
+    with {:ok, user} <- User.approve_user(user, actor: admin) do
+      if role == :user, do: {:ok, user}, else: User.set_role(user, role, actor: admin)
+    end
   end
 
   defp reload_users(socket) do
@@ -183,7 +288,32 @@ defmodule OpsCenterWeb.UsersLive do
 
   defp invite_error(_error, email), do: "The invitation to #{email} failed."
 
-  defp invitation_pending?(user), do: user.status == :active and is_nil(user.confirmed_at)
+  # B-5399: an invitation is open while no password was chosen and the
+  # address was never confirmed. An account with a password (a seeded first
+  # admin, for example) is not waiting for one, confirmed or not.
+  defp invitation_pending?(user) do
+    user.status == :active and is_nil(user.hashed_password) and is_nil(user.confirmed_at)
+  end
+
+  defp self?(user, current_user), do: user.id == current_user.id
+
+  # Draft wording (B-5399), for the owner's review.
+  defp deactivate_confirm(user) do
+    "Deactivate #{user.email}? Their sessions and API keys end now and they cannot sign in. " <>
+      "You can reactivate the account later; revoked API keys stay revoked."
+  end
+
+  defp reject_confirm(user) do
+    "Reject #{user.email}? They will not be able to sign in, and their API keys are revoked."
+  end
+
+  defp role_confirm(user, current_user) do
+    if self?(user, current_user) do
+      "Change your own role (#{user.email})? If you give up the Admin role you lose access to this page at once."
+    else
+      "Change the role of #{user.email}? It takes effect at once."
+    end
+  end
 
   @impl true
   def render(assigns) do
@@ -227,13 +357,16 @@ defmodule OpsCenterWeb.UsersLive do
               >
                 <.icon name="hero-check" class="size-4" /> APPROVE
               </button>
-              <button
-                class="btn btn-error btn-sm flex-1 tracking-wider"
+              <.button
+                id={"reject-user-#{user.id}"}
+                variant="danger"
+                size="sm"
                 phx-click="reject_user"
                 phx-value-id={user.id}
+                confirm={reject_confirm(user)}
               >
-                <.icon name="hero-x-mark" class="size-4" /> REJECT
-              </button>
+                <.icon name="hero-x-mark" class="size-4" /> Reject
+              </.button>
             </div>
           </div>
         </div>
@@ -261,9 +394,19 @@ defmodule OpsCenterWeb.UsersLive do
                 name="invite[email]"
                 value={@invite_form["email"]}
                 placeholder="operator@example.com"
-                class="input input-bordered font-mono"
+                class={["input input-bordered font-mono", @invite_error && "input-error"]}
+                aria-invalid={@invite_error && "true"}
+                aria-describedby={@invite_error && "invite-email-error"}
                 required
               />
+              <p
+                :if={@invite_error}
+                id="invite-email-error"
+                role="alert"
+                class="text-error text-xs mt-1"
+              >
+                {@invite_error}
+              </p>
             </div>
             <div class="form-control">
               <label class="label">
@@ -294,75 +437,94 @@ defmodule OpsCenterWeb.UsersLive do
       </div>
     </div>
 
-    <%!-- Active/Rejected Operators Grid --%>
+    <%!-- Active, rejected and deactivated users --%>
     <div :if={@active_users != []} class="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-4">
-      <.dossier_card
-        :for={user <- @active_users}
-        title={user.email}
-        subtitle={status_subtitle(user)}
-      >
-        <:actions>
-          <span class={[
-            "badge badge-sm uppercase tracking-wider",
-            status_badge_class(user.status)
-          ]}>
-            {user.status}
-          </span>
-          <span class={[
-            "badge badge-sm uppercase tracking-wider",
-            role_badge_class(user.platform_role)
-          ]}>
-            {role_label(user.platform_role)}
-          </span>
-        </:actions>
-        <:field label="Clearance">{role_label(user.platform_role)}</:field>
-        <:field label="Status">
-          <span class={status_text_class(user.status)}>
-            {user.status |> Atom.to_string() |> String.upcase()}
-          </span>
-        </:field>
-        <:field label="2FA">
-          <span class={if user.totp_enabled, do: "text-success", else: "text-error/60"}>
-            {if user.totp_enabled, do: "ENABLED", else: "DISABLED"}
-          </span>
-        </:field>
-        <:field label="Registered">{format_datetime(user.inserted_at)}</:field>
-        <:field label="Actions">
-          <div class="flex gap-2">
-            <button
-              class="text-primary/60 hover:text-primary text-[0.6rem] tracking-widest uppercase"
-              phx-click="toggle_edit"
-              phx-value-id={user.id}
-            >
-              {if @editing_user_id == user.id, do: "CLOSE", else: "SET CLEARANCE"}
-            </button>
-            <button
-              :if={user.status == :rejected}
-              class="text-success/60 hover:text-success text-[0.6rem] tracking-widest uppercase"
-              phx-click="approve_user"
-              phx-value-id={user.id}
-            >
-              REACTIVATE
-            </button>
-            <button
-              :if={invitation_pending?(user)}
-              id={"resend-invitation-#{user.id}"}
-              class="text-primary/60 hover:text-primary text-[0.6rem] tracking-widest uppercase"
-              phx-click="resend_invitation"
-              phx-value-id={user.id}
-            >
-              RESEND INVITATION
-            </button>
-          </div>
-        </:field>
-      </.dossier_card>
+      <div :for={user <- @active_users} id={"user-#{user.id}"}>
+        <.dossier_card title={user.email} subtitle={status_subtitle(user)} class="h-full">
+          <:actions>
+            <span class={[
+              "badge badge-sm uppercase tracking-wider",
+              status_badge_class(user.status)
+            ]}>
+              {Labels.status(user.status)}
+            </span>
+            <span class={[
+              "badge badge-sm uppercase tracking-wider",
+              role_badge_class(user.platform_role)
+            ]}>
+              {Labels.role(user.platform_role)}
+            </span>
+          </:actions>
+          <:field label="Role">{Labels.role(user.platform_role)}</:field>
+          <:field label="Status">
+            <span class={status_text_class(user.status)}>{Labels.status(user.status)}</span>
+          </:field>
+          <:field label="2FA">
+            <span class={if user.totp_enabled, do: "text-success", else: "text-error/60"}>
+              {if user.totp_enabled, do: "On", else: "Off"}
+            </span>
+          </:field>
+          <:field label="Registered">{format_datetime(user.inserted_at)}</:field>
+          <:field label="Actions">
+            <div class="flex flex-wrap gap-x-3 gap-y-1">
+              <.button
+                :if={user.status == :active}
+                variant="ghost"
+                size="xs"
+                phx-click="toggle_edit"
+                phx-value-id={user.id}
+              >
+                {if @editing_user_id == user.id, do: "Close", else: "Change role"}
+              </.button>
+              <.button
+                :if={user.status in [:rejected, :deactivated]}
+                id={"reactivate-user-#{user.id}"}
+                variant="ghost"
+                size="xs"
+                phx-click="approve_user"
+                phx-value-id={user.id}
+              >
+                Reactivate
+              </.button>
+              <.button
+                :if={invitation_pending?(user)}
+                id={"resend-invitation-#{user.id}"}
+                variant="ghost"
+                size="xs"
+                phx-click="resend_invitation"
+                phx-value-id={user.id}
+              >
+                Resend invitation
+              </.button>
+              <%!-- B-5399: not for the signed-in admin; the server refuses it too. --%>
+              <.button
+                :if={user.status == :active and not self?(user, @current_user)}
+                id={"deactivate-user-#{user.id}"}
+                variant="danger"
+                size="xs"
+                phx-click="deactivate_user"
+                phx-value-id={user.id}
+                confirm={deactivate_confirm(user)}
+              >
+                Deactivate
+              </.button>
+              <span
+                :if={user.status == :active and self?(user, @current_user)}
+                class="text-base-content/70 text-xs self-center"
+              >
+                This is you
+              </span>
+            </div>
+          </:field>
+        </.dossier_card>
+      </div>
     </div>
 
     <%!-- Inline role editor --%>
     <div :if={@editing_user_id} class="cyber-card p-4 mt-4">
       <% user = Enum.find(@users, &(&1.id == @editing_user_id)) %>
       <h3 class="font-bold text-sm tracking-wider uppercase text-primary/90 mb-3">
-        // Set Clearance for {user && user.email}
+        Change the role of {user && user.email}
       </h3>
       <form
         :if={user}
@@ -371,25 +533,25 @@ defmodule OpsCenterWeb.UsersLive do
         class="flex items-center gap-3"
       >
         <input type="hidden" name="user_id" value={user.id} />
-        <select class="select select-bordered select-sm" name="role">
-          <option value="user" selected={user.platform_role == :user}>USER</option>
-          <option value="mission_user" selected={user.platform_role == :mission_user}>
-            MISSION
+        <select class="select select-bordered select-sm" name="role" aria-label="Role">
+          <option :for={role <- roles()} value={role} selected={to_string(user.platform_role) == role}>
+            {Labels.role(role)}
           </option>
-          <option value="admin" selected={user.platform_role == :admin}>ADMIN</option>
         </select>
-        <%!-- B-5393: the role changes on Save, not when the select changes. --%>
-        <button type="submit" class="btn btn-primary btn-sm tracking-wider">
-          SAVE
-        </button>
-        <button
+        <%!-- B-5393: the role changes on Save, not when the select changes.
+             B-5399: Save asks first; the question names the user. --%>
+        <.button type="submit" variant="primary" size="sm" confirm={role_confirm(user, @current_user)}>
+          Save
+        </.button>
+        <.button
           type="button"
-          class="btn btn-ghost btn-sm tracking-wider"
+          variant="ghost"
+          size="sm"
           phx-click="toggle_edit"
           phx-value-id={user.id}
         >
-          CLOSE
-        </button>
+          Close
+        </.button>
       </form>
     </div>
 
@@ -401,31 +563,31 @@ defmodule OpsCenterWeb.UsersLive do
     """
   end
 
+  defp roles, do: @roles
+
   defp status_subtitle(user) do
     case user.status do
       :active ->
-        if user.confirmed_at, do: "verified operator", else: "invited, no password chosen yet"
+        if invitation_pending?(user), do: "Invited, no password chosen yet", else: "Can sign in"
 
       :rejected ->
-        "access denied"
+        "Rejected, cannot sign in"
+
+      :deactivated ->
+        "Deactivated, cannot sign in"
 
       :pending ->
-        "pending approval"
+        "Waiting for approval"
     end
   end
 
   defp status_badge_class(:active), do: "badge-success"
-  defp status_badge_class(:rejected), do: "badge-error"
   defp status_badge_class(:pending), do: "badge-warning"
+  defp status_badge_class(_), do: "badge-error"
 
   defp status_text_class(:active), do: "text-success"
-  defp status_text_class(:rejected), do: "text-error"
   defp status_text_class(:pending), do: "text-warning"
-
-  defp role_label(:admin), do: "ADMIN"
-  defp role_label(:mission_user), do: "MISSION"
-  defp role_label(:user), do: "USER"
-  defp role_label(role), do: role |> Atom.to_string() |> String.upcase()
+  defp status_text_class(_), do: "text-error"
 
   defp role_badge_class(:admin), do: "badge-primary"
   defp role_badge_class(:mission_user), do: "badge-info"

@@ -9,6 +9,9 @@ defmodule OpsCenter.Accounts.User.Senders.SendPasswordResetEmail do
   alias OpsCenter.Accounts.User.Senders.AuthEmail
 
   @impl true
+  # B-5399: a deactivated account gets no reset link.
+  def send(%{status: :deactivated}, _token, _), do: :ok
+
   def send(user, token, _) do
     reset_url = url(~p"/password-reset/#{token}")
 

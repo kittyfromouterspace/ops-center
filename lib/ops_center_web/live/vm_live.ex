@@ -8,6 +8,7 @@ defmodule OpsCenterWeb.VmLive do
   alias OpsCenter.Domain.Vm
   alias OpsCenter.Infrastructure.FirecrackerManager
   alias OpsCenter.PubSub.Broadcaster
+  alias OpsCenterWeb.ErrorMessage
 
   require Ash.Query
 
@@ -102,17 +103,11 @@ defmodule OpsCenterWeb.VmLive do
   end
 
   def handle_event("start_vm", _params, socket) do
-    case Vm.start_vm(socket.assigns.vm.id, actor: socket.assigns.current_user) do
-      {:ok, msg} -> {:noreply, put_flash(socket, :info, msg)}
-      {:error, reason} -> {:noreply, put_flash(socket, :error, "Failed: #{inspect(reason)}")}
-    end
+    vm_action(socket, &Vm.start_vm/2, "is starting", "was not started")
   end
 
   def handle_event("stop_vm", _params, socket) do
-    case Vm.stop_vm(socket.assigns.vm.id, actor: socket.assigns.current_user) do
-      {:ok, msg} -> {:noreply, put_flash(socket, :info, msg)}
-      {:error, reason} -> {:noreply, put_flash(socket, :error, "Failed: #{inspect(reason)}")}
-    end
+    vm_action(socket, &Vm.stop_vm/2, "is stopping", "was not stopped")
   end
 
   def handle_event("start_console", _params, socket) do
@@ -134,9 +129,28 @@ defmodule OpsCenterWeb.VmLive do
   end
 
   def handle_event("restart_vm", _params, socket) do
-    case Vm.restart_vm(socket.assigns.vm.id, actor: socket.assigns.current_user) do
-      {:ok, msg} -> {:noreply, put_flash(socket, :info, msg)}
-      {:error, reason} -> {:noreply, put_flash(socket, :error, "Failed: #{inspect(reason)}")}
+    vm_action(socket, &Vm.restart_vm/2, "is restarting", "was not restarted")
+  end
+
+  # B-5399: a failure (an unreachable host, a VM without a server) is a
+  # sentence in a flash, never an inspected term or a crashed page.
+  defp vm_action(socket, action, done, failed) do
+    vm = socket.assigns.vm
+    actor = socket.assigns.current_user
+
+    case ErrorMessage.attempt(fn -> action.(vm.id, actor: actor) end) do
+      {:ok, _} ->
+        {:noreply, socket |> reload_vm() |> put_flash(:info, "#{vm.name} #{done}.")}
+
+      {:error, reason} ->
+        {:noreply, put_flash(socket, :error, ErrorMessage.message(reason, "#{vm.name} #{failed}"))}
+    end
+  end
+
+  defp reload_vm(socket) do
+    case SafeRead.get(Vm, socket.assigns.vm.id, actor: socket.assigns.current_user) do
+      {:ok, vm} when not is_nil(vm) -> assign(socket, vm: vm)
+      _ -> socket
     end
   end
 
@@ -192,9 +206,37 @@ defmodule OpsCenterWeb.VmLive do
     <.page_header title={@vm.name} subtitle={"#{@vm.vm_id} // #{@vm.guest_ip || "NO IP ASSIGNED"}"}>
       <:actions>
         <.status_badge status={@vm.status} class="badge-lg" />
-        <button class="btn btn-sm btn-success tracking-wider" phx-click="start_vm">START</button>
-        <button class="btn btn-sm btn-error tracking-wider" phx-click="stop_vm">STOP</button>
-        <button class="btn btn-sm btn-warning tracking-wider" phx-click="restart_vm">RESTART</button>
+        <%!-- B-5399: only the actions that fit the status, and each asks first. --%>
+        <.button
+          :if={@vm.status in [:stopped, :error]}
+          id="vm-start"
+          variant="primary"
+          size="sm"
+          phx-click="start_vm"
+          confirm={"Start #{@vm.name}?"}
+        >
+          Start
+        </.button>
+        <.button
+          :if={@vm.status in [:running, :starting]}
+          id="vm-stop"
+          variant="danger"
+          size="sm"
+          phx-click="stop_vm"
+          confirm={"Stop #{@vm.name}? What runs on it goes offline until the VM is started again."}
+        >
+          Stop
+        </.button>
+        <.button
+          :if={@vm.status in [:running, :error]}
+          id="vm-restart"
+          variant="secondary"
+          size="sm"
+          phx-click="restart_vm"
+          confirm={"Restart #{@vm.name}? What runs on it is briefly offline."}
+        >
+          Restart
+        </.button>
       </:actions>
     </.page_header>
 

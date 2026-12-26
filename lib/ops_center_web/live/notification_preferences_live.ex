@@ -146,15 +146,18 @@ defmodule OpsCenterWeb.NotificationPreferencesLive do
         </label>
 
         <button type="submit" class="btn btn-xs btn-primary">Save</button>
-        <button
+        <.button
           :if={row}
           type="button"
-          class="btn btn-xs btn-ghost"
+          id={"pref-reset-#{row.id}"}
+          variant="ghost"
+          size="xs"
           phx-click="reset"
           phx-value-id={row.id}
+          confirm="Reset these notification settings to the default? Your choices here are removed."
         >
           Reset
-        </button>
+        </.button>
         <span :if={is_nil(row)} class="text-xs text-base-content/40">using defaults</span>
       </.form>
     </div>

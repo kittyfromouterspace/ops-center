@@ -117,7 +117,8 @@ defmodule OpsCenterWeb.ApprovalsLive do
   end
 
   defp report(socket, {:ok, _}, text), do: put_flash(socket, :info, text)
-  defp report(socket, {:error, msg}, _text), do: put_flash(socket, :error, msg)
+
+  defp report(socket, {:error, error}, _text), do: put_flash(socket, :error, OpsCenterWeb.ErrorMessage.message(error))
 
   defp report_addon(socket, :ok, text), do: put_flash(socket, :info, text)
 
@@ -207,6 +208,7 @@ defmodule OpsCenterWeb.ApprovalsLive do
                 name="decision"
                 value="approve_dispatch"
                 class="btn btn-sm btn-primary"
+                data-confirm={"Approve and run #{p.tool_name} now? The action starts at once and cannot be recalled."}
               >
                 Approve &amp; dispatch
               </button>
@@ -240,6 +242,7 @@ defmodule OpsCenterWeb.ApprovalsLive do
               phx-click="dispatch"
               phx-value-id={p.id}
               class="btn btn-sm btn-primary ml-auto"
+              data-confirm={"Run #{p.tool_name} now? The action starts at once and cannot be recalled."}
             >
               Dispatch
             </button>
@@ -315,6 +318,7 @@ defmodule OpsCenterWeb.ApprovalsLive do
               phx-value-project={h["project"]}
               phx-value-number={h["number"]}
               class="btn btn-sm btn-primary ml-auto"
+              data-confirm={"Merge #{h["project"]}##{h["number"]}? A merge cannot be undone from here."}
             >
               Merge
             </button>

@@ -126,7 +126,12 @@ defmodule OpsCenterWeb.LogsLive do
          )}
 
       {:error, reason} ->
-        {:noreply, assign(socket, loading: false, healthy: false, error: inspect(reason))}
+        {:noreply,
+         assign(socket,
+           loading: false,
+           healthy: false,
+           error: OpsCenterWeb.ErrorMessage.message(reason)
+         )}
     end
   end
 
@@ -320,7 +325,7 @@ defmodule OpsCenterWeb.LogsLive do
         <div
           :for={{node_name, reason} <- @remote_errors}
           class="badge badge-warning badge-sm tracking-wider"
-          title={inspect(reason)}
+          title={OpsCenterWeb.ErrorMessage.message(reason)}
         >
           {node_name} unreachable
         </div>

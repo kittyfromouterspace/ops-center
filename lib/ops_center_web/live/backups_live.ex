@@ -33,9 +33,9 @@ defmodule OpsCenterWeb.BackupsLive do
     # B-4847: starting a backup runs on the database host — admins only.
     if OpsCenter.Access.admin?(socket.assigns.current_user) do
       Task.start(fn -> BackupManager.trigger_backup() end)
-      {:noreply, put_flash(socket, :info, "Vault backup initiated on database host")}
+      {:noreply, put_flash(socket, :info, "Backup started on the database host.")}
     else
-      {:noreply, put_flash(socket, :error, "Only a platform admin can start a backup")}
+      {:noreply, put_flash(socket, :error, "Only an admin can start a backup.")}
     end
   end
 
@@ -51,9 +51,16 @@ defmodule OpsCenterWeb.BackupsLive do
       subtitle="Encrypted database backups, kept with Tarsnap."
     >
       <:actions>
-        <button phx-click="trigger-backup" class="btn btn-primary btn-sm">
-          <.icon name="hero-arrow-up-tray" class="size-4" /> Execute Backup
-        </button>
+        <%!-- B-5399 --%>
+        <.button
+          id="backup-run"
+          variant="primary"
+          size="sm"
+          phx-click="trigger-backup"
+          confirm="Run a backup of all databases now? It runs on the database host and can take a while."
+        >
+          <.icon name="hero-arrow-up-tray" class="size-4" /> Run backup
+        </.button>
         <button phx-click="refresh-backups" class="btn btn-ghost btn-sm">
           <.icon name="hero-arrow-path" class="size-4" /> Refresh
         </button>
