@@ -88,7 +88,6 @@ lib/ops_center_web/live/server_live.ex raw_table 1
 lib/ops_center_web/live/server_live.ex strftime 1
 lib/ops_center_web/live/settings_live.ex raw_button 11
 lib/ops_center_web/live/settings_live.ex raw_table 2
-lib/ops_center_web/live/settings_live.ex small_text 4
 lib/ops_center_web/live/settings_live.ex strftime 3
 lib/ops_center_web/live/slo_attainment_live.ex raw_badge 1
 lib/ops_center_web/live/slo_attainment_live.ex raw_button 1
