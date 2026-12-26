@@ -44,6 +44,15 @@ No database migrations. The Elixir libraries stay at v1.1.0.
   It needs a builder from v1.1.10 or later: an older builder ignores
   `verify_tag`, and the channel refuses its builds as unverified.
 
+## v1.1.44
+
+- **Memory search no longer crashes on keyword results (B-59).** Core now
+  uses Recollect 1.0.4. With 1.0.3, on Postgres, a search whose results
+  included keyword entries crashed when its context pack was formatted. When
+  no embedding provider is configured, or it fails, every search is
+  keyword-only, so `search_memory` and agent context building failed.
+  Recollect 1.0.4 has no migration and no API change.
+
 ## v1.1.43
 
 Upgrade core, ops-center-host and ops-center-builder together (the release
