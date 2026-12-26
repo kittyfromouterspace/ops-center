@@ -29,7 +29,7 @@ defmodule OpsCenterWeb.DatabasesLive do
 
         {:ok,
          assign(socket,
-           page_title: "Datastores",
+           page_title: OpsCenterWeb.Nav.title(:databases),
            databases: databases,
            engine_filter: "all",
            engine_counts: Enum.frequencies_by(databases, & &1.engine)

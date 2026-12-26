@@ -14,7 +14,11 @@ defmodule OpsCenterWeb.RebootWavesLive do
   @impl true
   def mount(_params, _session, socket) do
     if connected?(socket), do: Process.send_after(self(), :refresh, @refresh_ms)
-    {:ok, socket |> assign(page_title: "Reboot Waves", active_tab: :reboot_waves) |> load()}
+
+    {:ok,
+     socket
+     |> assign(page_title: OpsCenterWeb.Nav.title(:reboot_waves), active_tab: :reboot_waves)
+     |> load()}
   end
 
   @impl true

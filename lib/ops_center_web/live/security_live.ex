@@ -14,7 +14,7 @@ defmodule OpsCenterWeb.SecurityLive do
 
     {:ok,
      assign(socket,
-       page_title: "Security",
+       page_title: OpsCenterWeb.Nav.title(:security),
        active_tab: :account,
        is_admin: user.platform_role == :admin,
        # API Keys tabs

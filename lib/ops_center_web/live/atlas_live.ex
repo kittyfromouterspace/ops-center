@@ -23,7 +23,7 @@ defmodule OpsCenterWeb.AtlasLive do
       :ok ->
         {:ok,
          socket
-         |> assign(:page_title, "Infrastructure Atlas")
+         |> assign(:page_title, OpsCenterWeb.Nav.title(:atlas))
          |> load_data()}
     end
   end

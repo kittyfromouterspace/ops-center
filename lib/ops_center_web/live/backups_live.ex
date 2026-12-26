@@ -19,7 +19,7 @@ defmodule OpsCenterWeb.BackupsLive do
           OpsCenter.PubSub.Broadcaster.subscribe(:backups)
         end
 
-        {:ok, socket |> assign(:page_title, "Data Vaults") |> load_backups()}
+        {:ok, socket |> assign(:page_title, OpsCenterWeb.Nav.title(:backups)) |> load_backups()}
     end
   end
 

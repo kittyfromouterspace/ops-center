@@ -18,7 +18,7 @@ defmodule OpsCenterWeb.CostAllocationLive do
       :ok ->
         {:ok,
          socket
-         |> assign(page_title: "Cost Allocation")
+         |> assign(page_title: OpsCenterWeb.Nav.title(:cost_allocation))
          |> assign(config: CostModel.config())
          |> assign(months: persisted_months())
          |> load_month("previous")}

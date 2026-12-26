@@ -51,7 +51,7 @@ defmodule OpsCenterWeb.SecretsLive do
 
     {:ok,
      assign(socket,
-       page_title: "Crypto Keys",
+       page_title: OpsCenterWeb.Nav.title(:secrets),
        active_tab: :secrets,
        secrets: secrets,
        secrets_by_service: secrets_by_service,

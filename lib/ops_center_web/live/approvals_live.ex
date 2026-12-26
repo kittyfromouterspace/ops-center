@@ -36,7 +36,7 @@ defmodule OpsCenterWeb.ApprovalsLive do
 
     {:ok,
      socket
-     |> assign(:page_title, "Approvals")
+     |> assign(:page_title, OpsCenterWeb.Nav.title(:approvals))
      |> assign(:active_tab, :approvals)
      |> load()}
   end

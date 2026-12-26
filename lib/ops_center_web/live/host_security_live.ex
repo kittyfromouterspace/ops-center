@@ -26,7 +26,7 @@ defmodule OpsCenterWeb.HostSecurityLive do
 
     socket =
       assign(socket,
-        page_title: "Host Security",
+        page_title: OpsCenterWeb.Nav.title(:host_security),
         active_tab: :security,
         servers: servers,
         selected_host: nil,

@@ -25,7 +25,7 @@ defmodule OpsCenterWeb.BacklogLive do
       :ok ->
         {:ok,
          socket
-         |> assign(page_title: "Backlog")
+         |> assign(page_title: OpsCenterWeb.Nav.title(:backlog))
          |> assign(filter: "active", query: "", project: "", mission_group: "", show_new: false)
          |> assign(form_error: nil)
          |> load_items()}

@@ -25,7 +25,7 @@ defmodule OpsCenterWeb.UsersLive do
 
       {:ok,
        assign(socket,
-         page_title: "Operators",
+         page_title: OpsCenterWeb.Nav.title(:users),
          users: users,
          pending_users: pending_users,
          active_users: active_users,

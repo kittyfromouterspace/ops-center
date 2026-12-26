@@ -69,13 +69,27 @@ defmodule OpsCenterWeb.PlainLanguageTest do
     end
   end
 
+  describe "the browser tab title" do
+    test "is the page title and the product name, without //", %{conn: conn} do
+      html = conn |> admin_conn() |> get("/servers") |> html_response(200)
+
+      # Browsers collapse whitespace in a document title, as this does.
+      assert [title] = text(html, "head title")
+      assert String.replace(title, ~r/\s+/, " ") == "Servers · OpsCenter"
+    end
+  end
+
   describe "each sidebar page" do
     test "has the sidebar label as its title and a plain subtitle", %{conn: conn} do
       conn = admin_conn(conn)
 
       checked =
         for item <- core_items(%{platform_role: :admin}) do
-          {:ok, _view, html} = live(conn, item.href)
+          {:ok, view, html} = live(conn, item.href)
+
+          # The browser tab (and history, bookmarks) says the same.
+          assert page_title(view) == "#{item.label} · OpsCenter",
+                 "#{item.href}: page_title #{inspect(page_title(view))} is not the sidebar label #{inspect(item.label)}"
 
           # The first h1 inside the page content (the sidebar has none).
           [title | _] = text(html, "main h1")
