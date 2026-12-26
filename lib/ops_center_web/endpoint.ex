@@ -78,8 +78,13 @@ defmodule OpsCenterWeb.Endpoint do
   # `plug CORSPlug` froze the compile-time ["*"] into the release (B-1311).
   plug CORSPlug, origin: &OpsCenterWeb.CorsOrigins.list/0
 
+  # B-70: plug 1.21 lowered the default body limit from 8 MB to 1 MB. GitHub
+  # push webhooks and agent/telemetry posts can exceed 1 MB, so keep the
+  # 8 MB limit plug 1.20 had. Uploaded files have their own :file_length
+  # (default 8 MB); core accepts no file uploads.
   plug Plug.Parsers,
     parsers: [:urlencoded, :multipart, :json],
+    length: 8_000_000,
     pass: ["*/*"],
     json_decoder: Phoenix.json_library(),
     body_reader: {OpsCenterWeb.Plugs.CacheBodyReader, :read_body, []}
