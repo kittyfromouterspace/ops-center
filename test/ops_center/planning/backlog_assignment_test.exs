@@ -38,7 +38,7 @@ defmodule OpsCenter.Planning.BacklogAssignmentTest do
     )
 
     {:ok, item} =
-      BacklogItem.create(
+      Factory.create_ticket(
         %{number: "B-#{n}1", title: "assign me", project_slugs: [mission.slug]},
         actor: admin
       )
@@ -86,7 +86,9 @@ defmodule OpsCenter.Planning.BacklogAssignmentTest do
     end
 
     test "a system write has no requester", %{n: n} do
-      {:ok, item} = BacklogItem.create(%{number: "B-#{n}2", title: "t"}, authorize?: false)
+      {:ok, item} =
+        Factory.create_ticket(%{number: "B-#{n}2", title: "t"}, authorize?: false)
+
       assert item.requester_id == nil
     end
 
@@ -206,7 +208,7 @@ defmodule OpsCenter.Planning.BacklogAssignmentTest do
       second: second
     } do
       {:ok, item} =
-        BacklogItem.create(
+        Factory.create_ticket(
           %{number: "B-#{n}3", title: "mine", project_slugs: [mission.slug]},
           authorize?: false
         )
@@ -374,7 +376,7 @@ defmodule OpsCenter.Planning.BacklogAssignmentTest do
     setup %{n: n, mission: mission, admin: admin, staff: staff, second: second} do
       make = fn suffix, attrs ->
         {:ok, item} =
-          BacklogItem.create(
+          Factory.create_ticket(
             Map.merge(
               %{
                 number: "B-#{n}#{suffix}",

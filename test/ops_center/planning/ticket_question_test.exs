@@ -16,7 +16,9 @@ defmodule OpsCenter.Planning.TicketQuestionTest do
     asked = Factory.create!(:admin, %{email: "asked@example.com"})
 
     {:ok, item} =
-      BacklogItem.create(%{number: "B-900", title: "Second release key"}, actor: asker)
+      Factory.create_ticket(%{number: "B-900", title: "Second release key"},
+        actor: asker
+      )
 
     %{asker: asker, asked: asked, item: item}
   end
@@ -142,7 +144,9 @@ defmodule OpsCenter.Planning.TicketQuestionTest do
       asked: asked,
       item: item
     } do
-      {:ok, other_item} = BacklogItem.create(%{number: "B-901", title: "Other"}, actor: asker)
+      {:ok, other_item} =
+        Factory.create_ticket(%{number: "B-901", title: "Other"}, actor: asker)
+
       {:ok, _} = ask(item, asker, asked)
       {:ok, _} = say(item, asker, "Any news?")
       {:ok, _} = say(other_item, asked)

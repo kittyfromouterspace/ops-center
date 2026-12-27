@@ -26,7 +26,9 @@ defmodule OpsCenter.Planning.BacklogClaimTest do
 
   defp open_item(number) do
     {:ok, item} =
-      BacklogItem.create(%{number: number, title: "t", impact: 3, complexity: 2}, actor: @admin)
+      OpsCenter.Factory.create_ticket(%{number: number, title: "t", impact: 3, complexity: 2},
+        actor: @admin
+      )
 
     item
   end

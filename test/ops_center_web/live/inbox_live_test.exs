@@ -64,7 +64,9 @@ defmodule OpsCenterWeb.InboxLiveTest do
 
   defp ticket!(number, title, slugs, actor) do
     {:ok, item} =
-      BacklogItem.create(%{number: number, title: title, project_slugs: slugs}, actor: actor)
+      Factory.create_ticket(%{number: number, title: title, project_slugs: slugs},
+        actor: actor
+      )
 
     item
   end

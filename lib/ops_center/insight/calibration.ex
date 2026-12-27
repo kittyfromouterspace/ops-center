@@ -30,6 +30,7 @@ defmodule OpsCenter.Insight.Calibration do
 
   alias OpsCenter.Insight.SituationDisposition
   alias OpsCenter.Planning.BacklogItem
+  alias OpsCenter.Planning.Missions
 
   require Ash.Query
   require Logger
@@ -73,6 +74,7 @@ defmodule OpsCenter.Insight.Calibration do
         "- #{factor}: true-μ #{s.true_mean} vs noise-μ #{s.noise_mean} (#{s.n})"
       end)
 
+    # --- the join ----------------------------------------------------------------
     recs =
       case r.recommendations do
         [] -> "_No recommendation this week._"
@@ -93,9 +95,8 @@ defmodule OpsCenter.Insight.Calibration do
     """
   end
 
-  # --- the join ----------------------------------------------------------------
-
   defp labeled_pairs(since) do
+    # --- precision per rule -------------------------------------------------------
     {:ok, dispositions} =
       SituationDisposition
       |> Ash.Query.filter(inserted_at >= ^since)
@@ -114,8 +115,6 @@ defmodule OpsCenter.Insight.Calibration do
       }
     end)
   end
-
-  # --- precision per rule -------------------------------------------------------
 
   defp rule_precision(labeled) do
     labeled
@@ -149,6 +148,8 @@ defmodule OpsCenter.Insight.Calibration do
         is_number(contribution) do
       contribution
     end
+
+    # --- recommendations ----------------------------------------------------------
   end
 
   defp stats(rows) do
@@ -167,8 +168,6 @@ defmodule OpsCenter.Insight.Calibration do
       precision_pct: if(judged > 0, do: "#{round(true_count / judged * 100)}%", else: "n/a")
     }
   end
-
-  # --- recommendations ----------------------------------------------------------
 
   defp recommendations(labeled) do
     rule_recs =
@@ -226,10 +225,17 @@ defmodule OpsCenter.Insight.Calibration do
         complexity: 2,
         family: @family,
         source: source,
+        # B-5431: the scorer is the platform's own business.
+        project_slugs: Missions.platform(),
         body:
           "## Recommendation\n#{rec.summary}\n\nFiled automatically by the weekly calibration (B-2483). Review with the owner: a weight change lands ONLY with a scorer_version bump and a still-green B-2621 replay benchmark. Never auto-applied."
       }
-      |> BacklogItem.create(authorize?: false)
+      |> then(
+        &BacklogItem.create(
+          &1,
+          [authorize?: false] ++ Missions.filing_opts(&1.project_slugs)
+        )
+      )
       |> case do
         {:ok, item} ->
           Logger.info("Calibration: filed #{item.number}: #{rec.trigger}")

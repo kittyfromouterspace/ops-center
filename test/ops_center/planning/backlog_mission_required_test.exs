@@ -182,12 +182,24 @@ defmodule OpsCenter.Planning.BacklogMissionRequiredTest do
       assert slugs(mission) == ["req-two"]
     end
 
-    test "with no platform mission and none named, the filing is refused", %{admin: admin} do
-      assert {:error, error} = run(AgentFindingFile, @finding, admin)
-      assert Exception.message(error) =~ "project_slugs"
+    test "with no platform mission and none named, the ticket is still filed, with no mission",
+         %{admin: admin} do
+      # A finding is never lost over this; the install is told in the log.
+      assert {:ok, %{"number" => finding}} = run(AgentFindingFile, @finding, admin)
+      assert slugs(finding) == []
 
-      assert {:error, error} = run(OptimizationMissionFile, @mission, admin)
-      assert Exception.message(error) =~ "project_slugs"
+      assert {:ok, %{"number" => mission}} = run(OptimizationMissionFile, @mission, admin)
+      assert slugs(mission) == []
+
+      # Naming only a slug that is no mission is the caller's error.
+      assert {:error, error} =
+               run(
+                 AgentFindingFile,
+                 Map.put(%{@finding | trigger_id: "x"}, :project_slugs, ["nope"]),
+                 admin
+               )
+
+      assert Exception.message(error) =~ "nope"
     end
   end
 

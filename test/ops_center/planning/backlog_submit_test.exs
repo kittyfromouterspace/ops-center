@@ -119,8 +119,10 @@ defmodule OpsCenter.Planning.BacklogSubmitTest do
     end
 
     test "the plain create stays admin only", %{member: member, staff: staff} do
-      assert {:error, %Forbidden{}} = BacklogItem.create(%{title: "t"}, actor: member)
-      assert {:error, %Forbidden{}} = BacklogItem.create(%{title: "t"}, actor: staff)
+      assert {:error, %Forbidden{}} =
+               Factory.create_ticket(%{title: "t"}, actor: member)
+
+      assert {:error, %Forbidden{}} = Factory.create_ticket(%{title: "t"}, actor: staff)
     end
   end
 
@@ -379,12 +381,14 @@ defmodule OpsCenter.Planning.BacklogSubmitTest do
       member: member
     } do
       {:ok, theirs} =
-        BacklogItem.create(%{number: "B-#{n}7", title: "t", project_slugs: [other.slug]},
+        Factory.create_ticket(
+          %{number: "B-#{n}7", title: "t", project_slugs: [other.slug]},
           actor: admin
         )
 
       {:ok, hidden} =
-        BacklogItem.create(%{number: "B-#{n}8", title: "t", project_slugs: [other.slug]},
+        Factory.create_ticket(
+          %{number: "B-#{n}8", title: "t", project_slugs: [other.slug]},
           actor: admin
         )
 

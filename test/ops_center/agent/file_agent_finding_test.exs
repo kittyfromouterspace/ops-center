@@ -27,7 +27,9 @@ defmodule OpsCenter.Agent.FileAgentFindingTest do
 
     # A pre-existing ticket so "next number" is a real max+1, not B-1.
     {:ok, seed} =
-      BacklogItem.create(%{number: "B-900", title: "Seed", status: :open}, authorize?: false)
+      Factory.create_ticket(%{number: "B-900", title: "Seed", status: :open},
+        authorize?: false
+      )
 
     %{agent: agent, admin: admin, seed: seed}
   end
@@ -152,7 +154,7 @@ defmodule OpsCenter.Agent.FileAgentFindingTest do
     # The same non-admin key is refused a DIRECT backlog create (the BacklogItem
     # write policy is admin-only)...
     assert {:error, _} =
-             BacklogItem.create(%{number: "B-999", title: "direct"}, actor: agent)
+             Factory.create_ticket(%{number: "B-999", title: "direct"}, actor: agent)
 
     # ...yet file_agent_finding succeeds for it, because the deterministic filing
     # runs the inner create privileged. The tool, not the key's role, is the gate.

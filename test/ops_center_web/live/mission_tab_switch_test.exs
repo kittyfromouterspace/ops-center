@@ -51,7 +51,7 @@ defmodule OpsCenterWeb.MissionTabSwitchTest do
 
   defp ticket!(%{slug: slug}, title) do
     {:ok, item} =
-      BacklogItem.create(
+      Factory.create_ticket(
         %{
           number: "B-#{System.unique_integer([:positive])}",
           title: title,

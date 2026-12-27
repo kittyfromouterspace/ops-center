@@ -21,7 +21,7 @@ defmodule OpsCenter.Jobs.FindingJanitorDbTest do
 
   defp finding!(number, source) do
     {:ok, item} =
-      BacklogItem.create(
+      OpsCenter.Factory.create_ticket(
         %{
           number: number,
           title: "finding #{number}",

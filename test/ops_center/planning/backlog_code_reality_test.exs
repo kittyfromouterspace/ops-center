@@ -24,7 +24,7 @@ defmodule OpsCenter.Planning.BacklogCodeRealityTest do
 
   defp create!(attrs) do
     {:ok, item} =
-      BacklogItem.create(
+      OpsCenter.Factory.create_ticket(
         Map.merge(
           %{
             number: "B-#{System.unique_integer([:positive])}",
@@ -78,7 +78,7 @@ defmodule OpsCenter.Planning.BacklogCodeRealityTest do
       backdated = DateTime.shift(DateTime.utc_now(), day: -365)
 
       assert {:error, %Ash.Error.Invalid{errors: errors}} =
-               BacklogItem.create(
+               OpsCenter.Factory.create_ticket(
                  %{
                    number: "B-#{System.unique_integer([:positive])}",
                    title: "t",

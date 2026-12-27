@@ -18,9 +18,8 @@ defmodule OpsCenter.Planning.BacklogMissionGroupFacetTest do
         attrs
       )
 
-    BacklogItem
-    |> Ash.Changeset.for_create(:create, params, authorize?: false)
-    |> Ash.create!()
+    {:ok, item} = Factory.create_ticket(params, authorize?: false)
+    item
   end
 
   defp search(args) do

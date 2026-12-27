@@ -12,13 +12,14 @@ defmodule OpsCenter.Planning.BacklogWriteGateTest do
 
   describe "role gate (enforced on the action)" do
     test "admin may create; user and mission_user are forbidden" do
-      assert {:ok, _item} = BacklogItem.create(%{number: "B-410", title: "t"}, actor: @admin)
+      assert {:ok, _item} =
+               OpsCenter.Factory.create_ticket(%{number: "B-410", title: "t"}, actor: @admin)
 
       assert {:error, %Forbidden{}} =
-               BacklogItem.create(%{number: "B-411", title: "t"}, actor: @user)
+               OpsCenter.Factory.create_ticket(%{number: "B-411", title: "t"}, actor: @user)
 
       assert {:error, %Forbidden{}} =
-               BacklogItem.create(%{number: "B-412", title: "t"}, actor: @mission)
+               OpsCenter.Factory.create_ticket(%{number: "B-412", title: "t"}, actor: @mission)
 
       # …but both non-admins may read it: it has no mission (B-5423, owner
       # decision 2026-12-27; backlog_read_scope_test has the other cases).
@@ -27,7 +28,7 @@ defmodule OpsCenter.Planning.BacklogWriteGateTest do
     end
 
     test "user may not update or ship an existing item" do
-      {:ok, item} = BacklogItem.create(%{number: "B-413", title: "t"}, actor: @admin)
+      {:ok, item} = OpsCenter.Factory.create_ticket(%{number: "B-413", title: "t"}, actor: @admin)
 
       assert {:error, %Forbidden{}} =
                BacklogItem.update(item, %{title: "x"}, actor: @user)
@@ -40,7 +41,7 @@ defmodule OpsCenter.Planning.BacklogWriteGateTest do
   describe "secret-redaction on write (B-291)" do
     test "rejects a body that looks like it carries a token" do
       assert {:error, %Invalid{}} =
-               BacklogItem.create(
+               OpsCenter.Factory.create_ticket(
                  %{number: "B-420", title: "t", body: "api_token=sk-live-abc123"},
                  actor: @admin
                )
@@ -50,12 +51,14 @@ defmodule OpsCenter.Planning.BacklogWriteGateTest do
       key = "-----BEGIN RSA PRIVATE KEY-----\nMIIE...\n-----END RSA PRIVATE KEY-----"
 
       assert {:error, %Invalid{}} =
-               BacklogItem.create(%{number: "B-421", title: "t", body: key}, actor: @admin)
+               OpsCenter.Factory.create_ticket(%{number: "B-421", title: "t", body: key},
+                 actor: @admin
+               )
     end
 
     test "ordinary prose mentioning a password is fine" do
       assert {:ok, _} =
-               BacklogItem.create(
+               OpsCenter.Factory.create_ticket(
                  %{
                    number: "B-422",
                    title: "DB password contains / chars — URL-encode it",

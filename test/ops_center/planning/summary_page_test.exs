@@ -18,7 +18,7 @@ defmodule OpsCenter.Planning.SummaryPageTest do
     |> Ash.run_action()
   end
 
-  defp file!(attrs), do: BacklogItem.create!(Map.merge(%{title: "t"}, attrs), actor: @admin)
+  defp file!(attrs), do: OpsCenter.Factory.create_ticket!(Map.merge(%{title: "t"}, attrs), actor: @admin)
 
   describe "the envelope" do
     setup do

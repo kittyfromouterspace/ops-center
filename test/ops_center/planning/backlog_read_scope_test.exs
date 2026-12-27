@@ -51,7 +51,7 @@ defmodule OpsCenter.Planning.BacklogReadScopeTest do
         number = "B-#{n}#{:erlang.phash2({scope, kind}, 9000) + 1000}"
 
         {:ok, item} =
-          BacklogItem.create(
+          Factory.create_ticket(
             Map.merge(
               %{number: number, title: "#{scope} #{kind} needle#{n}", project_slugs: slugs},
               Map.delete(attrs, :soak_until)

@@ -38,11 +38,14 @@ the slugs given, or that default.
 | `file_agent_finding` | new optional `project_slugs`; default the platform mission |
 | `propose_optimization_mission` | new optional `project_slugs`; default the platform mission |
 | incident review follow-ups | the platform mission (a follow-up carries incident detail; its `repo` field stays what names the code to change) |
+| every other caller of `file_agent_finding` inside the control plane (rollback watch, reboot and restart campaigns, release rollout, deferrals) | the platform mission, through that tool's default |
 | weekly scorer calibration | the platform mission |
 
-On an install with no `ops_center` project and no slug given, the filing is
-refused with the same message. A finding about the fleet must not default to
-"readable by every mission user".
+On an install with no `ops_center` project and no slug given, the ticket is
+still filed, with no mission, and a warning is logged
+(`Missions.filing_opts/1`): a finding or a follow-up must not be lost over
+this rule. Only code inside the control plane can do that; a tool or a form
+cannot.
 
 ## Tests first
 

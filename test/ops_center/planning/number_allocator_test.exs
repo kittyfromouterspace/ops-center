@@ -18,7 +18,7 @@ defmodule OpsCenter.Planning.NumberAllocatorTest do
   # `DataCase.setup_sandbox/1` resets it per sync test, so every test below reads
   # as if the queue were empty.
 
-  defp file!(attrs), do: BacklogItem.create!(Map.merge(%{title: "t"}, attrs), actor: @admin)
+  defp file!(attrs), do: OpsCenter.Factory.create_ticket!(Map.merge(%{title: "t"}, attrs), actor: @admin)
 
   # The repo's connection settings with the sandbox pool stripped, for the one
   # test that genuinely needs a second session.

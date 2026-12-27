@@ -255,9 +255,13 @@ defmodule OpsCenterWeb.BacklogLive do
           class="input input-sm input-bordered"
         />
         <input name="item[family]" placeholder="family (epic)" class="input input-sm input-bordered" />
+        <%!-- B-5431: a new ticket names at least one mission --%>
         <input
           name="item[project_slugs]"
-          placeholder="projects (comma-sep slugs)"
+          placeholder="missions (slugs, comma-separated)"
+          aria-label="Missions this ticket is about: one slug or several, separated by commas"
+          title="Required. One mission slug, or several separated by commas."
+          required
           class="input input-sm input-bordered col-span-2 md:col-span-2"
         />
         <button class="btn btn-sm btn-primary" type="submit">File</button>

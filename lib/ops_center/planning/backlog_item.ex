@@ -71,6 +71,7 @@ defmodule OpsCenter.Planning.BacklogItem do
   alias OpsCenter.Planning.SummaryPage
   alias OpsCenter.Planning.Validations.AskablePerson
   alias OpsCenter.Planning.Validations.NoSecrets
+  alias OpsCenter.Planning.Validations.RequireMission
 
   # B-835: `:soak` is DEPLOYED AND OBSERVING, NOT YET TRUSTED — a live status,
   # because the ticket still owes the decision at the end of the window.
@@ -555,8 +556,13 @@ defmodule OpsCenter.Planning.BacklogItem do
       # to guess could not see the real maximum (see NumberAllocator).
       allow_nil_input [:number]
 
-      argument :project_slugs, {:array, :string}
+      argument :project_slugs, {:array, :string} do
+        description "Required: the slug of each mission this ticket is about, at least one. A ticket with no mission would be readable by every signed-in user."
+      end
+
       validate NoSecrets
+      # B-5431: a new ticket names a mission. Existing tickets are untouched.
+      validate {RequireMission, on: :create}
 
       # B-5396: a number typed by a person must be a ticket number. The
       # import path (:upsert) is left as it is.
@@ -634,8 +640,12 @@ defmodule OpsCenter.Planning.BacklogItem do
         :soak_rule
       ]
 
-      argument :project_slugs, {:array, :string}
+      argument :project_slugs, {:array, :string} do
+        description "Replaces the ticket's missions. Leave it out to keep them. A ticket that has a mission keeps at least one."
+      end
+
       validate NoSecrets
+      validate {RequireMission, on: :update}
       validate {ValidateSoakWindow, []}
       change StampCodeReality
       change ManageProjectMembership

@@ -78,7 +78,7 @@ defmodule OpsCenter.Planning do
     # the action, not tool-list omission.
     tool :create_backlog_item, BacklogItem, :create,
       description: """
-      File a new backlog ticket (admin only). Provide title, impact/complexity (1-5), optional family + project_slugs.
+      File a new backlog ticket (admin only). Provide title, impact/complexity (1-5), project_slugs (REQUIRED: the slug of each mission the ticket is about, at least one, several allowed; a ticket with no mission is refused because it would be readable by every signed-in user) and optionally family.
 
       LEAVE `number` OUT and the server allocates the next B-NNN and returns it. Do not try to work out the next number yourself — `list_backlog` is leverage-sorted and paginated, so the highest number is usually not in it, and guessing either collides with an existing ticket or silently fills a historical gap. Pass `number` explicitly only when you are deliberately choosing one (an import or a backfill).
 

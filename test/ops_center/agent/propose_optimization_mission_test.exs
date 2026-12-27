@@ -32,7 +32,9 @@ defmodule OpsCenter.Agent.ProposeOptimizationMissionTest do
 
     # A pre-existing ticket so "next number" is a real max+1, not B-1.
     {:ok, seed} =
-      BacklogItem.create(%{number: "B-900", title: "Seed", status: :open}, authorize?: false)
+      Factory.create_ticket(%{number: "B-900", title: "Seed", status: :open},
+        authorize?: false
+      )
 
     %{agent: agent, admin: admin, seed: seed}
   end

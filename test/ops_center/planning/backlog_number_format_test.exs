@@ -10,7 +10,7 @@ defmodule OpsCenter.Planning.BacklogNumberFormatTest do
 
   @admin %{platform_role: :admin, id: "11111111-1111-1111-1111-111111111111"}
 
-  defp file(attrs), do: BacklogItem.create(Map.merge(%{title: "t"}, attrs), actor: @admin)
+  defp file(attrs), do: OpsCenter.Factory.create_ticket(Map.merge(%{title: "t"}, attrs), actor: @admin)
 
   test "refuses a number that is not B-<digits>" do
     for number <- ["not-a-number", "B-", "B-12a", "b-12", "12", "B-1 2", "OC-7"] do

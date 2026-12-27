@@ -12,7 +12,7 @@ defmodule OpsCenter.Planning.BacklogMcpToolsTest do
       OpsCenter.Factory.create!(:project, %{slug: "example_app"})
 
       {:ok, _} =
-        BacklogItem.create(
+        OpsCenter.Factory.create_ticket(
           %{
             number: "B-700",
             title: "Reconciler convergence",
@@ -24,7 +24,7 @@ defmodule OpsCenter.Planning.BacklogMcpToolsTest do
         )
 
       {:ok, _} =
-        BacklogItem.create(
+        OpsCenter.Factory.create_ticket(
           %{
             number: "B-701",
             title: "Meili sharded serving",
@@ -86,7 +86,7 @@ defmodule OpsCenter.Planning.BacklogMcpToolsTest do
 
   describe "read policy" do
     test "a user-role actor may run the search action" do
-      {:ok, _} = BacklogItem.create(%{number: "B-702", title: "x"}, actor: @admin)
+      {:ok, _} = OpsCenter.Factory.create_ticket(%{number: "B-702", title: "x"}, actor: @admin)
       assert {:ok, _} = BacklogItem.search(%{query: "x"}, actor: %{platform_role: :user})
     end
   end

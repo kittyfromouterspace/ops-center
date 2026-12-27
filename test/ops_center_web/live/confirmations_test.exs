@@ -143,7 +143,7 @@ defmodule OpsCenterWeb.ConfirmationsTest do
       number = "B-#{90_000 + System.unique_integer([:positive])}"
 
       {:ok, _} =
-        BacklogItem.create(
+        Factory.create_ticket(
           %{number: number, title: "Confirm me", impact: 1, complexity: 1, status: status},
           authorize?: false
         )

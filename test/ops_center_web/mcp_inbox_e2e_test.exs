@@ -37,12 +37,14 @@ defmodule OpsCenterWeb.McpInboxE2ETest do
     end
 
     {:ok, _} =
-      BacklogItem.create(%{number: "B-7001", title: "mine one", project_slugs: [mine.slug]},
+      Factory.create_ticket(
+        %{number: "B-7001", title: "mine one", project_slugs: [mine.slug]},
         actor: admin
       )
 
     {:ok, _} =
-      BacklogItem.create(%{number: "B-7002", title: "other one", project_slugs: [other.slug]},
+      Factory.create_ticket(
+        %{number: "B-7002", title: "other one", project_slugs: [other.slug]},
         actor: admin
       )
 

@@ -14,7 +14,7 @@ defmodule OpsCenter.Planning.BacklogCommentsTest do
     author = OpsCenter.Factory.create!(:admin, %{email: "tobi@example.com"})
 
     {:ok, item} =
-      BacklogItem.create(
+      OpsCenter.Factory.create_ticket(
         %{number: "B-799", title: "Read comments back", impact: 4, complexity: 2},
         actor: author
       )
