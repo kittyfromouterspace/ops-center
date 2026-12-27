@@ -44,12 +44,22 @@ No database migrations. The Elixir libraries stay at v1.1.0.
   It needs a builder from v1.1.10 or later: an older builder ignores
   `verify_tag`, and the channel refuses its builds as unverified.
 
-## Next release: questions on tickets (B-78)
+## v1.1.46
 
-- An admin can write a comment on the ticket page and ask another admin for an
-  answer. The question shows under "Waiting for you" on their Backlog page and
-  in Needs you on Mission Control until they reply on the ticket page. No
-  migration, nothing to set. API: `needs_you` gains `questions`.
+Upgrade core, ops-center-host and ops-center-builder together (the release
+channel does this). No database migrations. Host and builder change only
+their version.
+
+- **Questions on tickets (B-78).** An admin can write a comment on the ticket
+  page and ask another admin for an answer. The question shows under "Waiting
+  for you" on their Backlog page and in Needs you on Mission Control until
+  they reply on the ticket page. Nothing to set. API: `needs_you` gains
+  `questions`.
+- **Mission users read only their own missions' tickets (B-5423).** Until now
+  a mission user could read the whole backlog over MCP, with its activity and
+  claims. They now read only tickets linked to a mission they are a member
+  of, and a ticket with no mission is not readable by them. Staff, and keys
+  flagged `agent_principal`, still read everything.
 
 ## v1.1.45
 
