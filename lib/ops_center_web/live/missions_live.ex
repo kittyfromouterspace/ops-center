@@ -34,7 +34,8 @@ defmodule OpsCenterWeb.MissionsLive do
       assign(socket,
         page_title: "Missions",
         expanded_groups: MapSet.new(),
-        admin?: socket.assigns.current_user.platform_role == :admin,
+        # B-5398: one predicate decides who may run an action.
+        admin?: can?(socket.assigns.current_user, :admin),
         show_form: false,
         mission_form: to_form(@new_mission, as: :mission),
         mission_error: nil,
