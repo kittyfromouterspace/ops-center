@@ -328,4 +328,4 @@ Admins can comment on a ticket page (`/backlog/B-NNN`) and choose one other acti
 - A comment over MCP does not count as the answer: an agent uses its owner's key, so its comments carry the owner's name.
 - No email is sent.
 
-**Privacy:** comments are readable by everyone who can see tickets, agents included, are kept with the ticket, and are copied to the connected ticket tracker. Text that looks like a secret is refused, but the check only knows common patterns.
+**Privacy:** comments are readable by everyone who can see tickets, agents included, are kept with the ticket, and are copied to the connected ticket tracker. A Jira copy also carries the e-mail addresses of the writer and the person asked. Text that looks like a secret is refused, but the check only knows common patterns.

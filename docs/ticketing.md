@@ -54,8 +54,11 @@ TICKET_GITHUB_REPOS='{"my-app":"your-org/my-app"}'
   strips OpsCenter's own `OpsCenter B-NNN` footer from the body and does
   not enqueue an outbound push, so a refresh can't echo or grow the
   footer (B-32).
-- **Comments are copied without their author**, and replies written in the
-  tracker do not come back. Who a comment asks (B-78) stays local too.
+- **A Jira copy of a comment names its writer** and, for a question (B-78),
+  the person asked, by e-mail address (B-83): Jira itself shows the account of
+  the API token as the author of every copy. GitHub copies carry no names,
+  because the issue can be public. Replies written in the tracker do not come
+  back.
 - **Claims and assignment stay local.** Advisory leases and the assignee
   are OpsCenter-internal in every provider mode; mirroring the assignee to
   the tracker is a later ticket.

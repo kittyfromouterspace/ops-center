@@ -444,7 +444,10 @@ defmodule OpsCenter.TicketingTest do
       assert copied_text(item) == "#{item.number} via OpsCenter:\n\nImported."
     end
 
-    test "a GitHub copy carries no address, because the issue can be public", %{alice: alice, bob: bob} do
+    test "a GitHub copy carries no address, because the issue can be public", %{
+      alice: alice,
+      bob: bob
+    } do
       Application.put_env(:ops_center, :ticket_provider, :github)
       Application.put_env(:ops_center, :ticketing_github_token, "test-token")
       Application.put_env(:ops_center, :ticketing_github_repos, %{"demo" => "acme/widgets"})

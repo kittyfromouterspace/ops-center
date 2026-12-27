@@ -44,6 +44,13 @@ No database migrations. The Elixir libraries stay at v1.1.0.
   It needs a builder from v1.1.10 or later: an older builder ignores
   `verify_tag`, and the channel refuses its builds as unverified.
 
+## Next release: names in Jira copies (B-83)
+
+- A comment copied to Jira now starts with the e-mail address of its writer
+  and, for a question, of the person asked. Everyone who can read the Jira
+  project sees them. GitHub copies carry no names. No migration, nothing to
+  set.
+
 ## v1.1.46
 
 Upgrade core, ops-center-host and ops-center-builder together (the release

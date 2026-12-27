@@ -16,6 +16,7 @@ defmodule OpsCenter.Planning.TicketSyncWorker do
     max_attempts: 5,
     unique: [period: 60, states: [:available, :scheduled, :executing, :retryable, :suspended]]
 
+  alias OpsCenter.Accounts.User
   alias OpsCenter.Planning.BacklogActivity
   alias OpsCenter.Planning.BacklogItem
   alias OpsCenter.Ticketing.Sync
@@ -40,16 +41,31 @@ defmodule OpsCenter.Planning.TicketSyncWorker do
   def perform(%Oban.Job{}), do: :ok
 
   defp do_comment(item, activity_id) do
-    case Ash.get(BacklogActivity, activity_id, authorize?: false) do
-      {:ok, activity} -> Sync.perform_comment(item, activity_to_map(activity))
+    case Ash.get(BacklogActivity, activity_id, load: [:actor_email], authorize?: false) do
+      {:ok, activity} -> push_comment(item, activity)
       {:error, _} -> :ok
     end
   end
 
-  defp activity_to_map(activity) do
-    %{
-      summary: activity.summary,
-      action: activity.action
-    }
+  defp push_comment(item, activity) do
+    with {:ok, asked_email} <- email_of(activity.metadata["asked_user_id"]) do
+      Sync.perform_comment(item, %{
+        summary: activity.summary,
+        action: activity.action,
+        from: activity.actor_email,
+        asked: asked_email
+      })
+    end
+  end
+
+  # B-83. An account that is gone is nil; a failed read is an error, so the job
+  # retries instead of copying a question that names nobody.
+  defp email_of(nil), do: {:ok, nil}
+
+  defp email_of(user_id) do
+    # authz: sync worker, no caller; the address was already shown on the ticket page
+    with {:ok, user} <- Ash.get(User, user_id, authorize?: false, not_found_error?: false) do
+      {:ok, user && user.email}
+    end
   end
 end
