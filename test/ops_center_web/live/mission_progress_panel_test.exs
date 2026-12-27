@@ -20,7 +20,7 @@ defmodule OpsCenterWeb.MissionProgressPanelTest do
   defp backlog_item(%Project{slug: slug}, number, attrs) do
     defaults = %{number: number, title: "Ticket #{number}", status: :open, project_slugs: [slug]}
 
-    {:ok, item} = BacklogItem.create(Map.merge(defaults, attrs), authorize?: false)
+    {:ok, item} = Factory.create_ticket(Map.merge(defaults, attrs), authorize?: false)
     item
   end
 

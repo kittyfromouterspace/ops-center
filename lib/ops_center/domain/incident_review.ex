@@ -57,6 +57,7 @@ defmodule OpsCenter.Domain.IncidentReview do
   alias OpsCenter.Domain.Incident
   alias OpsCenter.Incidents
   alias OpsCenter.Planning.BacklogItem
+  alias OpsCenter.Planning.Missions
 
   require Ash.Query
 
@@ -799,10 +800,16 @@ defmodule OpsCenter.Domain.IncidentReview do
           source: source,
           repo: follow_up.repo,
           complexity: follow_up.complexity,
-          impact: follow_up.impact
+          impact: follow_up.impact,
+          # B-5431: a follow-up carries incident detail, so it is filed under
+          # the platform's own mission (admins and staff); `repo` stays what
+          # names the code to change.
+          project_slugs: Missions.platform()
         }
 
-        case BacklogItem.create(attrs, actor: actor, authorize?: false) do
+        opts = [actor: actor, authorize?: false] ++ Missions.filing_opts(attrs.project_slugs)
+
+        case BacklogItem.create(attrs, opts) do
           {:ok, item} ->
             {:ok, filed_map(item.number, follow_up, false, false)}
 

@@ -26,7 +26,7 @@ defmodule OpsCenter.MissionProgressTest do
 
   defp ticket(%Project{slug: slug}, title, attrs \\ %{}) do
     defaults = %{title: title, status: :open, project_slugs: [slug]}
-    BacklogItem.create(Map.merge(defaults, attrs), authorize?: false)
+    Factory.create_ticket(Map.merge(defaults, attrs), authorize?: false)
   end
 
   defp ship!(item) do

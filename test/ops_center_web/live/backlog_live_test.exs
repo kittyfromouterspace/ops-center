@@ -7,15 +7,21 @@ defmodule OpsCenterWeb.BacklogLiveTest do
   alias OpsCenter.Factory
   alias OpsCenter.Planning.BacklogItem
 
+  # B-5431: a new ticket names a mission.
+  setup do
+    Factory.create!(:project, %{slug: "fixture-m"})
+    :ok
+  end
+
   defp seed do
     {:ok, _} =
-      BacklogItem.create(
+      Factory.create_ticket(
         %{number: "B-500", title: "Reconciler shadow", impact: 5, complexity: 2, status: :open},
         authorize?: false
       )
 
     {:ok, _} =
-      BacklogItem.create(
+      Factory.create_ticket(
         %{
           number: "B-501",
           title: "Old meili approach",
@@ -79,6 +85,7 @@ defmodule OpsCenterWeb.BacklogLiveTest do
       view
       |> form(~s(form[phx-submit="create"]), %{
         "item" => %{
+          "project_slugs" => "fixture-m",
           "number" => "B-510",
           "title" => "Fresh ticket",
           "impact" => "4",
@@ -99,7 +106,11 @@ defmodule OpsCenterWeb.BacklogLiveTest do
 
       view
       |> form("#new-ticket-form", %{
-        "item" => %{"number" => "not-a-number", "title" => "Bad number"}
+        "item" => %{
+          "number" => "not-a-number",
+          "title" => "Bad number",
+          "project_slugs" => "fixture-m"
+        }
       })
       |> render_submit()
 
@@ -115,7 +126,11 @@ defmodule OpsCenterWeb.BacklogLiveTest do
 
       view
       |> form("#new-ticket-form", %{
-        "item" => %{"number" => "", "title" => "Numbered by the server"}
+        "item" => %{
+          "number" => "",
+          "title" => "Numbered by the server",
+          "project_slugs" => "fixture-m"
+        }
       })
       |> render_submit()
 

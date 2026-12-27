@@ -10,6 +10,9 @@ defmodule OpsCenter.Factory do
   # Build helpers -- return plain maps suitable for Ash action params
   # ---------------------------------------------------------------------------
 
+  alias OpsCenter.Domain.Project
+  alias OpsCenter.Planning.BacklogItem
+
   def build(type, attrs \\ %{})
 
   def build(:user, attrs) do
@@ -92,6 +95,9 @@ defmodule OpsCenter.Factory do
     Map.merge(default, Map.new(attrs))
   end
 
+  # ---------------------------------------------------------------------------
+  # Create helpers -- persist through Ash actions
+  # ---------------------------------------------------------------------------
   def build(:server_network_pool, attrs) do
     default = %{
       base_ip: "172.20.1.8",
@@ -101,10 +107,6 @@ defmodule OpsCenter.Factory do
 
     Map.merge(default, Map.new(attrs))
   end
-
-  # ---------------------------------------------------------------------------
-  # Create helpers -- persist through Ash actions
-  # ---------------------------------------------------------------------------
 
   @doc """
   Create a resource record via Ash, bypassing authorization.
@@ -187,10 +189,51 @@ defmodule OpsCenter.Factory do
     create!(:user, Map.merge(%{platform_role: :admin}, Map.new(attrs)))
   end
 
+  @doc """
+  B-5431: a ticket fixture. `BacklogItem.create/2` with the same arguments,
+  for a test that does not care about the mission.
+
+  With `project_slugs` it is a plain create. Without, the ticket ends up with
+  no mission, like a ticket filed before a mission became required: it is
+  created under a fixture mission and the link is removed again.
+  """
+  def create_ticket(attrs, opts \\ []) do
+    attrs = Map.new(attrs)
+
+    if Enum.any?(List.wrap(attrs[:project_slugs]), &(&1 not in [nil, ""])) do
+      BacklogItem.create(attrs, opts)
+    else
+      slug = fixture_mission_slug()
+
+      with {:ok, item} <-
+             BacklogItem.create(Map.put(attrs, :project_slugs, [slug]), opts) do
+        import Ecto.Query, only: [from: 2]
+
+        OpsCenter.Repo.delete_all(from(l in OpsCenter.Planning.BacklogItemProject, where: l.backlog_item_id == ^item.id))
+
+        {:ok, item}
+      end
+    end
+  end
+
+  @doc "`create_ticket/2`, raising on an error."
+  def create_ticket!(attrs, opts \\ []) do
+    case create_ticket(attrs, opts) do
+      {:ok, item} -> item
+      {:error, error} -> raise Ash.Error.to_error_class(error)
+    end
+  end
+
+  # A slug of its own per ticket: one shared slug would make concurrent
+  # tests wait on each other's unique-index lock.
+  defp fixture_mission_slug do
+    create!(:project, %{slug: "fixture-mission-#{System.unique_integer([:positive])}"}).slug
+  end
+
   def create!(:project, attrs) do
     params = build(:project, attrs)
 
-    OpsCenter.Domain.Project
+    Project
     |> Ash.Changeset.for_create(:create, params, authorize?: false)
     |> Ash.create!()
   end

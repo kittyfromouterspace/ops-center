@@ -42,6 +42,7 @@ defmodule OpsCenter.Domain.OptimizationMissionFile do
     authorizers: [Ash.Policy.Authorizer]
 
   alias OpsCenter.Planning.BacklogItem
+  alias OpsCenter.Planning.Missions
   alias OpsCenter.Planning.NumberAllocator
 
   require Ash.Query
@@ -148,6 +149,12 @@ defmodule OpsCenter.Domain.OptimizationMissionFile do
         description "Optional explicit complexity 1-5 (default 3)."
       end
 
+      argument :project_slugs, {:array, :string} do
+        allow_nil? true
+
+        description "Optional: the slug of each mission this is about. Members of those missions can read the ticket. Left out, it is filed under the platform's own mission (ops_center), which only platform admins and staff read."
+      end
+
       run fn input, context ->
         do_file(input.arguments, context.actor)
       end
@@ -179,8 +186,14 @@ defmodule OpsCenter.Domain.OptimizationMissionFile do
     end
   end
 
+  # B-5431: a ticket names a mission; with none named this is the platform's.
+  # On an install without that mission the ticket is still filed (see
+  # Missions.filing_opts/1): a finding is never lost over this.
   defp create_new(args, actor, source) do
-    attrs = base_attrs(args, source)
+    attrs =
+      args
+      |> base_attrs(source)
+      |> Map.put(:project_slugs, Missions.for_filing(args[:project_slugs]))
 
     case create_with_number(attrs, actor, @max_number_attempts) do
       {:ok, item} -> {:ok, result(item, false)}
@@ -196,7 +209,10 @@ defmodule OpsCenter.Domain.OptimizationMissionFile do
   defp create_with_number(attrs, actor, attempts) when attempts > 0 do
     attrs = Map.put(attrs, :number, NumberAllocator.next_number())
 
-    case BacklogItem.create(attrs, actor: actor, authorize?: false) do
+    case BacklogItem.create(
+           attrs,
+           [actor: actor, authorize?: false] ++ Missions.filing_opts(attrs.project_slugs)
+         ) do
       {:ok, item} ->
         {:ok, item}
 

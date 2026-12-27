@@ -17,7 +17,8 @@ defmodule OpsCenter.Planning.BacklogProjectMembershipTest do
 
   test "links a ticket to a single product by slug" do
     {:ok, item} =
-      BacklogItem.create(%{number: "B-600", title: "t", project_slugs: ["example_app"]},
+      Factory.create_ticket(
+        %{number: "B-600", title: "t", project_slugs: ["example_app"]},
         authorize?: false
       )
 
@@ -26,7 +27,7 @@ defmodule OpsCenter.Planning.BacklogProjectMembershipTest do
 
   test "a cross-project ticket carries multiple links" do
     {:ok, item} =
-      BacklogItem.create(
+      Factory.create_ticket(
         %{number: "B-601", title: "epic", project_slugs: ["example_app", "ops_center"]},
         authorize?: false
       )
@@ -36,7 +37,7 @@ defmodule OpsCenter.Planning.BacklogProjectMembershipTest do
 
   test "an unknown slug is a graceful no-op (no link, no error)" do
     {:ok, item} =
-      BacklogItem.create(
+      Factory.create_ticket(
         %{number: "B-602", title: "t", project_slugs: ["example_app", "does-not-exist"]},
         authorize?: false
       )
@@ -46,7 +47,8 @@ defmodule OpsCenter.Planning.BacklogProjectMembershipTest do
 
   test "update without project_slugs leaves membership untouched" do
     {:ok, item} =
-      BacklogItem.create(%{number: "B-603", title: "t", project_slugs: ["example_app"]},
+      Factory.create_ticket(
+        %{number: "B-603", title: "t", project_slugs: ["example_app"]},
         authorize?: false
       )
 
@@ -58,7 +60,8 @@ defmodule OpsCenter.Planning.BacklogProjectMembershipTest do
 
   test "update with project_slugs replaces membership" do
     {:ok, item} =
-      BacklogItem.create(%{number: "B-604", title: "t", project_slugs: ["example_app"]},
+      Factory.create_ticket(
+        %{number: "B-604", title: "t", project_slugs: ["example_app"]},
         authorize?: false
       )
 
@@ -71,13 +74,13 @@ defmodule OpsCenter.Planning.BacklogProjectMembershipTest do
   describe "by_project + search filter on membership" do
     setup do
       {:ok, _} =
-        BacklogItem.create(
+        Factory.create_ticket(
           %{number: "B-610", title: "mm ticket", project_slugs: ["example_app"]},
           authorize?: false
         )
 
       {:ok, _} =
-        BacklogItem.create(
+        Factory.create_ticket(
           %{number: "B-611", title: "oc ticket", project_slugs: ["ops_center"]},
           authorize?: false
         )
@@ -98,7 +101,7 @@ defmodule OpsCenter.Planning.BacklogProjectMembershipTest do
 
   test "family facet (renamed from project) filters search" do
     {:ok, _} =
-      BacklogItem.create(%{number: "B-620", title: "t", family: "planning-store"},
+      Factory.create_ticket(%{number: "B-620", title: "t", family: "planning-store"},
         authorize?: false
       )
 

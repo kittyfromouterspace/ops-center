@@ -35,19 +35,19 @@ defmodule OpsCenter.Planning.BacklogItemTest do
   describe "active/history queries" do
     setup do
       {:ok, _} =
-        BacklogItem.create(
+        OpsCenter.Factory.create_ticket(
           %{number: "B-900", title: "open hi", impact: 5, complexity: 2, status: :open},
           authorize?: false
         )
 
       {:ok, _} =
-        BacklogItem.create(
+        OpsCenter.Factory.create_ticket(
           %{number: "B-901", title: "open lo", impact: 3, complexity: 4, status: :open},
           authorize?: false
         )
 
       {:ok, _} =
-        BacklogItem.create(
+        OpsCenter.Factory.create_ticket(
           %{number: "B-902", title: "shipped", impact: 4, complexity: 1, status: :shipped},
           authorize?: false
         )
@@ -81,7 +81,7 @@ defmodule OpsCenter.Planning.BacklogItemTest do
       user = %{platform_role: :user}
 
       assert {:ok, item} =
-               BacklogItem.create(%{number: "B-950", title: "t"}, actor: admin)
+               OpsCenter.Factory.create_ticket(%{number: "B-950", title: "t"}, actor: admin)
 
       assert {:ok, _} = BacklogItem.by_number("B-950", actor: user)
       assert {:error, _} = BacklogItem.update(item, %{title: "nope"}, actor: user)

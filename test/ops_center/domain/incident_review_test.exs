@@ -592,7 +592,7 @@ defmodule OpsCenter.Domain.IncidentReviewTest do
 
     test "a superseded ticket cannot be cited as an existing follow-up" do
       assert {:ok, existing} =
-               BacklogItem.create(
+               Factory.create_ticket(
                  %{number: "B-8102", title: "Old approach", family: "ops_incident_test"},
                  authorize?: false
                )
@@ -613,7 +613,7 @@ defmodule OpsCenter.Domain.IncidentReviewTest do
 
     test "citing an existing ticket does not require a repo even for code_fix" do
       assert {:ok, _existing} =
-               BacklogItem.create(
+               Factory.create_ticket(
                  %{number: "B-8104", title: "Do the thing", family: "ops_incident_test"},
                  authorize?: false
                )
@@ -675,7 +675,7 @@ defmodule OpsCenter.Domain.IncidentReviewTest do
 
     test "cites an existing open ticket instead of filing a duplicate" do
       assert {:ok, _existing} =
-               BacklogItem.create(
+               Factory.create_ticket(
                  %{number: "B-8101", title: "Retire the rule", family: "ops_incident_test"},
                  authorize?: false
                )

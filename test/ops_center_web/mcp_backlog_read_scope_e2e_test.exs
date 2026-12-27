@@ -32,7 +32,7 @@ defmodule OpsCenterWeb.McpBacklogReadScopeE2ETest do
           {"B-9006", "mine shipped scopeword", [mine.slug], :shipped}
         ] do
       {:ok, item} =
-        BacklogItem.create(
+        Factory.create_ticket(
           %{number: number, title: title, status: status, project_slugs: slugs},
           actor: admin
         )

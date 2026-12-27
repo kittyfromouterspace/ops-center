@@ -164,6 +164,27 @@ in any open status.
 A question asked on a comment (B-78, "waiting for me" on the Backlog page)
 is a different thing from an assignment and is stored separately.
 
+## A mission is required (B-5431)
+
+A new ticket names at least one mission (`project_slugs`); several are
+allowed. `create_backlog_item` and the form on the Backlog page refuse a
+ticket with none, and the error names the field. The reason is the read
+rule above: a ticket with no mission is readable by every signed-in user and
+key, so the mission is what keeps a ticket to its members.
+
+- A slug that names no mission is ignored beside one that does; if none of
+  the slugs given exists, the ticket is refused.
+- Tickets filed before this rule are untouched and stay editable. An update
+  cannot take the last mission off a ticket that has one.
+- The control plane's own filers (`file_agent_finding`,
+  `propose_optimization_mission`, incident review follow-ups, the weekly
+  scorer calibration) file under the platform's own mission, the `ops_center`
+  system project, which platform admins and staff read. The two tools take
+  an optional `project_slugs` to name other missions instead. On an install
+  with no `ops_center` project these tickets are still filed, with no
+  mission, and a warning is logged.
+- The import action (`upsert`) is unchanged.
+
 ## Sending a ticket
 
 A member of a mission can send a ticket to it (B-5423, action `submit`).

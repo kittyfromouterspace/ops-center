@@ -13,7 +13,9 @@ defmodule OpsCenterWeb.TicketQuestionLiveTest do
     asked = Factory.create!(:admin, %{email: "asked@example.com"})
 
     {:ok, item} =
-      BacklogItem.create(%{number: "B-900", title: "Second release key"}, actor: asker)
+      Factory.create_ticket(%{number: "B-900", title: "Second release key"},
+        actor: asker
+      )
 
     %{asker: asker, asked: asked, item: item}
   end

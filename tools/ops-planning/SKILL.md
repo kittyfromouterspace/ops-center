@@ -61,7 +61,8 @@ Inbox (any valid key; the ticket decides who may do what):
 
 Write (admin key only — a `user`/`mission_user` key gets a permission error).
 **All of these take the ticket's `number` (B-NNN), not its UUID:**
-- `create_backlog_item` — file a ticket. **Omit `number`** and the server
+- `create_backlog_item` — file a ticket. **`project_slugs` is required**: the
+  slug of each mission the ticket is about, at least one. **Omit `number`** and the server
   allocates the next one and returns it
 - `update_backlog_item` — edit fields
 - `ship_backlog_item` — mark shipped (requires a narrative `summary`)
@@ -87,9 +88,12 @@ Write (admin key only — a `user`/`mission_user` key gets a permission error).
   you are deliberately choosing one (an import or a backfill).
 - **Scores:** impact `I=1..5`, complexity `C=1..5`. Be honest; `I=5` is reserved
   for active/imminent production risk or closing a recurring incident class.
-- **Project membership:** tag the ticket with the fleet product(s) it concerns
-  (`project_slugs`, e.g. `["example_app"]` or `["ops_center","example_app"]` for
-  cross-project). This is what scopes per-project views and memory.
+- **Mission (required):** `project_slugs` is required on `create_backlog_item`:
+  the mission(s) the ticket concerns, e.g. `["example_app"]`, or
+  `["ops_center","example_app"]` for a cross-cutting ticket. A ticket with no
+  mission is refused, because it would be readable by every signed-in user;
+  the mission is what keeps a ticket to its members. It also scopes
+  per-project views and memory. Tickets filed before this rule keep working.
 - **Family:** the epic/scoping-project slug (e.g. `meili-sharded-serving`), if
   it belongs to one.
 - **Shipping:** `ship_backlog_item` requires a `summary` — the shipped-log

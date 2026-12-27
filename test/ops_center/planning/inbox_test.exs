@@ -28,7 +28,7 @@ defmodule OpsCenter.Planning.InboxTest do
 
     make = fn suffix, slugs ->
       {:ok, item} =
-        BacklogItem.create(
+        Factory.create_ticket(
           %{number: "B-#{n}#{suffix}", title: "ticket #{suffix}", project_slugs: slugs},
           actor: admin
         )
