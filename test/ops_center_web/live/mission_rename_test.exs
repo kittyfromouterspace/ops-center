@@ -68,7 +68,7 @@ defmodule OpsCenterWeb.MissionRenameTest do
     open_form(view)
 
     html = submit(view, p, %{"name" => String.duplicate("x", Project.name_max_length() + 1)})
-    assert html =~ "FAILED TO UPDATE CONFIG"
+    assert html =~ "Settings not saved"
     assert html =~ "at most #{Project.name_max_length()}"
     assert Project.get!(p.id, authorize?: false).name == "Example App"
   end
