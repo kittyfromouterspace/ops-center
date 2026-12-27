@@ -1,7 +1,18 @@
 # B-5404: Mission Control and Drift density (landing page vs drill-downs)
 
-Status: **proposal, waiting for owner review.** Nothing is implemented until
-the keep/move lists below are approved or amended.
+Status: **approved 2026-12-26.** The owner accepted all four
+recommendations: situations are anchors on Alerts › Situations (no detail
+route yet); the page names Alerts, Activity, Platform health and Audit;
+Mission Control keeps the Fleet block; labelling situations stays admin-only.
+
+Done in two steps. **Step 1** (this branch): Alerts › Situations, Activity,
+and the slimmer Mission Control. **Step 2**, after B-5396 (which rewrites
+much of `drift_live.ex`) is on main: Drift, Platform health and Audit, and
+the list filters the Needs you links point at on those pages
+(`/drift?filter=paused`, `/audit?filter=failed`,
+`/incidents?filter=unreviewed`, `/alerts?tab=alerts&filter=ack-expiring`,
+`/logs?tab=findings&source=agent`). Until then those links open the right
+page unfiltered.
 
 Part of the UI review family (ui-review-2026-12). The new pages here
 (Alerts, Activity, Platform health, Audit) are placed in the sidebar by
