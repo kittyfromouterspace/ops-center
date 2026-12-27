@@ -24,7 +24,7 @@ project gets nothing from the overlay; the tap is only a way to fail.
    maps do not change.
 2. `Project.cluster_bridge/1` returns nil when `cluster_overlay?/1` is false,
    and the fusebox actuator passes `cluster_ip` only when there is a bridge.
-   A project that was given a `network_id` it does not use (ngalso Space)
+   A project that was given a `network_id` it does not use
    starts without a data change.
 3. `ProvisionWorker.provision_ansible/2` sets `network_id` only for projects
    that use the overlay (keeping an existing one), and clears it for the

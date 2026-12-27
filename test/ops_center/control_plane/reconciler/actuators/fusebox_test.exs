@@ -144,7 +144,7 @@ defmodule OpsCenter.ControlPlane.Reconciler.Actuators.FuseboxTest do
     end
 
     test "B-37: a server with no pool gets one on demand, and an address in its own /24" do
-      # Shimbu 2026-12-23: server2 was added to target_servers after provisioning,
+      # 2026-12-23: server2 was added to target_servers after provisioning,
       # so no pool existed until the hourly backstop. The VM must not wait for it.
       project =
         Factory.create!(:project, %{
