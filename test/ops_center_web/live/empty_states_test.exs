@@ -14,6 +14,7 @@ defmodule OpsCenterWeb.EmptyStatesTest do
   # {page, id of the empty state, how it starts, link it offers (or nil)}
   @pages [
     {"/servers", "#servers-empty", "No servers yet.", "a[href^='https://github.com/']"},
+    {"/servers?tab=vms", "#vms-empty", "No VMs yet.", "a[href='/missions']"},
     {"/databases", "#databases-empty", "No databases yet.", "a[href='/missions']"},
     {"/deployments", "#deployments-empty", "No deployments yet.", "a[href='/missions']"},
     {"/secrets", "#secrets-empty", "No secrets yet.", nil},

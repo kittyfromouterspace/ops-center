@@ -47,10 +47,11 @@ No migration.
   there; this branch renders it on Missions.
 - **Drift** (the `mix ops_center.control_plane.backfill` text and the
   database list): `drift_live.ex` belongs to B-5404.
-- **Pages B-5397 removes** (`dashboard_live.ex`, `atlas_live.ex`,
-  `vms_live.ex`, `build_container_live.ex`, `backups_live.ex`): B-5397 is
-  not on `origin/main` when this branch starts, so their empty states wait
-  for the tabs that replace them.
+- **Pages B-5397 removed** (Dashboard, Atlas, VMs, Build, Backups): the
+  branch was rebased onto B-5397. Their content is now tabs; the VMs tab on
+  Servers gets a next step here. The Backups, Builds, Findings, Alerts and
+  Health checks tabs already say what is missing in a plain sentence and
+  have no place to send the reader, so they stay as B-5397 wrote them.
 - **The mission page** (`mission_live.ex`, B-5394) and `nav.ex` (B-5397).
 
 ## Order
