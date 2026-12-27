@@ -116,7 +116,9 @@ defmodule OpsCenter.Mailer.SecretStoreAdapterTest do
     end
   end
 
-  test "Postmark still gets its stored templates" do
+  # B-5407: Postmark used to render these from templates stored in the
+  # Postmark account. Every provider now gets the repository's template.
+  test "Postmark gets subject and body too, not a stored template" do
     previous = Application.get_env(:ops_center, OpsCenter.Mailer)
     Application.put_env(:ops_center, OpsCenter.Mailer, adapter: Swoosh.Adapters.Postmark)
     on_exit(fn -> Application.put_env(:ops_center, OpsCenter.Mailer, previous) end)
@@ -124,7 +126,8 @@ defmodule OpsCenter.Mailer.SecretStoreAdapterTest do
     email =
       AuthEmail.build("person@example.com", "magic-link", %{action_url: "https://x.example/1"})
 
-    assert email.provider_options.template_alias == "magic-link"
-    assert email.subject == ""
+    assert email.provider_options == %{}
+    assert email.subject =~ "OpsCenter"
+    assert email.html_body =~ "https://x.example/1"
   end
 end

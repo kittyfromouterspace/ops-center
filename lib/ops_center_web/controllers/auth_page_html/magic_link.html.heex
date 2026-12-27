@@ -1,0 +1,9 @@
+<Layouts.auth flash={@flash} heading={@page_title}>
+  <:lead>Continue to sign in with the link from your email.</:lead>
+
+  <form id="magic-link-form" action={~p"/auth/user/magic_link"} method="post" class="grid">
+    <input type="hidden" name="_csrf_token" value={get_csrf_token()} />
+    <input type="hidden" name="token" value={@token} />
+    <.button type="submit" variant="primary">Sign in</.button>
+  </form>
+</Layouts.auth>

@@ -1,0 +1,29 @@
+<Layouts.auth flash={@flash} heading={@page_title}>
+  <:lead>
+    Enter your email. If an account exists for it, we send a link to choose a new password.
+  </:lead>
+
+  <form
+    id="reset-request-form"
+    action={~p"/auth/user/password/reset_request"}
+    method="post"
+    class="grid gap-4"
+  >
+    <input type="hidden" name="_csrf_token" value={get_csrf_token()} />
+    <.field
+      id="reset-request-email"
+      name="user[email]"
+      label="Email"
+      type="email"
+      autocomplete="username"
+      value=""
+      required
+      autofocus
+    />
+    <.button type="submit" variant="primary">Send reset link</.button>
+  </form>
+
+  <:footer>
+    <a href={~p"/sign-in"} class="link link-hover">Back to sign in</a>
+  </:footer>
+</Layouts.auth>

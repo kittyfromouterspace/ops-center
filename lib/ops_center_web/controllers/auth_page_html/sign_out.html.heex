@@ -1,0 +1,13 @@
+<Layouts.auth flash={@flash} heading={@page_title}>
+  <:lead>You are signed in as {@email}.</:lead>
+
+  <form id="sign-out-form" action={~p"/sign-out"} method="post" class="grid">
+    <input type="hidden" name="_method" value="delete" />
+    <input type="hidden" name="_csrf_token" value={get_csrf_token()} />
+    <.button type="submit" variant="primary">Sign out</.button>
+  </form>
+
+  <:footer>
+    <a href={~p"/"} class="link link-hover">Back to OpsCenter</a>
+  </:footer>
+</Layouts.auth>

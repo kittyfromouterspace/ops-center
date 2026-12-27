@@ -135,7 +135,8 @@ defmodule OpsCenterWeb.DeactivatedUserAccessTest do
 
       conn = conn |> from(3) |> reset(token)
 
-      assert redirected_to(conn) == "/sign-in"
+      # B-5407: a link that no longer works leads to the page for a new one.
+      assert redirected_to(conn) == "/reset"
       refute signed_in?(conn)
       assert reload(user).hashed_password == before
     end
@@ -149,6 +150,7 @@ defmodule OpsCenterWeb.DeactivatedUserAccessTest do
       conn = conn |> from(4) |> reset(token)
 
       assert redirected_to(conn) == "/sign-in"
+      assert Phoenix.Flash.get(conn.assigns.flash, :error) =~ "deactivated"
       refute signed_in?(conn)
       assert reload(user).hashed_password == before
     end

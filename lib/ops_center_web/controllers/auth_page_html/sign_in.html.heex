@@ -1,0 +1,39 @@
+<Layouts.auth flash={@flash} heading={@page_title}>
+  <:lead>Use the email and password of your OpsCenter account.</:lead>
+
+  <form
+    id="sign-in-form"
+    action={~p"/auth/user/password/sign_in"}
+    method="post"
+    class="grid gap-4"
+  >
+    <input type="hidden" name="_csrf_token" value={get_csrf_token()} />
+    <.field
+      id="sign-in-email"
+      name="user[email]"
+      label="Email"
+      type="email"
+      autocomplete="username"
+      value=""
+      required
+      autofocus
+    />
+    <.field
+      id="sign-in-password"
+      name="user[password]"
+      label="Password"
+      type="password"
+      autocomplete="current-password"
+      value=""
+      required
+    />
+    <.button type="submit" variant="primary">Sign in</.button>
+  </form>
+
+  <:footer>
+    <a href={~p"/reset"} class="link link-hover">Forgot your password?</a>
+  </:footer>
+  <:footer>
+    <a href={~p"/sign-in/link"} class="link link-hover">Email me a sign-in link instead</a>
+  </:footer>
+</Layouts.auth>

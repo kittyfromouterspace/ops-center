@@ -57,6 +57,17 @@ No database migrations. The Elixir libraries stay at v1.1.0.
   request-body limit from 8 MB to 1 MB; the endpoint now sets 8 MB itself,
   so the limit stays what it was. A body over 8 MB now gets a 413 instead of
   a 500 (the webhook body reader crashed on it).
+- **Sign-in mails no longer use Postmark templates (B-5407).** Password reset,
+  sign-in link and confirmation mails were rendered from templates stored in
+  the Postmark account (aliases `password-reset`, `magic-link`,
+  `email-confirmation`). All four sign-in mails, the invitation included, now
+  come from one template in this repository, through every provider. A
+  deployment on Postmark sends the new mails after the upgrade; its stored
+  templates are no longer used and can be deleted.
+- **The pages before the app are OpsCenter's own (B-5407).** `/sign-in`,
+  `/reset`, `/password-reset/<token>`, `/confirm_new_user/<token>`,
+  `/magic_link/<token>` and `/sign-out` keep their paths. Asking for a sign-in
+  link moved from `/sign-in` to its own page, `/sign-in/link`. No migration.
 
 ## v1.1.43
 

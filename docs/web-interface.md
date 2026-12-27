@@ -15,6 +15,29 @@ The words the interface uses (one per concept) are listed in [glossary.md](gloss
 5. Rate limited: 5 attempts per 5 minutes per user
 6. On success → redirect to original destination
 
+### Pages before the app (B-5407)
+
+Every page a person sees before the app is a controller page in one layout, `OpsCenterWeb.Layouts.auth/1`: the logo and the name above one card with one heading, one sentence saying what the page is for, the flash message and the form. The tab title is the heading.
+
+| Page | Path | Posts to |
+|------|------|----------|
+| Sign in | `/sign-in` | `/auth/user/password/sign_in` |
+| Sign in with a link | `/sign-in/link` | `/auth/user/magic_link/request` |
+| Reset your password | `/reset` | `/auth/user/password/reset_request` |
+| Choose your password (reset and invitation) | `/password-reset/<token>` | `/auth/user/password/reset` |
+| Confirm your email | `/confirm_new_user/<token>` | `/auth/user/confirm_new_user` |
+| Sign in (from a sign-in link) | `/magic_link/<token>` | `/auth/user/magic_link` |
+| Two-factor authentication | `/totp-verify` | `/totp-verify` |
+| Sign out | `/sign-out` | `DELETE /sign-out` |
+
+The forms are native and post to AshAuthentication's routes, which do the authentication, the tokens and the mails; `AuthController` receives the outcome. The fields carry `autocomplete` values (`username`, `current-password`, `new-password`, `one-time-code`), and nothing waits for JavaScript. AshAuthentication's own LiveView pages are not mounted.
+
+A page that a mailed link leads to checks the link first (`AuthPageController.link_valid?/2`). A used or expired link shows "This link no longer works" with a way to ask for a new one.
+
+`GET /sign-out` never ends a session: it shows one button. The sidebar's "Sign out" and that button send `DELETE /sign-out`, which leads to `/sign-in`.
+
+The sign-in mails (password reset, sign-in link, confirmation, invitation) share one template in `OpsCenter.Accounts.User.Senders.AuthEmail`, sent through every mail provider.
+
 `/totp-verify` is a controller page with plain POST forms, not a LiveView (B-5392). It works without JavaScript, so a password manager can fill and submit it as soon as the page loads, and the code is never part of a URL. `TotpController` is the only code that writes `totp_verified` and `totp_verified_at` to the session.
 
 ### Deactivating a user (B-5399)
