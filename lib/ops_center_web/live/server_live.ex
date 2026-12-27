@@ -3,14 +3,14 @@ defmodule OpsCenterWeb.ServerLive do
   use OpsCenterWeb, :live_view
 
   import OpsCenterWeb.Live.AuthHelpers, only: [require_infrastructure_access: 1]
+  import OpsCenterWeb.VmCards
 
   alias OpsCenter.Ash.SafeRead
   alias OpsCenter.Domain.MetricHelpers
   alias OpsCenter.Domain.Server
+  alias OpsCenter.Fleet.LiveVms
   alias OpsCenter.PubSub.Broadcaster
   alias OpsCenterWeb.ErrorMessage
-
-  require Ash.Query
 
   @impl true
   def mount(%{"id" => id}, _session, socket) do
@@ -26,11 +26,9 @@ defmodule OpsCenterWeb.ServerLive do
             end
 
             vms =
-              case OpsCenter.Domain.Vm
-                   |> Ash.Query.filter(server_id == ^id)
-                   |> SafeRead.read(actor: socket.assigns.current_user) do
-                {:ok, vs} -> vs
-                _ -> []
+              case LiveVms.list(server_id: id, actor: socket.assigns.current_user) do
+                {:ok, rows} -> rows
+                {:error, _} -> :error
               end
 
             metrics = MetricHelpers.latest_for_server(id)
@@ -146,7 +144,7 @@ defmodule OpsCenterWeb.ServerLive do
     <.tab_nav
       tabs={[
         {"OVERVIEW", :overview},
-        {"CONTAINERS", :vms},
+        {"VMS", :vms},
         {"TELEMETRY", :metrics},
         {"MAINTENANCE", :maintenance}
       ]}
@@ -169,7 +167,9 @@ defmodule OpsCenterWeb.ServerLive do
             {if @server.host_type == :vm, do: "VM (no fusebox)", else: "Server (fusebox)"}
           </:field>
           <:field label="Wireguard IP">{@server.wireguard_ip || "off-mesh"}</:field>
-          <:field label="Containers">{length(@vms)} units</:field>
+          <:field label="VMs">
+            <span id="server-vm-count">{if @vms == :error, do: "—", else: length(@vms)}</span>
+          </:field>
         </.dossier_card>
 
         <.dossier_card title="Hardware Specs" subtitle="resource allocation">
@@ -181,21 +181,11 @@ defmodule OpsCenterWeb.ServerLive do
     </div>
 
     <div :if={@active_tab == :vms}>
-      <div :if={@vms != []} class="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-4">
-        <.dossier_card
-          :for={vm <- @vms}
-          title={vm.name}
-          subtitle={"ID: #{vm.vm_id}"}
-          status={vm.status}
-          navigate={"/vms/#{vm.id}"}
-        >
-          <:field label="Guest IP">{vm.guest_ip || "---"}</:field>
-          <:field label="Memory">{vm.memory_mb || "---"} MB</:field>
-          <:field label="CPU">{vm.cpu_units || "---"} units</:field>
-          <:field label="Image">{vm.image_path || "default"}</:field>
-        </.dossier_card>
-      </div>
-      <.empty_state :if={@vms == []} message="No containers deployed on this node" />
+      <.vm_cards vms={@vms}>
+        <:empty>
+          <.empty_state message="No VMs on this server." icon_name="hero-cpu-chip" />
+        </:empty>
+      </.vm_cards>
     </div>
 
     <div :if={@active_tab == :metrics}>

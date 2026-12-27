@@ -1,69 +1,73 @@
 defmodule OpsCenterWeb.ServersLive.VmsTab do
   @moduledoc """
   The VMs tab of Servers (B-5397; was `/vms`, VmsLive): every VM across the
-  servers. Data and events for the tab; `ServersLive` owns the socket.
+  servers, from heartbeats (B-73). Data and events for the tab; `ServersLive`
+  owns the socket.
+
+  Every replica's heartbeat is a `:replicas` message, so the tab reads the
+  list at most once per `@pause_ms`: the first message reads at once, and the
+  ones during the pause share one read at its end.
   """
   use OpsCenterWeb, :html
 
-  alias OpsCenter.Ash.SafeRead
+  import OpsCenterWeb.VmCards
 
-  @doc "Assigns `:vms`."
-  def load(socket), do: assign(socket, :vms, load_vms(socket.assigns.current_user))
+  alias OpsCenter.Fleet.LiveVms
 
-  @doc "PubSub messages that change the list."
-  def refresh?({:vms, _payload}), do: true
+  @pause_ms 5_000
 
-  def refresh?({:fusebox_vm_events, %{event: event}}), do: event in [:started, :stopped, :crashed, :state_changed]
+  @doc "Assigns `:vms`: the rows, or `:error` when they could not be read."
+  def load(socket) do
+    vms =
+      case LiveVms.list(actor: socket.assigns.current_user) do
+        {:ok, rows} -> rows
+        {:error, _} -> :error
+      end
 
-  def refresh?(_), do: false
+    assign(socket, :vms, vms)
+  end
 
-  defp load_vms(user) do
-    case SafeRead.read(OpsCenter.Domain.Vm, actor: user) do
-      {:ok, vms} ->
-        try do
-          case Ash.load(vms, :server, actor: user) do
-            {:ok, loaded} -> loaded
-            _ -> vms
-          end
-        rescue
-          _ -> vms
-        end
+  @doc "Handles a message for the tab; any other message leaves the socket as it is."
+  def handle_message(:reload_vms, socket) do
+    if socket.assigns[:vms_reload] == :due,
+      do: reload(socket),
+      else: assign(socket, :vms_reload, nil)
+  end
 
-      _ ->
-        []
+  def handle_message(msg, socket) do
+    cond do
+      not refresh?(msg) -> socket
+      socket.assigns[:vms_reload] -> assign(socket, :vms_reload, :due)
+      true -> reload(socket)
     end
   end
 
-  # B-867: these used to prefer Consul metadata; Consul has written none
-  # since its 2026-06-17 decommission, so the real fields are the truth.
-  defp service_type(vm), do: vm.image_path || "unknown"
-  defp server_name(vm), do: (vm.server && vm.server.name) || "—"
+  defp reload(socket) do
+    Process.send_after(self(), :reload_vms, @pause_ms)
+    socket |> assign(:vms_reload, :paused) |> load()
+  end
 
-  attr :vms, :list, required: true
+  defp refresh?({:replicas, _payload}), do: true
+  defp refresh?({:vms, _payload}), do: true
+
+  defp refresh?({:fusebox_vm_events, %{event: event}}), do: event in [:started, :stopped, :crashed, :state_changed]
+
+  defp refresh?(_), do: false
+
+  attr :vms, :any, required: true
 
   def tab(assigns) do
     ~H"""
-    <div :if={@vms != []} class="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-4">
-      <.dossier_card
-        :for={vm <- @vms}
-        title={vm.name}
-        subtitle={"ID: #{vm.vm_id}"}
-        status={vm.status}
-        navigate={"/vms/#{vm.id}"}
-      >
-        <:field label="Service">{service_type(vm)}</:field>
-        <:field label="Server">{server_name(vm)}</:field>
-        <:field label="Address">{vm.guest_ip || "—"}</:field>
-      </.dossier_card>
-    </div>
-    <div :if={@vms == []} id="vms-empty">
-      <.empty_state message="No VMs yet." icon_name="hero-cpu-chip">
-        <:action>
-          A VM starts when a mission is deployed.
-          <.link navigate="/missions" class="link link-primary">Go to Missions</.link>
-        </:action>
-      </.empty_state>
-    </div>
+    <.vm_cards vms={@vms}>
+      <:empty>
+        <.empty_state message="No VMs yet." icon_name="hero-cpu-chip">
+          <:action>
+            A VM starts when a mission is deployed.
+            <.link navigate="/missions" class="link link-primary">Go to Missions</.link>
+          </:action>
+        </.empty_state>
+      </:empty>
+    </.vm_cards>
     """
   end
 end

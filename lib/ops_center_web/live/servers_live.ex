@@ -26,6 +26,7 @@ defmodule OpsCenterWeb.ServersLive do
         if connected?(socket) do
           Broadcaster.subscribe(:vms)
           Broadcaster.subscribe(:fusebox_vm_events)
+          Broadcaster.subscribe(:replicas)
         end
 
         servers =
@@ -78,9 +79,10 @@ defmodule OpsCenterWeb.ServersLive do
   def handle_info({:DOWN, ref, :process, _pid, _reason}, %{assigns: %{mesh_task_ref: ref}} = socket),
     do: {:noreply, ServicesTab.mesh_down(socket)}
 
-  def handle_info(msg, %{assigns: %{tab: :vms}} = socket) do
-    if VmsTab.refresh?(msg), do: {:noreply, VmsTab.load(socket)}, else: {:noreply, socket}
-  end
+  def handle_info(msg, %{assigns: %{tab: :vms}} = socket), do: {:noreply, VmsTab.handle_message(msg, socket)}
+
+  # The tab was left during its pause: end the pause, so it follows again on return.
+  def handle_info(:reload_vms, socket), do: {:noreply, assign(socket, :vms_reload, nil)}
 
   def handle_info(_msg, socket), do: {:noreply, socket}
 

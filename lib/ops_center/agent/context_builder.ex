@@ -13,7 +13,7 @@ defmodule OpsCenter.Agent.ContextBuilder do
   alias OpsCenter.Domain.ProjectIntent
   alias OpsCenter.Domain.ReconcilerDecision
   alias OpsCenter.Domain.Server
-  alias OpsCenter.Domain.Vm
+  alias OpsCenter.Fleet.LiveVms
   alias OpsCenter.VictoriaLogs.Client, as: VictoriaLogs
 
   @agent_owner_id "00000000-0000-0000-0000-000000000001"
@@ -307,17 +307,25 @@ defmodule OpsCenter.Agent.ContextBuilder do
     end
   end
 
+  # B-73: from heartbeats. The `vms` table this used to read has no writer, so
+  # the agent was told that nothing runs.
   defp build_vms_section do
-    vms = read_all(Vm)
-    running = Enum.filter(vms, &(&1.status == :running))
-    stopped = length(vms) - length(running)
+    case LiveVms.list(authorize?: false) do
+      {:ok, vms} ->
+        down = Enum.count(vms, &(&1.health == :down))
 
-    lines =
-      Enum.map_join(running, "\n", fn v ->
-        "- #{v.name}: running (#{v.guest_ip || "no IP"})"
-      end)
+        lines =
+          Enum.map_join(
+            vms,
+            "\n",
+            &"- #{&1.name} on #{&1.server || "?"}: #{&1.health} (#{&1.ip || "no IP"})"
+          )
 
-    "### VMs (#{length(running)} running, #{stopped} stopped)\n#{lines}"
+        "### VMs (#{length(vms) - down} running, #{down} down)\n#{lines}"
+
+      {:error, _} ->
+        "### VMs\nCould not be read. This does not mean that no VM runs."
+    end
   end
 
   defp build_deployments_section do
