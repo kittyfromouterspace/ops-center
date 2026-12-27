@@ -105,6 +105,12 @@ their version.
   and SLOs. Core uses ops-center-ui 1.2.0: headings are no longer
   upper-case, and pages are being moved to a shared time display (local
   time, UTC on hover; so far the Crons tab of a mission).
+- **System settings has three tabs instead of six (B-5401).** Integrations
+  holds GitHub, the fleet webhook and add-ons; Access lists every API key on
+  the installation, with revoke; About shows the running version and the MCP
+  endpoint. The tab is part of the address (`/settings?tab=access`) and old
+  tab links still open the right place. The Display card and the Ansible
+  path are gone: both only showed constants.
 - **For contributors: new `ui_lint` gate step (B-5403).** It counts raw
   `<table>`, `class="btn"`, `class="badge"`, `Calendar.strftime` and text
   below 12px in templates, and fails if a count goes up. Today's counts are
