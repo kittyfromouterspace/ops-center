@@ -44,6 +44,62 @@ No database migrations. The Elixir libraries stay at v1.1.0.
   It needs a builder from v1.1.10 or later: an older builder ignores
   `verify_tag`, and the channel refuses its builds as unverified.
 
+## v1.1.47
+
+Upgrade core, ops-center-host and ops-center-builder together (the release
+channel does this). Host changes only its version.
+
+**One database migration** (`20261227152414_b5422_ticket_assignment`). Back
+up the database first. It adds seven nullable or defaulted columns to
+`backlog_items` (`requester_id`, `assignee_id`, `assignee_agent`,
+`assignment_state`, `assigned_at`, `assigned_by_id`, `needs_triage` default
+false) and two partial indexes. It then fills `requester_id` for existing
+tickets from the oldest `filed` activity that has an actor; tickets filed by
+the system or imported stay empty. The update touches each ticket once, so
+on a large backlog it takes longer than a schema-only change. Rolling back
+removes the columns and the indexes.
+
+- **Requester and assignee on tickets (B-5422).** A ticket records who asked
+  for it and, separately from a claim, who is asked to do it. New ticket
+  actions: assign (to an e-mail address or yourself, optionally naming an
+  agent), unassign, accept and decline (a reason is required). Admins, the
+  requester and the current assignee may assign; only the assignee accepts
+  or declines. Claiming a ticket assigned to you accepts the assignment, and
+  the claim response then says `assignment_accepted: true`. Claims are never
+  refused because of an assignment. No foreign keys to users: a deleted user
+  leaves an id that reads as nobody. See `docs/ticketing.md`, "Assignment
+  and inbox". The MCP tools come in a later release.
+- **Controls that did nothing now work or are gone (B-5396).** Dispatching
+  from `/drift` works again: the dialog crashed, and the action refused
+  every dispatch from that page before it ran. Also: the incident draft is a
+  form with "Done editing" (Publish still runs the secret check), the server
+  page marks a draining server, Secrets "Test resolve" shows its result,
+  Reject on Approvals asks for the missing reason, a flash goes away with
+  the next action, and Host security filters apply at once. Status texts
+  that no data stood behind ("Systems Nominal" and the like), the empty
+  Maintenance tab and the static Host security cards are removed. Mission
+  settings say when no target servers are configured. A blank install
+  creates its Demo mission again.
+- **Mission settings and bindings refuse impossible values (B-5396).**
+  Memory, disk and CPU must be 1 or more, the port between 1 and 65535, and
+  the health path must start with `/`. An environment variable name for a
+  binding may hold only letters, digits, underscores and hyphens and must
+  not start with a digit. Both are checked only when the field changes: a
+  mission or binding that already holds such a value keeps working and can
+  be edited to fix it. API and MCP clients that send such values get a
+  refusal with the reason. A new ticket's number, when given, must look like
+  `B-<digits>`; left out, one is allocated. `set_cron` refusals are now one
+  plain line.
+- **Static sites need only their pages (B-5432, builder).** A `static`
+  project without its own executable `bin/<slug>` now gets a platform start
+  script: nginx on `$PORT` with `/health`, no folder listings, `bin/` and dot
+  files hidden, and the in-VM heartbeat, so the site converges. The guest
+  packages are `nginx curl` instead of `python3`. **Check before
+  upgrading:** a static project that relied on having no start script of its
+  own switches from Python's server to nginx on its next build. A
+  repository's own `bin/<slug>` is kept as it is.
+- The Ansible role tests get 180 seconds (B-5410); test suites only.
+
 ## v1.1.46
 
 Upgrade core, ops-center-host and ops-center-builder together (the release
