@@ -678,11 +678,12 @@ defmodule OpsCenter.Planning.BacklogItem do
     end
 
     # B-5423: staff (admin, user, agent key) read every ticket. A mission user
-    # reads a ticket only when it is linked to a mission they are a member of;
-    # a ticket with no mission is not theirs to read. The same rule is on
-    # BacklogActivity, BacklogClaim and BacklogItemProject.
+    # reads a ticket that has no mission, or is linked to a mission they are a
+    # member of (owner decision 2026-12-27); a ticket linked only to other
+    # missions is hidden. The same rule is on BacklogActivity and BacklogClaim.
     policy action_type(:read) do
       authorize_if OpsCenter.Access.Checks.BacklogStaff
+      authorize_if expr(not exists(projects, true))
       authorize_if expr(exists(projects.memberships, user_id == ^actor(:id)))
     end
 
