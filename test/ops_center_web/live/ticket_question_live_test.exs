@@ -74,6 +74,10 @@ defmodule OpsCenterWeb.TicketQuestionLiveTest do
 
     assert view |> element("#ticket-comment-form textarea") |> render() =~ "BEGIN RSA"
     assert has_element?(view, "#ticket-comment-error", "secret")
+
+    # Correcting the text takes the old error away.
+    view |> form("#ticket-comment-form", comment: %{text: "Fixed"}) |> render_change()
+    refute has_element?(view, "#ticket-comment-error")
   end
 
   test "the Ask list offers the other active admins only", %{asker: asker, asked: asked} do

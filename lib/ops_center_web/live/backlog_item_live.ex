@@ -100,7 +100,7 @@ defmodule OpsCenterWeb.BacklogItemLive do
   # B-78: keeps the typed text on the server, so a refusal does not lose it
   # and a save can empty the field.
   def handle_event("comment_changed", %{"comment" => params}, socket) do
-    {:noreply, assign(socket, comment_form: comment_form(params))}
+    {:noreply, assign(socket, comment_error: nil, comment_form: comment_form(params))}
   end
 
   def handle_event("comment", %{"comment" => params}, socket) do
