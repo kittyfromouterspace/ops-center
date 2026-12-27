@@ -646,12 +646,13 @@ defmodule OpsCenter.Planning.BacklogClaim do
   # one of their missions. Claiming and releasing are reports about the
   # caller's own work and follow the read rule.
   defp may_flip_status(item, actor) do
-    if OpsCenter.Access.backlog_staff?(actor) or member_of_item_mission?(item, actor) do
+    if OpsCenter.Access.backlog_staff?(actor) or member_of_item_mission?(item, actor) or
+         assignee?(item, actor) do
       :ok
     else
       {:error,
        tool_error(
-         "#{item.number} can be marked implemented only by staff or a member of one of its missions. You can still claim it."
+         "#{item.number} can be marked implemented only by staff, its assignee or a member of one of its missions. You can still claim it."
        )}
     end
   end
@@ -664,6 +665,11 @@ defmodule OpsCenter.Planning.BacklogClaim do
   end
 
   defp member_of_item_mission?(_item, _actor), do: false
+
+  # B-5422: the assignee is the one asked to do the work.
+  defp assignee?(%{assignee_id: assignee_id}, %{id: actor_id}) when is_binary(assignee_id), do: assignee_id == actor_id
+
+  defp assignee?(_item, _actor), do: false
 
   defp refuse_if_shipped(%{status: :shipped, number: number}, verb),
     do: {:error, tool_error("#{number} is already shipped — nothing to #{verb}.")}
