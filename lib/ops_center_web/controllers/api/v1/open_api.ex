@@ -630,7 +630,7 @@ defmodule OpsCenterWeb.Api.V1.OpenApi do
   end
 
   defp mc_needs_you do
-    counts = ~w(approvals refused situations findings expiring_acks incidents questions)
+    counts = ~w(approvals refused situations findings expiring_acks incidents questions assigned)
 
     obj(%{
       "approvals" => arr(obj(Map.put(mc_proposal_props(), "incident", incident_context()))),
@@ -658,6 +658,8 @@ defmodule OpsCenterWeb.Api.V1.OpenApi do
         ),
       # B-78, additive.
       "questions" => arr(obj(%{"number" => str(), "title" => str(), "asked_at" => dt()})),
+      # B-5425, additive: tickets assigned to the caller and not answered yet.
+      "assigned" => arr(obj(%{"number" => str(), "title" => str(), "assigned_at" => dt()})),
       "findings_older" => int(),
       "count" => int(),
       "counts" => obj(Map.new(counts, &{&1, int()}))

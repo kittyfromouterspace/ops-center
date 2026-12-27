@@ -25,6 +25,7 @@ defmodule OpsCenterWeb.Nav do
           required(:statuses) => %{optional(term()) => atom()},
           required(:approvals_count) => non_neg_integer(),
           optional(:incidents_count) => non_neg_integer(),
+          optional(:inbox_count) => non_neg_integer(),
           required(:addons) => [map()]
         }
 
@@ -35,7 +36,8 @@ defmodule OpsCenterWeb.Nav do
   @spec load(map() | nil, keyword()) :: data()
   def load(user, opts \\ [])
 
-  def load(nil, _opts), do: %{projects: [], statuses: %{}, approvals_count: 0, incidents_count: 0, addons: []}
+  def load(nil, _opts),
+    do: %{projects: [], statuses: %{}, approvals_count: 0, incidents_count: 0, inbox_count: 0, addons: []}
 
   def load(user, opts) do
     summaries = MissionControl.dashboard(user).project_summaries
@@ -57,6 +59,8 @@ defmodule OpsCenterWeb.Nav do
       approvals_count: approvals_count,
       # B-5397: the Incidents badge, unreviewed post-incident reviews.
       incidents_count: incidents_count(user),
+      # B-5425: the Inbox badge, questions plus pending assignments.
+      inbox_count: OpsCenter.Planning.Inbox.counts(user).total,
       # B-5059: a section per healthy add-on with a UI (cache only, no HTTP).
       addons: OpsCenter.Addons.nav_for(user)
     }
@@ -101,6 +105,7 @@ defmodule OpsCenterWeb.Nav do
   @titles %{
     dashboard: "Mission Control",
     approvals: "Approvals",
+    inbox: "Inbox",
     incidents: "Incidents",
     backlog: "Backlog",
     documents: "Documents",
@@ -151,6 +156,8 @@ defmodule OpsCenterWeb.Nav do
               :badge,
               data.approvals_count
             ),
+          # B-5425: for every role; what is waiting for the person.
+          Map.put(item(:inbox, "hero-inbox", "/inbox"), :badge, Map.get(data, :inbox_count, 0)),
           fleet? &&
             Map.put(
               item(:incidents, "hero-fire", "/incidents"),

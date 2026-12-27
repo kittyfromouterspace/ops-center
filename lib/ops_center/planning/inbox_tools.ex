@@ -12,17 +12,12 @@ defmodule OpsCenter.Planning.InboxTools do
   alias OpsCenter.Access
   alias OpsCenter.Accounts.User
   alias OpsCenter.Domain.Project
-  alias OpsCenter.Domain.ProjectMembership
-  alias OpsCenter.Planning.Assignment
-  alias OpsCenter.Planning.BacklogClaim
   alias OpsCenter.Planning.BacklogItem
   alias OpsCenter.Planning.Inbox
   alias OpsCenter.Planning.SummaryPage
   alias OpsCenter.Planning.TicketOwner
 
   require Ash.Query
-
-  @agent_window_days 30
 
   @doc "my_inbox: the assigned tickets as a page, plus the open questions and the counts."
   def my_inbox(args, actor) do
@@ -123,7 +118,7 @@ defmodule OpsCenter.Planning.InboxTools do
          # authz: project_access? above is the decision.
          {:ok, %Project{} = project} <-
            Project.by_slug(slug, authorize?: false, not_found_error?: false) do
-      {:ok, %{"project" => slug, "people" => people(project)}}
+      {:ok, %{"project" => slug, "people" => Inbox.people(project)}}
     else
       _ -> {:error, tool_error(:project, "No mission #{slug} that you can see.")}
     end
@@ -145,48 +140,6 @@ defmodule OpsCenter.Planning.InboxTools do
       {:ok, %{id: id}} -> %{assignee_id: id}
       _ -> %{assignee_id: Ash.UUID.generate()}
     end
-  end
-
-  defp people(project) do
-    # authz: the caller may see this mission; its members are what they asked for.
-    members =
-      ProjectMembership
-      |> Ash.Query.filter(project_id == ^project.id and user.status == :active)
-      |> Ash.Query.load(:user)
-      |> Ash.read!(authorize?: false)
-      |> Map.new(&{&1.user_id, {&1.user, to_string(&1.role)}})
-
-    admins =
-      Assignment.query()
-      |> Ash.Query.filter(platform_role == :admin)
-      |> Ash.read!(authorize?: false)
-      |> Map.new(&{&1.id, {&1, "platform admin"}})
-
-    everyone = Map.merge(admins, members)
-    agents = recent_agents(Map.keys(everyone))
-
-    everyone
-    |> Enum.map(fn {id, {user, role}} ->
-      %{
-        "label" => to_string(user.email),
-        "role" => role,
-        "agents" => Map.get(agents, id, []),
-        "ticket_owner" => project.ticket_owner_id == id
-      }
-    end)
-    |> Enum.sort_by(& &1["label"])
-  end
-
-  # Agent names these people claimed with lately: the only place a name exists.
-  defp recent_agents(user_ids) do
-    since = DateTime.shift(DateTime.utc_now(), day: -@agent_window_days)
-
-    BacklogClaim
-    |> Ash.Query.filter(actor_id in ^user_ids and renewed_at > ^since)
-    |> Ash.Query.select([:actor_id, :agent])
-    |> Ash.read!(authorize?: false)
-    |> Enum.group_by(& &1.actor_id, & &1.agent)
-    |> Map.new(fn {id, names} -> {id, names |> Enum.uniq() |> Enum.sort()} end)
   end
 
   # The caller reaches the ticket through the read policy; one they may not

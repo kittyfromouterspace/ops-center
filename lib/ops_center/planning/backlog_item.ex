@@ -127,6 +127,7 @@ defmodule OpsCenter.Planning.BacklogItem do
     references do
       reference :requester, ignore?: true
       reference :assignee, ignore?: true
+      reference :assigned_by, ignore?: true
     end
 
     custom_indexes do
@@ -936,12 +937,14 @@ defmodule OpsCenter.Planning.BacklogItem do
                      :accept_assignment,
                      :decline_assignment,
                      :comment,
+                     :comment_from_page,
                      :withdraw
                    ])
     end
 
-    # B-5423: the requester may add to their own ticket.
-    policy action(:comment) do
+    # B-5423: the requester may add to their own ticket. B-5425: on the
+    # ticket page too (the page offers "ask a person" to admins only).
+    policy action([:comment, :comment_from_page]) do
       authorize_if actor_attribute_equals(:platform_role, :admin)
       authorize_if expr(requester_id == ^actor(:id))
     end
@@ -1240,6 +1243,12 @@ defmodule OpsCenter.Planning.BacklogItem do
       source_attribute :assignee_id
     end
 
+    # B-5425: who assigned it, for the "who sent" column of the Inbox.
+    belongs_to :assigned_by, User do
+      define_attribute? false
+      source_attribute :assigned_by_id
+    end
+
     # Product membership (B-298): which fleet projects this ticket concerns.
     # Many-to-many so cross-project tickets carry several links.
     many_to_many :projects, OpsCenter.Domain.Project do
@@ -1293,6 +1302,10 @@ defmodule OpsCenter.Planning.BacklogItem do
 
     first :assignee_email, :assignee, :email do
       public? true
+      authorize? false
+    end
+
+    first :assigned_by_email, :assigned_by, :email do
       authorize? false
     end
   end

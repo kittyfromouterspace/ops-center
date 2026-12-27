@@ -241,6 +241,10 @@ class (`:inbox`): any key may call them and the ticket's policy decides.
 An agent calls `my_inbox` with its agent name at session start, then
 `claim_backlog_item` on what it takes; the claim accepts.
 
+The web UI reads the same module: the Inbox page (`/inbox`), the "Waiting
+for you" section of the Backlog page, the sidebar badge and Mission Control
+(B-5425, see `docs/web-interface.md`).
+
 ## Adding a provider
 
 Implement `OpsCenter.Ticketing.Provider` (create/update/comment/fetch/

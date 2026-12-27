@@ -88,6 +88,14 @@ defmodule OpsCenterWeb.InboxLiveTest do
     item
   end
 
+  defp assigned_rows(view) do
+    view
+    |> render()
+    |> LazyHTML.from_fragment()
+    |> LazyHTML.query("#waiting-assigned li")
+    |> Enum.count()
+  end
+
   defp nav_item(user, href) do
     Enum.find(
       for(s <- Nav.sections(user, Nav.load(user)), i <- s.items, do: i),
@@ -385,21 +393,13 @@ defmodule OpsCenterWeb.InboxLiveTest do
 
       {:ok, view, _} = open(ctx.admin, ~p"/backlog")
 
-      assert view
-             |> render()
-             |> Floki.parse_document!()
-             |> Floki.find("#waiting-assigned li")
-             |> length() == 5
+      assert assigned_rows(view) == 5
 
       assert has_element?(view, "#waiting-for-you a[href='/inbox']", "Open inbox")
 
       {:ok, view, _} = open(ctx.admin, ~p"/inbox")
 
-      assert view
-             |> render()
-             |> Floki.parse_document!()
-             |> Floki.find("#waiting-assigned li")
-             |> length() == 6
+      assert assigned_rows(view) == 6
     end
   end
 
@@ -477,23 +477,14 @@ defmodule OpsCenterWeb.InboxLiveTest do
       assert has_element?(view, "#backlog-row-B-841", "boss@example.org")
 
       filter = fn value ->
-        view
-        |> form("#backlog-filter-form", %{"assignee" => value})
-        |> render_change()
+        view |> form("#backlog-filter-form", %{"assignee" => value}) |> render_change()
+        for n <- ["B-840", "B-841", "B-842"], has_element?(view, "#backlog-row-#{n}"), do: n
       end
 
-      mine = filter.("me")
-      assert mine =~ "B-840"
-      refute mine =~ "B-841"
-      refute mine =~ "B-842"
-
-      nobody = filter.("none")
-      assert nobody =~ "B-842"
-      refute nobody =~ "B-840"
-
-      person = filter.(ctx.boss.id)
-      assert person =~ "B-841"
-      refute person =~ "B-840"
+      assert filter.("me") == ["B-840"]
+      assert filter.("none") == ["B-842"]
+      assert filter.(ctx.boss.id) == ["B-841"]
+      assert filter.("") == ["B-840", "B-841", "B-842"]
     end
   end
 end
