@@ -236,4 +236,19 @@ defmodule OpsCenter.Factory do
       )
     )
   end
+
+  @doc "A replica of `project` on `server` as its last heartbeat reported it (`replica_states`)."
+  def heartbeat!(project, server, attrs \\ %{}) do
+    default = %{
+      project_id: project.id,
+      server_id: server.id,
+      vm_name: "#{project.slug}-vm",
+      health: :ok,
+      last_heartbeat_at: DateTime.utc_now()
+    }
+
+    OpsCenter.Domain.ReplicaState
+    |> Ash.Changeset.for_create(:record_heartbeat, Map.merge(default, Map.new(attrs)), authorize?: false)
+    |> Ash.create!()
+  end
 end
