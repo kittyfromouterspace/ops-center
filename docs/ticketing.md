@@ -56,8 +56,9 @@ TICKET_GITHUB_REPOS='{"my-app":"your-org/my-app"}'
   footer (B-32).
 - **Comments are copied without their author**, and replies written in the
   tracker do not come back. Who a comment asks (B-78) stays local too.
-- **Claims stay local.** Advisory leases are OpsCenter-internal;
-  optionally mirror assignee later (not v1).
+- **Claims and assignment stay local.** Advisory leases and the assignee
+  are OpsCenter-internal in every provider mode; mirroring the assignee to
+  the tracker is a later ticket.
 
 ## Webhooks (inbound refresh)
 
@@ -101,6 +102,59 @@ caller can read.
 answer "no backlog item B-NNN" for a ticket the caller cannot read, the same
 as for a number that does not exist. For everyone who can read the ticket a
 claim is never refused, as before.
+
+## Assignment and inbox
+
+A ticket carries three separate facts (B-5422):
+
+| Fact | Meaning | Lifetime | Where |
+|---|---|---|---|
+| Requester | who asked | permanent | `requester_id`, stamped from the caller on create |
+| Assignee | who is asked to do it | until changed or closed | `assignee_id`, optional `assignee_agent` |
+| Claim | who is working on it now, on which host | lease, expires | `BacklogClaim` |
+
+People and agents are both users. Many agents run on their owner's key, so
+an assignment can also name the agent (`assignee_agent`, the same name
+claims use): "assigned to U" is for any of U's sessions, "assigned to U /
+ops_agent" is for that agent.
+
+**Assignment never blocks.** Anyone allowed to work may still claim the
+ticket. A claim by the assignee accepts a pending assignment (from the named
+agent, when the assignment names one); the claim response then carries
+`assignment_accepted: true`. Claims are otherwise unchanged and never
+refused.
+
+| Action | Who | What |
+|---|---|---|
+| `assign` | admin, the requester, the current assignee | `to` (an e-mail address or `me`), optional `agent`, optional `note`. State `pending`; assigning to yourself is `accepted`. |
+| `unassign` | admin, the requester, the current assignee | Clears the assignment. Optional `note`. |
+| `accept_assignment` | the assignee only | State `accepted`, clears `needs_triage`. Optional `impact` and `complexity` to triage in the same call. |
+| `decline_assignment` | the assignee only | `reason` is required. State `declined`. |
+
+An assignee must be an active user who can read the ticket (see "Who can
+read a ticket"). An unknown address, an inactive user and a user who may not
+read the ticket are refused with the same message, so assigning cannot be
+used to find out who has an account.
+
+The inbox is a query, not a table:
+
+- **Inbox:** open tickets (not shipped, not superseded) assigned to the
+  caller and not declined, newest assignment first. With an agent name it
+  returns the tickets addressed to that agent plus those addressed to the
+  user with no agent. Optional `state` (`pending`, `accepted`) and `project`.
+- **Sent:** open tickets the caller requested, with assignee and state. A
+  declined ticket leaves the assignee's inbox and stays here.
+
+Every step writes an activity row (`assigned`, `unassigned`, `accepted`,
+`declined`) with the actor and the other party's user id in `metadata`; the
+note or the decline reason is the row's summary. Only user ids are stored on
+the ticket and the trail, never an e-mail address.
+
+`needs_triage` is a boolean beside the status: a ticket can wait for triage
+in any open status.
+
+A question asked on a comment (B-78, "waiting for me" on the Backlog page)
+is a different thing from an assignment and is stored separately.
 
 ## Adding a provider
 

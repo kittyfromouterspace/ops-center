@@ -444,7 +444,10 @@ defmodule OpsCenter.Planning.BacklogClaim do
             "expires_at" => DateTime.to_iso8601(claim.expires_at)
           })
 
-          {:ok, claim_result(item, claim, others)}
+          {:ok,
+           item
+           |> claim_result(claim, others)
+           |> put_accepted(accept_assignment(item, args.agent, actor))}
 
         {:error, error} ->
           {:error, tool_error("could not claim #{item.number}: #{describe(error)}")}
@@ -480,6 +483,34 @@ defmodule OpsCenter.Planning.BacklogClaim do
     )
     |> Ash.create()
   end
+
+  # B-5422: a claim by the assignee is acceptance. Only a pending assignment,
+  # and only from the named agent when the assignment names one. Never fails
+  # the claim, and the response changes only when an assignment was accepted.
+  defp accept_assignment(%{assignment_state: :pending, assignee_id: assignee_id} = item, agent, %{id: actor_id})
+       when is_binary(assignee_id) and assignee_id == actor_id do
+    if item.assignee_agent in [nil, agent] do
+      case BacklogItem.accept_assignment(item, %{},
+             actor: %{id: actor_id},
+             authorize?: false,
+             private_arguments: %{keep_triage: true}
+           ) do
+        {:ok, _} ->
+          true
+
+        {:error, reason} ->
+          Logger.error("BacklogClaim: #{item.number} assignment not accepted: #{inspect(reason)}")
+          false
+      end
+    else
+      false
+    end
+  end
+
+  defp accept_assignment(_item, _agent, _actor), do: false
+
+  defp put_accepted(result, true), do: Map.put(result, "assignment_accepted", true)
+  defp put_accepted(result, false), do: result
 
   defp renew_state(%{state: :implemented_local}), do: :implemented_local
   defp renew_state(_), do: :active

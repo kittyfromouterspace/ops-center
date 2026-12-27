@@ -58,6 +58,7 @@ defmodule OpsCenter.Planning.BacklogItem do
 
   alias OpsCenter.Planning.BacklogActivity
   alias OpsCenter.Planning.Changes.AllocateNumber
+  alias OpsCenter.Planning.Changes.AssignmentStep
   alias OpsCenter.Planning.Changes.EnqueueMemorySync
   alias OpsCenter.Planning.Changes.EnqueueTicketSync
   alias OpsCenter.Planning.Changes.LogBacklogActivity
@@ -144,6 +145,10 @@ defmodule OpsCenter.Planning.BacklogItem do
         unique: true,
         name: "backlog_items_ops_incident_followup_source_index",
         where: "family = 'ops-incident-followups' AND status <> 'shipped'"
+
+      # B-5422: the inbox and Sent queries.
+      index [:assignee_id], where: "assignee_id IS NOT NULL"
+      index [:requester_id], where: "requester_id IS NOT NULL"
     end
   end
 
@@ -167,6 +172,12 @@ defmodule OpsCenter.Planning.BacklogItem do
     define :mark_implemented_local
     define :apply_ticket_sync
     define :apply_inbound
+    define :assign, args: [:to]
+    define :unassign
+    define :accept_assignment
+    define :decline_assignment, args: [:reason]
+    define :inbox
+    define :sent
     define :soak
     define :soaking
     define :soak_due
@@ -226,6 +237,34 @@ defmodule OpsCenter.Planning.BacklogItem do
       argument :project, :string, allow_nil?: false
       filter expr(exists(projects, slug == ^arg(:project)))
       prepare build(sort: [impact: :desc, complexity: :asc, number: :asc], load: @claim_loads)
+    end
+
+    # B-5422: the inbox is a query, not a table. Open tickets (not shipped, not
+    # superseded) assigned to the actor and not declined, newest assignment
+    # first. With an agent name: tickets addressed to that agent plus those
+    # addressed to the user with no agent. Without one: everything addressed to
+    # the user, whichever agent it names.
+    read :inbox do
+      argument :agent, :string
+      argument :state, :atom, constraints: [one_of: [:pending, :accepted]]
+      argument :project, :string
+
+      filter expr(
+               assignee_id == ^actor(:id) and status not in [:shipped, :superseded] and
+                 assignment_state in [:pending, :accepted] and
+                 (is_nil(^arg(:agent)) or is_nil(assignee_agent) or assignee_agent == ^arg(:agent)) and
+                 (is_nil(^arg(:state)) or assignment_state == ^arg(:state)) and
+                 (is_nil(^arg(:project)) or exists(projects, slug == ^arg(:project)))
+             )
+
+      prepare build(sort: [assigned_at: :desc, number: :asc], load: @claim_loads)
+    end
+
+    # B-5422: open tickets the actor asked for, declined ones included: that is
+    # where the requester learns of a decline.
+    read :sent do
+      filter expr(requester_id == ^actor(:id) and status not in [:shipped, :superseded])
+      prepare build(sort: [inserted_at: :desc, number: :asc], load: @claim_loads)
     end
 
     # Free-text + faceted search for the MCP tool (B-289). All arguments are
@@ -372,6 +411,17 @@ defmodule OpsCenter.Planning.BacklogItem do
       change StampCodeReality
       change ManageProjectMembership
       change {LogBacklogActivity, action: :filed}
+
+      # B-5422: who asked. A system write (no actor) has no requester.
+      change fn changeset, context ->
+        case context.actor do
+          %{id: id} when is_binary(id) ->
+            Ash.Changeset.force_change_attribute(changeset, :requester_id, id)
+
+          _ ->
+            changeset
+        end
+      end
     end
 
     update :update do
@@ -493,6 +543,56 @@ defmodule OpsCenter.Planning.BacklogItem do
       change WritePageComment
     end
 
+    # --- Assignment (B-5422): who is asked to do it. Advisory, like a claim:
+    # it never stops anyone else from claiming the ticket. None of these
+    # fields is accepted by :create or :update.
+    update :assign do
+      require_atomic? false
+
+      argument :to, :string do
+        allow_nil? false
+
+        description ~s(The assignee: the e-mail address of an active user who can read the ticket, or "me".)
+      end
+
+      argument :agent, :string do
+        constraints max_length: 100
+
+        description "Optional agent name (the name claims use) when the ticket is for one agent of that user."
+      end
+
+      argument :note, :string, constraints: [max_length: 10_000]
+      validate {NoSecrets, arguments: [:note]}
+      change {AssignmentStep, step: :assign}
+    end
+
+    update :unassign do
+      require_atomic? false
+      argument :note, :string, constraints: [max_length: 10_000]
+      validate {NoSecrets, arguments: [:note]}
+      change {AssignmentStep, step: :unassign}
+    end
+
+    # Accepting is also triage: it clears `needs_triage`, and the scores can
+    # be set in the same call.
+    update :accept_assignment do
+      require_atomic? false
+      argument :impact, :integer, constraints: [min: 1, max: 5]
+      argument :complexity, :integer, constraints: [min: 1, max: 5]
+      # Set only by BacklogClaim: a claim accepts but triages nothing.
+      argument :keep_triage, :boolean, public?: false
+      change {AssignmentStep, step: :accept}
+    end
+
+    # The assignee stays on the ticket so the requester's Sent list says who
+    # declined; `:inbox` leaves declined tickets out.
+    update :decline_assignment do
+      require_atomic? false
+      argument :reason, :string, allow_nil?: false, constraints: [max_length: 10_000]
+      validate {NoSecrets, arguments: [:reason]}
+      change {AssignmentStep, step: :decline}
+    end
+
     # B-4730: internal stamp written by TicketSyncWorker after a provider
     # push. Not in any MCP tool's accept list — agents cannot forge
     # external refs; the worker calls with authorize?: false.
@@ -581,8 +681,29 @@ defmodule OpsCenter.Planning.BacklogItem do
 
     # Decision #3/#4: only admins write. Enforced on the action, so a
     # user/mission_user MCP key (B-291) is rejected here, not merely unlisted.
-    policy action_type([:create, :update, :destroy]) do
+    policy action_type([:create, :destroy]) do
       authorize_if actor_attribute_equals(:platform_role, :admin)
+    end
+
+    # Every applicable policy must pass: the assignment actions get through
+    # here and are decided by their own policies below.
+    policy action_type(:update) do
+      authorize_if actor_attribute_equals(:platform_role, :admin)
+      authorize_if action([:assign, :unassign, :accept_assignment, :decline_assignment])
+    end
+
+    # B-5422: an admin, the requester (their own ticket) or the current
+    # assignee (handing it on). The caller reached the ticket through the read
+    # policy, and the assignee must be able to read it too (AssignmentStep).
+    policy action([:assign, :unassign]) do
+      authorize_if actor_attribute_equals(:platform_role, :admin)
+      authorize_if expr(requester_id == ^actor(:id))
+      authorize_if expr(assignee_id == ^actor(:id))
+    end
+
+    # Only the assignee answers an assignment, not even an admin.
+    policy action([:accept_assignment, :decline_assignment]) do
+      authorize_if expr(assignee_id == ^actor(:id))
     end
   end
 
@@ -763,6 +884,51 @@ defmodule OpsCenter.Planning.BacklogItem do
     attribute :last_sync_error, :string
 
     attribute :provider_updated_at, :utc_datetime do
+      public? true
+    end
+
+    # --- B-5422: three facts, never merged. The requester is who asked
+    # (permanent), the assignee is who is asked to do it (until changed), and a
+    # claim (BacklogClaim) is who is working on it now. Only user ids are
+    # stored, never an e-mail address; labels are resolved at read time. No
+    # foreign key, like BacklogActivity.actor_id: these are attribution.
+    attribute :requester_id, :uuid do
+      public? true
+      description "The user who asked for this ticket. Stamped from the caller on create."
+    end
+
+    attribute :assignee_id, :uuid do
+      public? true
+
+      description "The user asked to do this ticket. Advisory: anyone allowed to work may still claim it."
+    end
+
+    attribute :assignee_agent, :string do
+      public? true
+
+      description "When set, the assignment is for this one agent of the assignee (the agent name claims use)."
+    end
+
+    attribute :assignment_state, :atom do
+      constraints one_of: [:pending, :accepted, :declined]
+      public? true
+      description "nil when unassigned. A claim by the assignee accepts."
+    end
+
+    attribute :assigned_at, :utc_datetime_usec do
+      public? true
+    end
+
+    attribute :assigned_by_id, :uuid do
+      public? true
+    end
+
+    # A boolean, not a status: status is the delivery lifecycle, and a ticket
+    # can wait for triage in any open status. Set by :submit (B-5423), cleared
+    # by accepting.
+    attribute :needs_triage, :boolean do
+      default false
+      allow_nil? false
       public? true
     end
 
