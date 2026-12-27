@@ -81,21 +81,30 @@ their version.
     window is accepted too. `/totp-callback` no longer exists.
   - Step-up asks for the code on the same page and then carries out the
     action, instead of sending you to another page.
-  - Secrets shown once can be copied or downloaded, and you must confirm you
-    have saved them before the page lets you go on.
+  - Secrets shown once can be copied (backup codes can also be
+    downloaded), and you must confirm you have saved them before the page
+    lets you go on.
 - **Deactivate a user (B-5399).** Admins can deactivate a user (new status
   `deactivated`; not yourself and not the last active admin). It ends the
   user's sessions and API sockets and revokes their API keys, stored tokens
-  and OAuth refresh tokens; sign-in is refused. Reactivating
+  and OAuth refresh tokens; sign-in is refused, and a deactivated user who
+  signs in with the right password is told the account is deactivated. Reactivating
   (`approve_user`) does not bring revoked keys back. `reject_user` now
   revokes the same way, and `set_role` refuses to take Admin from the last
   active admin. Destructive actions (drain, VM stop, backup, deleting a
   secret, superseding a ticket and others) now ask for a confirmation that
-  names the target, and error messages are readable text.
+  names the target. On the server, VM, ticket, secrets and logs pages, error
+  messages are now sentences instead of raw reasons.
 - **Wording and components (B-5402, B-5403).** Sidebar labels, page titles
   and browser tab titles (`<label> · OpsCenter`) now match, and a glossary
-  explains the terms. Core uses ops-center-ui 1.2.0 (times in local time,
-  UTC on hover; headings no longer upper-case).
+  explains the terms. Renamed in the sidebar: Nodes → Servers, Datastores →
+  Databases, Signal Intel → Logs, Data Vaults → Backups (now a tab), Crypto
+  Keys → Secrets, Threat Detection → Host security, Operators → Users, Sys
+  Config → System settings, Security → Account, Dispatch Audit → Audit. New
+  in the sidebar: Incidents (with a count of unreviewed ones), Deployments
+  and SLOs. Core uses ops-center-ui 1.2.0: headings are no longer
+  upper-case, and pages are being moved to a shared time display (local
+  time, UTC on hover; so far the Crons tab of a mission).
 - **For contributors: new `ui_lint` gate step (B-5403).** It counts raw
   `<table>`, `class="btn"`, `class="badge"`, `Calendar.strftime` and text
   below 12px in templates, and fails if a count goes up. Today's counts are
