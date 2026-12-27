@@ -6,8 +6,7 @@ defmodule OpsCenter.Fleet.LiveVmsTest do
   alias OpsCenter.Fleet.LiveVms
 
   # `system` is not accepted by :create; only a release bootstrap sets it.
-  defp system_project!(slug),
-    do: :project |> Factory.create!(%{slug: slug}) |> Ash.Seed.update!(%{system: true})
+  defp system_project!(slug), do: :project |> Factory.create!(%{slug: slug}) |> Ash.Seed.update!(%{system: true})
 
   defp names({:ok, vms}), do: Enum.map(vms, & &1.name)
 
