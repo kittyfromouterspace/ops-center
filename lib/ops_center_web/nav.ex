@@ -115,6 +115,7 @@ defmodule OpsCenterWeb.Nav do
     secrets: "Secrets",
     cost_allocation: "Cost",
     alerts: "Alerts",
+    activity: "Activity",
     audit: "Audit",
     reboot_waves: "Reboot waves",
     users: "Users",
@@ -142,6 +143,8 @@ defmodule OpsCenterWeb.Nav do
       [
         section(:main, nil, [
           fleet? && item(:dashboard, "hero-command-line", "/"),
+          # B-5404: changes, automation and traffic, moved off Mission Control
+          fleet? && item(:activity, "hero-clock", "/activity"),
           admin? &&
             Map.put(
               item(:approvals, "hero-hand-raised", "/approvals"),
