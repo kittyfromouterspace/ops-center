@@ -191,6 +191,7 @@ defmodule OpsCenterWeb.Router do
       layout: {OpsCenterWeb.Layouts, :app} do
       live "/", MissionControlLive
       live "/alerts", AlertsLive
+      live "/activity", ActivityLive
       live "/servers", ServersLive
       live "/servers/:id", ServerLive
       live "/missions", MissionsLive

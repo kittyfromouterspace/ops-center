@@ -32,9 +32,11 @@ defmodule OpsCenterWeb.TrafficLiveTest do
       Traffic.rollup_bucket(bucket, hosts: ["server4"], query_fun: fn _, _, _ -> {:ok, lines} end)
   end
 
-  describe "Mission Control strip (B-3240)" do
+  # B-5404: the fleet strip moved from Mission Control to Activity › Traffic.
+  describe "Activity › Traffic strip (B-3240)" do
     test "an empty fleet says so instead of drawing an empty chart", %{conn: conn} do
-      {:ok, view, _html} = conn |> log_in_user(Factory.create!(:admin)) |> live(~p"/")
+      {:ok, view, _html} =
+        conn |> log_in_user(Factory.create!(:admin)) |> live(~p"/activity?tab=traffic")
 
       assert has_element?(view, "#fleet-traffic")
       assert has_element?(view, "#fleet-traffic-empty")
@@ -49,7 +51,8 @@ defmodule OpsCenterWeb.TrafficLiveTest do
 
       seed_traffic!(project.slug)
 
-      {:ok, view, html} = conn |> log_in_user(Factory.create!(:admin)) |> live(~p"/")
+      {:ok, view, html} =
+        conn |> log_in_user(Factory.create!(:admin)) |> live(~p"/activity?tab=traffic")
 
       assert has_element?(view, "#traffic-tile-fleet")
 
@@ -68,14 +71,17 @@ defmodule OpsCenterWeb.TrafficLiveTest do
     } do
       seed_traffic!("ghost-#{System.unique_integer([:positive])}")
 
-      {:ok, view, html} = conn |> log_in_user(Factory.create!(:admin)) |> live(~p"/")
+      {:ok, view, html} =
+        conn |> log_in_user(Factory.create!(:admin)) |> live(~p"/activity?tab=traffic")
 
       assert html =~ "(no project)"
       refute has_element?(view, ~s|a[href^="/missions/ghost-"]|)
     end
 
     test "a rollup broadcast re-reads the strip", %{conn: conn} do
-      {:ok, view, _} = conn |> log_in_user(Factory.create!(:admin)) |> live(~p"/")
+      {:ok, view, _} =
+        conn |> log_in_user(Factory.create!(:admin)) |> live(~p"/activity?tab=traffic")
+
       assert has_element?(view, "#fleet-traffic-empty")
 
       seed_traffic!("late-#{System.unique_integer([:positive])}")

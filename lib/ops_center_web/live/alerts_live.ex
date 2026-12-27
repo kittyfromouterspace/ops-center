@@ -1,10 +1,14 @@
 defmodule OpsCenterWeb.AlertsLive do
   @moduledoc """
-  Alerts, at `/alerts` (B-5397; was `/dashboard`, DashboardLive). Two tabs,
+  Alerts, at `/alerts` (B-5397; was `/dashboard`, DashboardLive). Tabs,
   `?tab=`:
 
   - Alerts: the alert board, filtered by project and category from the URL
     (B-2316), and the alert history.
+  - Situations (B-5404): every open situation, ranked, with the agent's
+    agreement with you and (admins) the verdict form. `owner=person` keeps
+    the ones waiting on a person. Each situation has an anchor,
+    `#situation-<id>`, that Mission Control links to.
   - Health checks: application health, failing checks and every check.
 
   The old dashboard's cluster mesh is on Servers > Services; its server
@@ -13,9 +17,12 @@ defmodule OpsCenterWeb.AlertsLive do
   """
   use OpsCenterWeb, :live_view
 
+  import OpsCenterWeb.BoardComponents, only: [situation_card: 1, agreement: 1, verdict_label: 1]
+
   alias OpsCenter.Domain.Alert
   alias OpsCenter.Domain.HealthCheck
   alias OpsCenter.Domain.Project
+  alias OpsCenter.MissionControl.Board
   alias OpsCenter.Monitoring.Category
   alias OpsCenter.PubSub.Broadcaster
 
@@ -25,7 +32,11 @@ defmodule OpsCenterWeb.AlertsLive do
   on_mount {OpsCenterWeb.LiveUserAuth, {:require, :fleet}}
 
   @refresh_interval 5_000
-  @tabs [alerts: "Alerts", checks: "Health checks"]
+  @tabs [alerts: "Alerts", situations: "Situations", checks: "Health checks"]
+
+  # B-5404: the situation board is a heavy read, refreshed at the
+  # correlator's cadence rather than the alert board's.
+  @situations_refresh_ms 60_000
 
   @impl true
   def mount(_params, _session, socket) do
@@ -53,6 +64,7 @@ defmodule OpsCenterWeb.AlertsLive do
       {:noreply,
        socket
        |> assign(:filters, parse_filters(params))
+       |> assign(:owner_filter, if(params["owner"] == "person", do: :person))
        |> assign(:tab, tab_param(params, @tabs))
        |> load_data()}
     else
@@ -69,6 +81,43 @@ defmodule OpsCenterWeb.AlertsLive do
 
     {:noreply, push_patch(socket, to: ~p"/alerts?#{query}")}
   end
+
+  # B-2620 / B-5404: the owner's verdict on a situation, admin-only (enforced
+  # in Dispositions.check_mode/2 too). The flash says it in words.
+  def handle_event("label", %{"situation_id" => id, "verdict" => verdict} = params, socket) do
+    if can?(socket.assigns.current_user, :admin) do
+      note = if params["note"] in [nil, ""], do: nil, else: params["note"]
+
+      case OpsCenter.Insight.Dispositions.record_owner(
+             id,
+             verdict,
+             note,
+             socket.assigns.current_user
+           ) do
+        {:ok, r} ->
+          {:noreply,
+           socket
+           |> put_flash(
+             :info,
+             "Labelled as #{String.downcase(article(verdict_label(r.verdict)))}."
+           )
+           |> load_situations()}
+
+        {:error, e} ->
+          {:noreply, put_flash(socket, :error, "The verdict was not recorded: #{label_error(e)}")}
+      end
+    else
+      {:noreply, put_flash(socket, :error, "Only an admin can do that.")}
+    end
+  end
+
+  defp article("Noise"), do: "noise"
+  defp article(<<first, _::binary>> = label) when first in ~c"AEIOU", do: "an " <> label
+  defp article(label), do: "a " <> label
+
+  defp label_error(%{errors: [first | _]}), do: Exception.message(first)
+  defp label_error(e) when is_exception(e), do: Exception.message(e)
+  defp label_error(e), do: inspect(e)
 
   @doc false
   def parse_filters(params) do
@@ -98,16 +147,31 @@ defmodule OpsCenterWeb.AlertsLive do
   defp owner_slug(_), do: nil
 
   @impl true
+  def handle_info(:refresh, %{assigns: %{tab: :situations}} = socket) do
+    schedule_refresh()
+
+    stale? =
+      System.monotonic_time(:millisecond) - (socket.assigns[:situations_loaded_at] || 0) >=
+        @situations_refresh_ms
+
+    {:noreply, if(stale?, do: load_situations(socket), else: socket)}
+  end
+
   def handle_info(:refresh, socket) do
     schedule_refresh()
     {:noreply, load_data(socket)}
   end
+
+  def handle_info({topic, _payload}, %{assigns: %{tab: :situations}} = socket) when topic in [:health, :alerts],
+    do: {:noreply, socket}
 
   def handle_info({topic, _payload}, socket) when topic in [:health, :alerts], do: {:noreply, load_data(socket)}
 
   def handle_info(_, socket), do: {:noreply, socket}
 
   defp schedule_refresh, do: Process.send_after(self(), :refresh, @refresh_interval)
+
+  defp load_data(%{assigns: %{tab: :situations}} = socket), do: load_situations(socket)
 
   defp load_data(%{assigns: %{tab: :checks}} = socket) do
     actor = socket.assigns.current_user
@@ -137,6 +201,26 @@ defmodule OpsCenterWeb.AlertsLive do
     {:ok, recent} = safe(alert_query(:recent, filters, actor), actor: actor, page: false)
 
     assign(socket, active_alerts: active_alerts, recent_alerts: Enum.take(recent, 20))
+  end
+
+  defp load_situations(socket) do
+    board =
+      Board.assemble(Board.load(socket.assigns.current_user))
+
+    situations =
+      case socket.assigns.owner_filter do
+        :person ->
+          Enum.filter(board.situations.all, &(&1.ownership in ["needs_human", "stalled"]))
+
+        nil ->
+          board.situations.all
+      end
+
+    assign(socket,
+      situations: situations,
+      agreement: board.agreement,
+      situations_loaded_at: System.monotonic_time(:millisecond)
+    )
   end
 
   # Compact per-app health from the HTTP checks that report metadata.
@@ -278,6 +362,39 @@ defmodule OpsCenterWeb.AlertsLive do
           icon_name="hero-shield-check"
         />
       </section>
+    </div>
+
+    <div :if={@tab == :situations} id="situations">
+      <.agreement agreement={@agreement} />
+      <div class="flex items-center gap-3 mb-3 text-xs">
+        <.link
+          patch={~p"/alerts?tab=situations"}
+          class={["link", is_nil(@owner_filter) && "link-primary font-bold"]}
+        >
+          All
+        </.link>
+        <.link
+          patch={~p"/alerts?tab=situations&owner=person"}
+          class={["link", @owner_filter == :person && "link-primary font-bold"]}
+        >
+          Waiting on a person
+        </.link>
+      </div>
+      <.empty_state
+        :if={@situations == []}
+        message={
+          if @owner_filter,
+            do: "No situation is waiting on a person.",
+            else: "No open situations."
+        }
+      />
+      <div class="space-y-2">
+        <.situation_card
+          :for={s <- @situations}
+          situation={s}
+          can_label={can?(@current_user, :admin)}
+        />
+      </div>
     </div>
 
     <div :if={@tab == :checks}>

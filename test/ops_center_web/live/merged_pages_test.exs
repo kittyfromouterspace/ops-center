@@ -169,7 +169,7 @@ defmodule OpsCenterWeb.MergedPagesTest do
   describe "Alerts" do
     test "has Alerts and Health checks tabs", %{conn: conn} do
       {:ok, _view, html} = live(conn, "/alerts")
-      assert tab_links(html) == ["/alerts", "/alerts?tab=checks"]
+      assert tab_links(html) == ["/alerts", "/alerts?tab=situations", "/alerts?tab=checks"]
       assert html =~ "Alert board"
     end
 

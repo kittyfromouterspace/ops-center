@@ -329,7 +329,7 @@ defmodule OpsCenter.MissionControl.BoardTest do
   test "an empty board is a valid board" do
     board = Board.assemble(raw(%{}), @now)
 
-    assert board.situations == %{top: [], more: 0, p4_count: 0}
+    assert board.situations == %{all: [], top: [], more: 0, p4_count: 0}
     assert board.needs_you.count == 0
   end
 end
