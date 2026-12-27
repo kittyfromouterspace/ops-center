@@ -3,7 +3,7 @@
 Every `apply_config` restarts the app with `bin/migrate` (and `prestart`) on:
 the config path never passed `:run_migrations`, so the host defaulted to true.
 A config-only change keeps the running version, whose schema is migrated
-already. On ngalso that is a wasted migrate per replica per config change,
+already. On a production installation that is a wasted migrate per replica per config change,
 inside the single-threaded reconciler loop.
 
 - Core `config_opts/4` adds `config_migrate_opts/0`: `run_migrations: false`

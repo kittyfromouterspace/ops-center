@@ -9,8 +9,8 @@ types that literal `numeric`, so Postgrex returned a `%Decimal{}`, and
 
 Every search whose results included keyword entries crashed when the context
 pack was formatted. When the embedding provider is missing or failing, search
-is keyword-only, so then every search crashed. On ngalso, the `search_memory`
-MCP tool failed this way.
+is keyword-only, so then every search crashed. On an installation without an
+embedding key, the `search_memory` MCP tool failed this way.
 
 Recollect 1.0.4 (published 2026-12-26) selects `1.0::float8` and formats a
 float, integer or `Decimal` score. It has no migration and no API change.
@@ -31,5 +31,5 @@ text, not raise. Red on 1.0.3, green on 1.0.4.
 ## Done when
 
 - The test is green, and the full gate passes.
-- After the v1.1.44 rollout, `search_memory` on ngalso returns results without
-  error; then ship B-56 and B-59.
+- After the v1.1.44 rollout, `search_memory` on a production installation
+  returns results without error; then ship B-56 and B-59.

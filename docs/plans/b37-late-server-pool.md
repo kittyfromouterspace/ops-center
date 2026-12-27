@@ -2,13 +2,13 @@
 
 ## Problem
 
-On 2026-12-23 server2 was added to Shimbu's `target_servers` in the UI after
+On 2026-12-23 server2 was added to a project's `target_servers` in the UI after
 provisioning. The reconciler started the server2 VM at once, but no
-`ServerNetworkPool` existed for (shimbu, server2): pools are made by
+`ServerNetworkPool` existed for (project, server2): pools are made by
 provisioning and by `NetworkPoolBackstop`, which runs hourly.
 `Actuators.Fusebox.resolve_vm_ip/4` got `:no_pool` and fell back to
 `project.vm_ip` (172.20.1.21, server1's /24). The VM booted with that address
-and server2's gateway: unreachable, no app heartbeat, never in `be_shimbu`.
+and server2's gateway: unreachable, no app heartbeat, never in the project's backend.
 
 ## Design
 

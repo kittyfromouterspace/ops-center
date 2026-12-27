@@ -8,7 +8,7 @@ domain whose TLS fails, `inspect(reason)` of the Mint/Req error runs well past
 v1.1 baseline migration (the Ash snapshot already says `text`, so codegen sees
 no change to make), and the insert fails with Postgrex 22001. Every probe of
 exactly the broken domain is dropped, about every 30 s on each node; the status
-page shows nothing or stale data for it. Seen for test.shimbu.ngalso.org on
+page shows nothing or stale data for it. Seen for a test project's domain on
 2026-12-23.
 
 ## What
