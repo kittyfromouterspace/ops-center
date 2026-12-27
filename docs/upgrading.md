@@ -49,6 +49,14 @@ No database migrations. The Elixir libraries stay at v1.1.0.
 Upgrade core, ops-center-host and ops-center-builder together (the release
 channel does this). Host changes only its version.
 
+**Check before upgrading: new tickets need a mission (B-5431).** From this
+release, `create_backlog_item` (and the New ticket form) refuses a ticket
+that names no mission: "a ticket needs a mission: name at least one mission
+(several are allowed)". Every agent, script or integration that files
+tickets over MCP must pass `project_slugs`. Existing tickets without a
+mission are unchanged and stay editable, but an update cannot remove a
+ticket's last mission.
+
 **Two database migrations.** Back up the database first.
 
 `20261227152414_b5422_ticket_assignment` adds seven nullable or defaulted columns to
@@ -123,6 +131,12 @@ removes the columns and the indexes.
   `list_unowned_backlog`, `triage_backlog_item` and `set_ticket_owner`.
   Backlog listings gain `requester` and `assignee`; project tools return
   `ticket_owner_id`.
+- **Tickets the platform files itself (B-5431).** Agent findings,
+  optimisation missions, incident follow-ups and scorer calibration tickets
+  are filed under the platform mission (the `ops_center` system project). On
+  an install without that project they are still filed without a mission,
+  and a warning is logged. `file_agent_finding` and
+  `propose_optimization_mission` accept `project_slugs`.
 - **Mission users read tickets with no mission (B-5423).** This widens the
   v1.1.46 rule: a mission user now reads a ticket that is linked to none of
   the missions, as well as tickets of their own missions; tickets linked
