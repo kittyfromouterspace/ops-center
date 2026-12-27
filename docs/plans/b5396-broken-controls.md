@@ -76,6 +76,12 @@ Seeds:
 - Item 2 has "Done editing", not "Save": storing a draft outside Publish
   would skip Publish's secret check and its record of who wrote the text.
 
+- After B-5399 and B-5397 landed: error sentences come from
+  `OpsCenterWeb.ErrorMessage` (the helper this branch first added is gone);
+  B-5399 had already made the server page's buttons follow the status, so
+  this branch adds only the status marker and drops the Maintenance tab; the
+  three pages of items 8, 9 and 12 no longer exist.
+
 ## Order
 
 Validation and seeds first (risk paths, data integrity), then the two

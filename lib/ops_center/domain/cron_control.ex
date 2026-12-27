@@ -200,7 +200,7 @@ defmodule OpsCenter.Domain.CronControl do
 
           {:error, e} ->
             # B-5396: one plain line, not Ash's dump with a stack trace.
-            {:error, "set_cron refused: #{OpsCenter.ErrorText.plain(e, %{schedule: nil})}"}
+            {:error, "set_cron refused: #{refusal(e)}"}
         end
       end)
     end
@@ -452,6 +452,16 @@ defmodule OpsCenter.Domain.CronControl do
         {:ok, c}
     end
   end
+
+  # What the errors say, without Ash's bread crumbs, class name and stack.
+  defp refusal(%{errors: [_ | _] = errors}) do
+    errors
+    |> Enum.map(fn e -> Map.get(e, :message) || "invalid #{Map.get(e, :field) || "input"}" end)
+    |> Enum.uniq()
+    |> Enum.join("; ")
+  end
+
+  defp refusal(_other), do: "invalid input"
 
   defp audited(project, type, reason, actor, fun) do
     row =

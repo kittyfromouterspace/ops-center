@@ -103,7 +103,7 @@ defmodule OpsCenterWeb.BacklogLiveTest do
       })
       |> render_submit()
 
-      assert has_element?(view, "#new-ticket-error", "The number must look like B-123")
+      assert has_element?(view, "#new-ticket-error", "Number must look like B-123")
 
       assert {:ok, nil} =
                BacklogItem.by_number("not-a-number", authorize?: false, not_found_error?: false)

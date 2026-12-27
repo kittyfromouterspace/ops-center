@@ -107,6 +107,13 @@ defmodule OpsCenterWeb.MissionLive.CronsComponent do
   # ("set_cron refused: ..."), which means nothing on the page.
   defp without_tool_name(message), do: String.replace(message, ~r/\A[a-z_]+ refused: /, "")
 
+  # CronControl returns its refusals as text; Ash wraps that text in an
+  # error class. B-5396: show the text, not the class's printed form.
+  defp refusal_text(%Ash.Error.Unknown{errors: [%{error: text} | _]}) when is_binary(text),
+    do: text |> String.split("\n", parts: 2) |> List.first()
+
+  defp refusal_text(error), do: OpsCenterWeb.ErrorMessage.message(error)
+
   defp run(socket, action, args) do
     CronControl
     |> Ash.ActionInput.for_action(action, args,
@@ -117,7 +124,7 @@ defmodule OpsCenterWeb.MissionLive.CronsComponent do
     |> case do
       {:ok, msg} -> {:ok, msg}
       {:error, %Ash.Error.Forbidden{}} -> {:error, :forbidden}
-      {:error, err} -> {:error, err |> OpsCenter.ErrorText.plain() |> without_tool_name()}
+      {:error, err} -> {:error, err |> refusal_text() |> without_tool_name()}
     end
   end
 

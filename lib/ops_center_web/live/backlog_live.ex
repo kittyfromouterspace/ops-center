@@ -383,6 +383,6 @@ defmodule OpsCenterWeb.BacklogLive do
     |> Enum.reject(&(&1 == ""))
   end
 
-  # B-5396: one plain line that names the field; never inspect output.
-  defp humanize_error(error), do: OpsCenter.ErrorText.plain(error, %{number: "The number"})
+  # B-5396: a sentence that names the field; never inspect output.
+  defp humanize_error(error), do: OpsCenterWeb.ErrorMessage.message(error)
 end

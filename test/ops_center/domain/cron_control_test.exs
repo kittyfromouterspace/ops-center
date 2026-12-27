@@ -328,7 +328,7 @@ defmodule OpsCenter.Domain.CronControlTest do
                a
              )
 
-    message = OpsCenter.ErrorText.plain(error)
+    assert %Ash.Error.Unknown{errors: [%{error: message}]} = error
 
     assert message =~ ~s(set_cron refused: invalid schedule "often")
     refute message =~ "Bread Crumbs"
