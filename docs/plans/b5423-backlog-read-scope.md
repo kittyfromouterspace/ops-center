@@ -72,6 +72,13 @@ So a key flagged `agent_principal` reads like staff. Only an admin can set
 the flag (`User.set_agent_principal`). **Owner to confirm**; removing the
 exemption is one clause in `Access.backlog_staff?/1`.
 
+### B-78 (ask on ticket), landed on main while this was in flight
+
+`BacklogActivity :waiting_for_me` and the `item_number` / `item_title`
+aggregates are reads on the activity trail, so the same policy filter covers
+them; a test pins `:waiting_for_me`. `:comment_from_page` is an update and
+stays admin only.
+
 ### Not changed
 
 - A `:user` in member scope (`USER_ROLE_SCOPE=member`, the default) still

@@ -265,6 +265,31 @@ defmodule OpsCenter.Planning.BacklogReadScopeTest do
     end
   end
 
+  describe "questions waiting for the caller (B-78)" do
+    test "a question on a ticket the caller cannot read is not listed", %{
+      member: member,
+      admin: admin,
+      tickets: t
+    } do
+      for scope <- [:mine, :other, :none] do
+        {:ok, _} =
+          BacklogActivity.create(
+            %{
+              backlog_item_id: t[{scope, :live}].id,
+              actor_id: admin.id,
+              action: :commented,
+              summary: "question on #{scope}",
+              metadata: %{"via" => "page", "asked_user_id" => member.id}
+            },
+            authorize?: false
+          )
+      end
+
+      {:ok, waiting} = BacklogActivity.waiting_for_me(actor: member)
+      assert Enum.map(waiting, & &1.summary) == ["question on mine"]
+    end
+  end
+
   describe "claims as a mission member" do
     test "live, for_item and the primary read are scoped", %{member: member, tickets: t} do
       hidden = MapSet.new(ids(t, :other) ++ ids(t, :none))
