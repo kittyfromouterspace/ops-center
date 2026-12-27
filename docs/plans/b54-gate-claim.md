@@ -16,7 +16,7 @@ the agent gates:
 
 - `--harness-only`: claim without a local gate (`local_status: "none"`).
 - Default: reuse this commit's green local report (or run the gate), then
-  claim `local_status: "ok"` with the test count, as the KFOS script did.
+  claim `local_status: "ok"` with the test count, as the earlier private script did.
 - `--no-wait`: submit and return. Otherwise poll
   `GET /api/gate_claims/<project>/<sha>` until the harness answers, and exit
   0 only when it's green.
