@@ -16,6 +16,9 @@ defmodule OpsCenterWeb.DeploymentsLive do
 
   require Ash.Query
 
+  # B-5398: same rule as the sidebar entry.
+  on_mount {OpsCenterWeb.LiveUserAuth, {:require, :staff}}
+
   @impl true
   def mount(_params, _session, socket) do
     if connected?(socket) do

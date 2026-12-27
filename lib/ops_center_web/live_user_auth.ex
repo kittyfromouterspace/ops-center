@@ -74,6 +74,20 @@ defmodule OpsCenterWeb.LiveUserAuth do
     end
   end
 
+  # B-5398: a page that is not in the user's sidebar refuses them, with the
+  # same predicate (OpsCenterWeb.Can) the sidebar uses. Declared in the
+  # LiveView itself: `on_mount {OpsCenterWeb.LiveUserAuth, {:require, :staff}}`.
+  def on_mount({:require, ability}, _params, _session, socket) do
+    if OpsCenterWeb.Can.can?(socket.assigns[:current_user], ability) do
+      {:cont, socket}
+    else
+      {:halt,
+       socket
+       |> Phoenix.LiveView.put_flash(:error, "You do not have access to that page.")
+       |> Phoenix.LiveView.redirect(to: ~p"/missions")}
+    end
+  end
+
   def on_mount(:live_no_user, _params, _session, socket) do
     if socket.assigns[:current_user] do
       {:halt, Phoenix.LiveView.redirect(socket, to: ~p"/")}
