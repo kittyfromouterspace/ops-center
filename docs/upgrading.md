@@ -150,11 +150,18 @@ their version.
   `email-confirmation`). All four sign-in mails, the invitation included, now
   come from one template in this repository, through every provider. A
   deployment on Postmark sends the new mails after the upgrade; its stored
-  templates are no longer used and can be deleted.
+  templates are no longer used and can be deleted. An install that
+  customised those Postmark templates loses the customisation.
 - **The pages before the app are OpsCenter's own (B-5407).** `/sign-in`,
   `/reset`, `/password-reset/<token>`, `/confirm_new_user/<token>`,
   `/magic_link/<token>` and `/sign-out` keep their paths. Asking for a sign-in
-  link moved from `/sign-in` to its own page, `/sign-in/link`. No migration.
+  link moved from `/sign-in` to its own page, `/sign-in/link`. The sign-in
+  and two-factor forms are plain pages on the shared layout, not LiveViews,
+  which stops password managers filling the wrong form. An expired or used
+  link shows "This link no longer works" with a way to ask for a new one.
+  `GET /sign-out` is now a confirmation page; signing out is
+  `DELETE /sign-out` (the sidebar's Sign out does this directly). No
+  migration.
 
 ## v1.1.43
 
