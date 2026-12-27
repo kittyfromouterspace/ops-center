@@ -630,7 +630,7 @@ defmodule OpsCenterWeb.Api.V1.OpenApi do
   end
 
   defp mc_needs_you do
-    counts = ~w(approvals refused situations findings expiring_acks incidents)
+    counts = ~w(approvals refused situations findings expiring_acks incidents questions)
 
     obj(%{
       "approvals" => arr(obj(Map.put(mc_proposal_props(), "incident", incident_context()))),
@@ -656,6 +656,8 @@ defmodule OpsCenterWeb.Api.V1.OpenApi do
             "severity" => str_nil()
           })
         ),
+      # B-78, additive.
+      "questions" => arr(obj(%{"number" => str(), "title" => str(), "asked_at" => dt()})),
       "findings_older" => int(),
       "count" => int(),
       "counts" => obj(Map.new(counts, &{&1, int()}))

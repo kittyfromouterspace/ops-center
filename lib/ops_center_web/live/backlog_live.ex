@@ -11,6 +11,7 @@ defmodule OpsCenterWeb.BacklogLive do
   import OpsCenterWeb.Live.AuthHelpers, only: [require_infrastructure_access: 1, admin?: 1]
 
   alias OpsCenter.Ash.SafeRead
+  alias OpsCenter.Planning.BacklogActivity
   alias OpsCenter.Planning.BacklogItem
   alias OpsCenter.Planning.SeedWorker
 
@@ -28,6 +29,15 @@ defmodule OpsCenterWeb.BacklogLive do
          |> assign(page_title: OpsCenterWeb.Nav.title(:backlog))
          |> assign(filter: "active", query: "", project: "", mission_group: "", show_new: false)
          |> assign(form_error: nil)
+         |> assign(
+           :waiting,
+           safe(
+             SafeRead.read(BacklogActivity,
+               action: :waiting_for_me,
+               actor: socket.assigns.current_user
+             )
+           )
+         )
          |> load_items()}
     end
   end
@@ -120,6 +130,26 @@ defmodule OpsCenterWeb.BacklogLive do
         </.button>
       </:actions>
     </.page_header>
+
+    <%!-- B-78: questions to this user, until they reply on the ticket page --%>
+    <section :if={@waiting != []} id="waiting-for-you" class="cyber-card p-4 mb-4">
+      <h2 class="font-bold text-sm mb-2">Waiting for you</h2>
+      <ul class="space-y-2">
+        <li :for={q <- @waiting} id={"question-#{q.id}"}>
+          <.link
+            navigate={"/backlog/#{q.item_number}#ticket-comment"}
+            class="block text-sm hover:text-primary"
+          >
+            <span class="font-mono text-primary">{q.item_number}</span>
+            {q.item_title}
+            <span class="block line-clamp-2 text-base-content/80">{q.summary}</span>
+            <span class="block text-xs text-base-content/70">
+              Asked by {q.actor_email} · <.time at={q.inserted_at} />
+            </span>
+          </.link>
+        </li>
+      </ul>
+    </section>
 
     <div class="flex flex-wrap items-center gap-2 mb-4">
       <button

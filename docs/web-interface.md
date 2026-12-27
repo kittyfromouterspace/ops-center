@@ -317,3 +317,14 @@ Custom infrastructure UI components:
 - `tab_nav` — Tab navigation with active state
 - `log_viewer` — Code block for log output
 - `empty_state` — Icon + message when no data
+
+## Questions on tickets (B-78)
+
+Admins can comment on a ticket page (`/backlog/B-NNN`) and choose one other active admin to ask for an answer.
+
+- The question is listed under **Waiting for you** at the top of the Backlog page of the person asked, and counted in **Needs you** on Mission Control.
+- It stays there until that person writes a comment on the ticket page. One comment answers all their open questions on that ticket.
+- A comment over MCP does not count as the answer: an agent uses its owner's key, so its comments carry the owner's name.
+- No email is sent.
+
+**Privacy:** comments are readable by everyone who can see tickets, agents included, are kept with the ticket, and are copied to the connected ticket tracker. Text that looks like a secret is refused, but the check only knows common patterns.

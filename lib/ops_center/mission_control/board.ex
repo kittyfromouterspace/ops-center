@@ -14,7 +14,8 @@ defmodule OpsCenter.MissionControl.Board do
       approval, proposals refused or errored at dispatch in the last 24 h
       (a `stale_target` failure is not a human's job — B-2493), situations that
       are `needs_human` or `stalled`, LIVE ops-agent findings, acks expiring
-      within 24 h, and unreviewed incidents.
+      within 24 h, unreviewed incidents, and ticket questions waiting for
+      this user's answer (B-78; no message text here).
 
   **Findings are counted only while live** (B-2495 b). On 2026-11-07, 213
   findings were open and 161 were older than 7 days; nearly nothing closes them
@@ -71,6 +72,7 @@ defmodule OpsCenter.MissionControl.Board do
   alias OpsCenter.Jobs.FindingJanitor
   alias OpsCenter.Maintenance.IncidentLink
   alias OpsCenter.MissionControl.FleetMap
+  alias OpsCenter.Planning.BacklogActivity
   alias OpsCenter.Planning.BacklogItem
 
   require Ash.Query
@@ -127,6 +129,7 @@ defmodule OpsCenter.MissionControl.Board do
           |> Ash.Query.filter(acknowledged_until <= ^expiring)
           |> read(actor),
         incidents: read(Incident, actor, action: :unreviewed),
+        questions: read(BacklogActivity, actor, action: :waiting_for_me),
         intents: read(ProjectIntent, actor),
         down_alerts:
           Alert
@@ -520,7 +523,11 @@ defmodule OpsCenter.MissionControl.Board do
       situations: situations,
       findings: findings,
       expiring_acks: acks,
-      incidents: incidents
+      incidents: incidents,
+      questions:
+        raw
+        |> Map.get(:questions, [])
+        |> Enum.map(&%{number: &1.item_number, title: &1.item_title, asked_at: &1.inserted_at})
     }
 
     count = sections |> Map.values() |> Enum.map(&length/1) |> Enum.sum()
