@@ -55,6 +55,11 @@ their version.
   for you" on their Backlog page and in Needs you on Mission Control until
   they reply on the ticket page. Nothing to set. API: `needs_you` gains
   `questions`.
+- **Mission users read only their own missions' tickets (B-5423).** Until now
+  a mission user could read the whole backlog over MCP, with its activity and
+  claims. They now read only tickets linked to a mission they are a member
+  of, and a ticket with no mission is not readable by them. Staff, and keys
+  flagged `agent_principal`, still read everything.
 
 ## v1.1.45
 
