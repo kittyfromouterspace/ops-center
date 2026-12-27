@@ -10,15 +10,65 @@ defmodule OpsCenterWeb.MissionsLive do
 
   import OpsCenterWeb.Live.AuthHelpers, only: [filter_projects: 2]
 
+  alias OpsCenter.Domain.FleetControl
+  alias OpsCenter.Domain.Server
   alias OpsCenter.MissionControl
+  alias OpsCenterWeb.FirstRun
+
+  # B-5395: the stacks `FleetControl :add_project` accepts, as words.
+  @stacks [
+    {"Phoenix", "phoenix"},
+    {"Elixir/OTP (no web framework)", "otp"},
+    {"Laravel", "laravel"},
+    {"PHP (plain)", "php_plain"},
+    {"Next.js", "nextjs"},
+    {"Flask", "flask"},
+    {"Static site", "static"}
+  ]
+
+  @new_mission %{"branch" => "main", "stack" => "phoenix"}
 
   @impl true
   def mount(_params, _session, socket) do
-    socket = assign(socket, page_title: "Missions", expanded_groups: MapSet.new())
+    socket =
+      assign(socket,
+        page_title: "Missions",
+        expanded_groups: MapSet.new(),
+        admin?: socket.assigns.current_user.platform_role == :admin,
+        show_form: false,
+        mission_form: to_form(@new_mission, as: :mission),
+        mission_error: nil,
+        servers: []
+      )
+
     {:ok, load(socket)}
   end
 
+  # B-5395: the form is part of the address (`/missions?new=1`), so the
+  # first-run checklist and the header can link to it.
   @impl true
+  def handle_params(params, _uri, socket) do
+    show? = socket.assigns.admin? and params["new"] == "1"
+
+    socket =
+      if show? and not socket.assigns.show_form,
+        do: assign(socket, servers: server_names(), mission_error: nil),
+        else: socket
+
+    {:noreply, assign(socket, show_form: show?)}
+  end
+
+  # A guarded event (OpsCenterWeb.StepUp): the repository named here decides
+  # which code runs on the servers.
+  @impl true
+  def handle_event("create_mission", %{"mission" => params}, socket) do
+    if socket.assigns.admin? do
+      create_mission(socket, params)
+    else
+      {:noreply, socket}
+    end
+  end
+
   def handle_event("toggle_group", %{"family" => family}, socket) do
     expanded = socket.assigns.expanded_groups
 
@@ -29,6 +79,84 @@ defmodule OpsCenterWeb.MissionsLive do
 
     {:noreply, assign(socket, :expanded_groups, expanded)}
   end
+
+  defp create_mission(socket, params) do
+    params = Map.take(params, ~w(name slug repo stack branch domain target_servers))
+    servers = params |> Map.get("target_servers", []) |> List.wrap() |> Enum.reject(&(&1 == ""))
+
+    args =
+      params
+      |> Map.put("target_servers", servers)
+      |> Map.new(fn {k, v} -> {k, if(is_binary(v), do: String.trim(v), else: v)} end)
+      |> Map.reject(fn {k, v} -> k in ~w(domain branch) and v == "" end)
+
+    with :ok <- check_filled(args),
+         {:ok, _message} <- add_project(args, socket.assigns.current_user) do
+      {:noreply,
+       socket
+       |> put_flash(
+         :info,
+         "Mission #{args["name"]} added. Next: prepare its servers with Provision on the Settings tab."
+       )
+       |> push_navigate(to: ~p"/missions/#{args["slug"]}")}
+    else
+      {:error, message} ->
+        {:noreply, assign(socket, mission_error: message, mission_form: to_form(params, as: :mission))}
+    end
+  end
+
+  defp check_filled(args) do
+    cond do
+      Enum.any?(~w(name slug repo stack), &(Map.get(args, &1, "") == "")) ->
+        {:error, "Fill in the name, the slug, the repository and the stack."}
+
+      args["target_servers"] == [] ->
+        {:error, "Choose at least one server for the mission to run on."}
+
+      true ->
+        :ok
+    end
+  end
+
+  defp add_project(args, user) do
+    FleetControl
+    |> Ash.ActionInput.for_action(:add_project, args, actor: user)
+    |> Ash.run_action()
+    |> case do
+      {:ok, message} -> {:ok, message}
+      {:error, error} -> {:error, add_error_message(error)}
+    end
+  end
+
+  defp add_error_message(error) do
+    case Ash.Error.to_error_class(error) do
+      %Ash.Error.Forbidden{} ->
+        "Only an admin can add a mission."
+
+      %{errors: [%{error: message} | _]} when is_binary(message) ->
+        "The mission could not be added: #{plain(message)}"
+
+      _ ->
+        "The mission could not be added. Check the fields and try again."
+    end
+  end
+
+  # The action's messages are written for the API, which says "project".
+  defp plain(message) do
+    message
+    |> String.replace(~r/^could not add project "[^"]*": /, "")
+    |> String.replace("project", "mission")
+  end
+
+  # authz: names only, for an admin (the form is not shown to anyone else).
+  defp server_names do
+    case Ash.read(Server, authorize?: false) do
+      {:ok, servers} -> servers |> Enum.map(& &1.name) |> Enum.sort()
+      _ -> []
+    end
+  end
+
+  defp stacks, do: @stacks
 
   defp load(socket) do
     groups =
@@ -42,8 +170,23 @@ defmodule OpsCenterWeb.MissionsLive do
         _, acc -> acc + 1
       end)
 
-    assign(socket, mission_groups: groups, mission_count: count, platform: platform(socket))
+    socket
+    |> assign(mission_groups: groups, mission_count: count, platform: platform(socket))
+    |> assign_first_run(groups)
   end
+
+  # B-5395: with no missions, an admin sees what the installation still
+  # needs. Nobody else can do those steps, so they are not shown them.
+  defp assign_first_run(socket, []) do
+    if socket.assigns.admin? do
+      steps = FirstRun.steps(socket.assigns.current_user)
+      assign(socket, first_run_steps: if(FirstRun.first_run?(steps), do: steps))
+    else
+      assign(socket, first_run_steps: nil)
+    end
+  end
+
+  defp assign_first_run(socket, _groups), do: assign(socket, first_run_steps: nil)
 
   # B-5260: a linked test/live pair is one row, the live one (its page has the
   # TEST | LIVE switch). A test project whose live side the viewer can't see
@@ -78,12 +221,112 @@ defmodule OpsCenterWeb.MissionsLive do
   def render(assigns) do
     ~H"""
     <div class="max-w-5xl mx-auto">
-      <div class="flex items-center gap-2 mb-6">
-        <span class="text-primary/40 text-xs font-bold">//</span>
-        <h2 class="text-lg font-bold tracking-wider text-primary uppercase">Missions</h2>
-        <span class="flex-1 h-px bg-primary/10"></span>
-        <span class="badge badge-sm font-mono">{@mission_count}</span>
-      </div>
+      <.page_header title="Missions" subtitle={missions_subtitle(@mission_count)}>
+        <:actions>
+          <.button
+            :if={@admin? and not @show_form}
+            id="add-mission"
+            patch={~p"/missions?new=1"}
+            variant="primary"
+            size="sm"
+          >
+            Add a mission
+          </.button>
+        </:actions>
+      </.page_header>
+
+      <section :if={@show_form} id="mission-new" class="cyber-card p-5 mb-8">
+        <h2 class="text-base font-bold tracking-wider text-primary">Add a mission</h2>
+        <p class="text-sm text-base-content/70 mt-1 mb-4">
+          This records the mission. Its page then lets you provision it and follow the first build.
+          Which stack fits is in the <a
+            href={FirstRun.doc_url(:missions)}
+            target="_blank"
+            rel="noopener"
+            class="link link-primary"
+          >stack guide</a>.
+        </p>
+
+        <p
+          :if={@mission_error}
+          id="mission-form-error"
+          role="alert"
+          class="alert alert-error text-sm mb-4"
+        >
+          {@mission_error}
+        </p>
+
+        <p :if={@servers == []} id="mission-form-no-servers" class="alert alert-warning text-sm mb-4">
+          <span>
+            A mission runs on a server, and there are none yet. Add one with the <a
+              href={FirstRun.doc_url(:servers)}
+              target="_blank"
+              rel="noopener"
+              class="link"
+            >host setup guide</a>, then come back.
+          </span>
+        </p>
+
+        <.form
+          for={@mission_form}
+          id="mission-form"
+          phx-submit="create_mission"
+          class="grid grid-cols-1 md:grid-cols-2 gap-x-4 gap-y-1"
+        >
+          <.input field={@mission_form[:name]} label="Name" placeholder="Shop" required />
+          <.input
+            field={@mission_form[:slug]}
+            label="Slug (lowercase letters, digits, - or _; also the database name)"
+            placeholder="shop"
+            pattern="[a-z0-9_-]+"
+            maxlength="63"
+            required
+          />
+          <.input
+            field={@mission_form[:repo]}
+            label="Repository (the Git address the build clones)"
+            placeholder="git@github.com:example-org/shop.git"
+            required
+          />
+          <.input field={@mission_form[:stack]} type="select" label="Stack" options={stacks()} />
+          <.input field={@mission_form[:branch]} label="Branch or tag to follow" />
+          <.input
+            field={@mission_form[:domain]}
+            label="Public domain (optional)"
+            placeholder="shop.example.org"
+          />
+
+          <fieldset :if={@servers != []} id="mission-form-servers" class="md:col-span-2 mb-2">
+            <legend class="text-sm mb-1">Servers to run on</legend>
+            <div class="flex flex-wrap gap-x-6 gap-y-1">
+              <label :for={name <- @servers} class="flex items-center gap-2 text-sm cursor-pointer">
+                <input
+                  type="checkbox"
+                  name="mission[target_servers][]"
+                  value={name}
+                  checked={name in List.wrap(@mission_form[:target_servers].value)}
+                  class="checkbox checkbox-sm checkbox-primary"
+                />
+                <span class="font-mono">{name}</span>
+              </label>
+            </div>
+          </fieldset>
+
+          <div class="md:col-span-2 flex gap-2">
+            <.button
+              type="submit"
+              variant="primary"
+              size="sm"
+              disabled_reason={if @servers == [], do: "Add a server first."}
+            >
+              Add mission
+            </.button>
+            <.button id="mission-form-cancel" patch={~p"/missions"} variant="ghost" size="sm">
+              Cancel
+            </.button>
+          </div>
+        </.form>
+      </section>
 
       <div :if={@mission_groups != []} class="flex flex-col gap-2" id="mission-groups">
         <%= for row <- @mission_groups do %>
@@ -113,11 +356,23 @@ defmodule OpsCenterWeb.MissionsLive do
           <% end %>
         <% end %>
       </div>
-      <.empty_state
-        :if={@mission_groups == []}
-        message="No missions registered"
-        icon_name="hero-folder"
-      />
+      <FirstRun.checklist :if={@first_run_steps} steps={@first_run_steps} />
+
+      <div :if={@mission_groups == [] and is_nil(@first_run_steps)} id="missions-empty">
+        <.empty_state
+          message="No missions yet."
+          icon_name="hero-folder"
+        >
+          <:action>
+            <.link :if={@admin?} patch={~p"/missions?new=1"} class="link link-primary">
+              Add a mission
+            </.link>
+            <span :if={!@admin?}>
+              An admin adds missions and gives you access to them.
+            </span>
+          </:action>
+        </.empty_state>
+      </div>
 
       <section :if={@platform != []} id="platform-projects" class="mt-10">
         <div class="flex items-center gap-2 mb-2">
@@ -135,6 +390,10 @@ defmodule OpsCenterWeb.MissionsLive do
     </div>
     """
   end
+
+  defp missions_subtitle(0), do: "The applications this OpsCenter runs."
+  defp missions_subtitle(1), do: "The applications this OpsCenter runs: 1 mission."
+  defp missions_subtitle(n), do: "The applications this OpsCenter runs: #{n} missions."
 
   attr :s, :map, required: true
 

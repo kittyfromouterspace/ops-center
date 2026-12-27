@@ -1,7 +1,7 @@
 defmodule OpsCenterWeb.FirstRunTest do
   @moduledoc """
   B-5395: the first-run checklist says what a new installation still needs
-  and where each step is done, and an empty list can carry a next step.
+  and where each step is done.
   """
   use OpsCenterWeb.ConnCase, async: false
 
@@ -59,7 +59,10 @@ defmodule OpsCenterWeb.FirstRunTest do
     end
 
     test "OpsCenter's own parts are not a mission" do
-      Factory.create!(:project, %{system: true})
+      :project
+      |> Factory.create!()
+      |> Ash.Changeset.for_update(:adopt_as_system, %{}, authorize?: false)
+      |> Ash.update!(authorize?: false)
 
       refute :mission in done(FirstRun.steps(create_admin()))
     end
@@ -101,28 +104,6 @@ defmodule OpsCenterWeb.FirstRunTest do
       # A done step needs no link.
       assert doc |> LazyHTML.query("#first-run-server a") |> Enum.count() == 0
       assert LazyHTML.text(doc) =~ "1 of 2 done"
-    end
-  end
-
-  describe "empty_guide/1" do
-    test "shows one sentence as written and the next step" do
-      html =
-        render_component(
-          fn assigns ->
-            ~H"""
-            <FirstRun.empty_guide id="things-empty" message="No things yet.">
-              <:action><a href="/things/new">Add a thing</a></:action>
-            </FirstRun.empty_guide>
-            """
-          end,
-          %{}
-        )
-
-      doc = LazyHTML.from_fragment(html)
-      assert doc |> LazyHTML.query("#things-empty p") |> LazyHTML.text() == "No things yet."
-      assert doc |> LazyHTML.query(~s(#things-empty a[href="/things/new"])) |> Enum.count() == 1
-      # Sentence case in the markup too: no CSS upcasing.
-      refute html =~ "uppercase"
     end
   end
 

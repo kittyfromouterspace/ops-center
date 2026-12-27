@@ -32,6 +32,7 @@ defmodule OpsCenterWeb.StepUp do
 
   alias OpsCenter.Accounts.SecondFactor
   alias OpsCenterWeb.MissionLive
+  alias OpsCenterWeb.MissionsLive
   alias OpsCenterWeb.SecretsLive
   alias OpsCenterWeb.SecurityLive
   alias OpsCenterWeb.SettingsLive
@@ -43,7 +44,9 @@ defmodule OpsCenterWeb.StepUp do
     SettingsLive => ~w(revoke_fleet_key disconnect_github remove_github_app save_addon toggle_addon delete_addon),
     SecurityLive => ~w(create_api_key),
     # B-30: where a project is built from decides which code gets its secrets.
-    MissionLive => ~w(confirm_repo)
+    MissionLive => ~w(confirm_repo),
+    # B-5395: adding a mission names the repository whose code will run.
+    MissionsLive => ~w(create_mission)
   }
 
   @doc "The guarded events, per LiveView."

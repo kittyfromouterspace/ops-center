@@ -274,10 +274,11 @@ defmodule OpsCenterWeb.StepUpTest do
 
   test "the confirm event means nothing on an unguarded page", %{conn: conn} do
     {user, secret} = totp_admin()
-    {:ok, view, _} = live(sign_in(conn, user, stale()), "/missions")
+    {:ok, view, _} = live(sign_in(conn, user, stale()), "/servers")
     Process.flag(:trap_exit, true)
 
-    # No hook takes it and MissionsLive has no such handler.
+    # No hook takes it and ServersLive has no such handler (B-5395 made
+    # /missions a guarded page).
     ExUnit.CaptureLog.capture_log(fn ->
       assert catch_exit(render_hook(view, "step_up_confirm", %{"code" => code(secret)}))
     end)

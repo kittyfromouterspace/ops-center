@@ -9,12 +9,6 @@ is empty on a new install.
 
 ## What this branch does
 1. **`OpsCenterWeb.FirstRun`** (new module, no shared file edited):
-   - `empty_guide/1`: an empty state with one sentence and an `:action`
-     slot. Its attributes and slot are those of `empty_state` in
-     `ops_center_ui` 1.2.0 (B-5403). `origin/main` pins v1.1.0 when this
-     branch starts, and that `empty_state` has no action slot. Once 1.2.0 is
-     on main, each `<FirstRun.empty_guide>` becomes `<.empty_state>` with no
-     other change.
    - `steps/1` and `checklist/1`: the first-run checklist (add a server, add
      a mission, connect GitHub, turn on two-step sign-in), each step done or
      not from what the database says, each with a link to where it is done.
@@ -29,7 +23,9 @@ is empty on a new install.
      repository decides which code runs on the servers;
    - with no missions: the checklist for admins, a plain sentence for
      everyone else.
-3. **Empty states with a next step** on the list pages that stay: Servers,
+3. **Empty states with a next step** (`<.empty_state>` with its `:action`
+   slot, from `ops_center_ui` 1.2.0; the branch was rebased onto it after
+   B-5403 merged) on the list pages that stay: Servers,
    Databases, Deployments, Secrets (secrets, environment variables, no
    missions), Users, Incidents, Logs, Reboot waves, Cost.
 4. **Databases** shows the databases OpsCenter manages (a mission's
@@ -65,7 +61,7 @@ No migration.
 
 ## Tests
 - `test/ops_center_web/first_run_test.exs`: steps reflect servers, missions,
-  GitHub and 2FA; the component renders links.
+  GitHub and 2FA; the checklist renders links.
 - `test/ops_center_web/live/missions_create_test.exs`: header and action,
   form at `?new=1`, a mission is created and opened, validation errors stay
   on the form, a non-admin gets neither action nor form, step-up asks for a

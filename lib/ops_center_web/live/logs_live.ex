@@ -464,11 +464,13 @@ defmodule OpsCenterWeb.LogsLive do
       </div>
 
       <%!-- Empty state --%>
-      <.empty_state
-        :if={!@loading and @logs == []}
-        message="No signal intercepts found // Adjust filters or wait for data"
-        icon_name="hero-signal"
-      />
+      <div :if={!@loading and @logs == []} id="logs-empty">
+        <.empty_state message="No log lines match." icon_name="hero-signal">
+          <:action>
+            Change the filters or the time range. A new mission's lines arrive once its first VM runs.
+          </:action>
+        </.empty_state>
+      </div>
 
       <%!-- Log table + detail --%>
       <div :if={!@loading and @logs != []} class="flex gap-4">

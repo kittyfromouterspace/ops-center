@@ -21,7 +21,7 @@ defmodule OpsCenterWeb.CostAllocationLive do
          |> assign(page_title: OpsCenterWeb.Nav.title(:cost_allocation))
          |> assign(config: CostModel.config())
          |> assign(months: persisted_months())
-         |> load_month("previous")}
+         |> load_default_month()}
     end
   end
 
@@ -31,6 +31,13 @@ defmodule OpsCenterWeb.CostAllocationLive do
   end
 
   # ---- data loading -------------------------------------------------------
+
+  # B-5395: the previous month is the last complete one, but it is only
+  # stored once the installation has lived through a month end. Until then
+  # the current month is the only one with numbers.
+  defp load_default_month(socket) do
+    load_month(socket, if(socket.assigns.months == [], do: "current", else: "previous"))
+  end
 
   defp load_month(socket, spec) do
     {:ok, period} = Period.resolve(spec)
@@ -115,6 +122,7 @@ defmodule OpsCenterWeb.CostAllocationLive do
       <div class="text-xs text-base-content/40 uppercase mb-2">Billing month</div>
       <div class="flex flex-wrap gap-2">
         <button
+          id="cost-month-previous"
           class={month_btn_class(@selected == "previous")}
           phx-click="select_month"
           phx-value-month="previous"
@@ -122,6 +130,7 @@ defmodule OpsCenterWeb.CostAllocationLive do
           Previous month
         </button>
         <button
+          id="cost-month-current"
           class={month_btn_class(@selected == "current")}
           phx-click="select_month"
           phx-value-month="current"
@@ -143,7 +152,7 @@ defmodule OpsCenterWeb.CostAllocationLive do
       <div class="grid grid-cols-1 md:grid-cols-3 gap-4">
         <div>
           <div class="text-xs text-base-content/40 uppercase">Month</div>
-          <div class="font-mono text-lg text-primary/90">{@period.label}</div>
+          <div id="cost-month" class="font-mono text-lg text-primary/90">{@period.label}</div>
         </div>
         <div>
           <div class="text-xs text-base-content/40 uppercase">Data source</div>
@@ -166,10 +175,17 @@ defmodule OpsCenterWeb.CostAllocationLive do
       </p>
     </div>
 
-    <div :if={@rows == []} class="cyber-card p-6 text-center">
-      <p class="text-base-content/40">
-        No usage recorded for {@period.label} yet — the sampler (B-670) began collecting recently.
-      </p>
+    <div :if={@rows == []} id="cost-empty">
+      <.empty_state
+        message={"No usage recorded for #{@period.label} yet."}
+        icon_name="hero-banknotes"
+        class="cyber-card"
+      >
+        <:action>
+          Usage is measured while missions run. Numbers show here once a mission has been running
+          for a while<span :if={@selected != "current"}>; the current month may already have some</span>.
+        </:action>
+      </.empty_state>
     </div>
 
     <div :if={@rows != []} class="cyber-card p-0 overflow-x-auto">
