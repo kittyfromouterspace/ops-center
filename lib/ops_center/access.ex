@@ -39,6 +39,20 @@ defmodule OpsCenter.Access do
     end
   end
 
+  @doc """
+  B-5423: may `actor` read the whole planning backlog? An admin, a platform
+  `:user`, or a key flagged `agent_principal` (the ops agent's key is a
+  mission user with that flag: it files and claims tickets with no mission).
+
+  Everyone else, i.e. a mission user, reads a ticket only through a
+  `ProjectMembership` on one of the ticket's missions. That half is a policy
+  filter on the planning resources, so the database applies it.
+  """
+  @spec backlog_staff?(term()) :: boolean()
+  def backlog_staff?(actor) do
+    role(actor) in [:admin, :user] or Map.get(actor || %{}, :agent_principal) == true
+  end
+
   @doc "True when `actor` may see project `slug` (a fleet operator, or a member)."
   @spec project_access?(term(), String.t() | nil) :: boolean()
   def project_access?(actor, slug) when is_binary(slug) do
