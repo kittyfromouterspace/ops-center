@@ -62,7 +62,18 @@ defmodule OpsCenter.Domain.OperatorAction do
       call times out or crashes. The caller updates :outcome afterwards.
       """
 
-      accept [:action_type, :project_id, :server_id, :target_version, :reason, :actor_id]
+      # B-5396: actor_email was an attribute nothing could write; /drift sent
+      # it, so every dispatch from that page was refused before it ran.
+      accept [
+        :action_type,
+        :project_id,
+        :server_id,
+        :target_version,
+        :reason,
+        :actor_id,
+        :actor_email
+      ]
+
       change set_attribute(:executed_at, &DateTime.utc_now/0)
       change set_attribute(:outcome, :pending)
     end

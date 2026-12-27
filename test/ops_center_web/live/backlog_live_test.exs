@@ -91,6 +91,37 @@ defmodule OpsCenterWeb.BacklogLiveTest do
       assert {:ok, item} = BacklogItem.by_number("B-510", authorize?: false)
       assert item.title == "Fresh ticket"
     end
+
+    # B-5396: "not-a-number" was stored as a ticket number.
+    test "a number that is not B-<digits> is refused with the reason", %{conn: conn} do
+      {:ok, view, _html} = conn |> log_in_user(Factory.create!(:admin)) |> live(~p"/backlog")
+      render_click(view, "toggle_new")
+
+      view
+      |> form("#new-ticket-form", %{
+        "item" => %{"number" => "not-a-number", "title" => "Bad number"}
+      })
+      |> render_submit()
+
+      assert has_element?(view, "#new-ticket-error", "Number must look like B-123")
+
+      assert {:ok, nil} =
+               BacklogItem.by_number("not-a-number", authorize?: false, not_found_error?: false)
+    end
+
+    test "leaving the number out lets OpsCenter give the next one", %{conn: conn} do
+      {:ok, view, _html} = conn |> log_in_user(Factory.create!(:admin)) |> live(~p"/backlog")
+      render_click(view, "toggle_new")
+
+      view
+      |> form("#new-ticket-form", %{
+        "item" => %{"number" => "", "title" => "Numbered by the server"}
+      })
+      |> render_submit()
+
+      {path, _flash} = assert_redirect(view)
+      assert path =~ ~r{\A/backlog/B-\d+\z}
+    end
   end
 
   describe "detail (/backlog/:number)" do

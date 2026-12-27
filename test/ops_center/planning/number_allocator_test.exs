@@ -72,7 +72,9 @@ defmodule OpsCenter.Planning.NumberAllocatorTest do
 
     test "a non-conforming number does not derail allocation" do
       file!(%{number: "B-100"})
-      file!(%{number: "OC-C"})
+      # B-5396: :create now refuses a number that is not B-<digits>; the
+      # import path can still bring one in.
+      BacklogItem.upsert!("OC-C", %{title: "t"}, actor: @admin)
 
       assert file!(%{}).number == "B-101"
     end

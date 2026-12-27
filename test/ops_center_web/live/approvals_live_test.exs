@@ -155,7 +155,9 @@ defmodule OpsCenterWeb.ApprovalsLiveTest do
     |> form("#proposal-#{p.id} form", %{reason: " "})
     |> render_submit(%{"decision" => "approve"})
 
-    assert render(view) =~ "a reason is required"
+    # B-5396: said next to the form it belongs to, not only in a flash.
+    assert has_element?(view, "#proposal-#{p.id}-error", "Give a reason")
+    assert has_element?(view, ~s(#proposal-#{p.id} input[name="reason"][required]))
     assert reload(p).status == :awaiting_approval
 
     view
@@ -186,6 +188,31 @@ defmodule OpsCenterWeb.ApprovalsLiveTest do
 
     view |> element("#approved-#{p.id} button", "Dispatch") |> render_click()
     assert reload(p).status == :executed
+  end
+
+  # B-5396: Reject with no reason looked as if nothing had happened.
+  test "reject with an empty reason says a reason is needed and rejects nothing", %{
+    conn: conn,
+    admin: admin
+  } do
+    p = propose!()
+    other = propose!()
+    {:ok, view, _} = open(conn, admin)
+
+    view
+    |> form("#proposal-#{p.id} form", %{reason: ""})
+    |> render_submit(%{"decision" => "reject"})
+
+    assert has_element?(view, "#proposal-#{p.id}-error", "Give a reason")
+    refute has_element?(view, "#proposal-#{other.id}-error")
+    assert reload(p).status == :awaiting_approval
+
+    view
+    |> form("#proposal-#{p.id} form", %{reason: "not needed"})
+    |> render_submit(%{"decision" => "reject"})
+
+    assert reload(p).status == :rejected
+    refute has_element?(view, "#proposal-#{other.id}-error")
   end
 
   test "reject records the reason", %{conn: conn, admin: admin} do

@@ -79,30 +79,15 @@ defmodule OpsCenterWeb.Layouts do
   def app(assigns) do
     ~H"""
     <.app_shell id="ops-shell" main_id="ops-main" mobile_title="OPS//CENTER">
-      <:mobile_actions>
-        <span class="cyber-status-dot online mr-2"></span>
-        <span class="text-xs text-primary/60">ONLINE</span>
-      </:mobile_actions>
-
+      <%!-- B-5396: no status here that data does not stand behind (it said
+           "Systems Nominal", "ONLINE", a security level and a made-up
+           version, always). The running release is in the sidebar footer. --%>
       <:sidebar_header>
         <.app_header
           title="OPS//CENTER"
-          subtitle="Cyber Command v2.0"
+          status={false}
           image_src={~p"/images/ops-center-mark.svg"}
         />
-
-        <%!-- System Status Bar --%>
-        <div class="px-4 py-2 border-b border-primary/10 flex items-center justify-between">
-          <div class="flex items-center gap-1.5">
-            <span class="cyber-status-dot online"></span>
-            <span class="text-[0.6rem] tracking-wider text-success/80 uppercase">
-              Systems Nominal
-            </span>
-          </div>
-          <span class="text-[0.55rem] text-primary/30 tracking-wider font-mono">
-            {if mission_user?(assigns), do: "SEC-LVL:2", else: "SEC-LVL:5"}
-          </span>
-        </div>
       </:sidebar_header>
 
       <:sidebar_nav>
@@ -202,10 +187,7 @@ defmodule OpsCenterWeb.Layouts do
           >
             {running_version_label()}
           </div>
-          <div class="flex items-center justify-between">
-            <span class="system-ticker">
-              <span class="animate-cyber-pulse">SYS::ACTIVE</span>
-            </span>
+          <div class="flex items-center justify-end">
             <%!-- B-5407: a form that posts, so signing out does not depend on
                  JavaScript and never lands on the confirmation page. --%>
             <.form
@@ -248,10 +230,6 @@ defmodule OpsCenterWeb.Layouts do
       incidents_count: assigns[:sidebar_incidents_count] || 0,
       addons: assigns[:sidebar_addons] || []
     })
-  end
-
-  defp mission_user?(assigns) do
-    assigns[:current_user] != nil and assigns.current_user.platform_role == :mission_user
   end
 
   # B-5397: an entry is active on its own path and below it, so a detail

@@ -70,7 +70,9 @@ defmodule OpsCenterWeb.DeploymentLive do
 
   def handle_info({:fusebox_vm_events, %{event: event, vm_name: vm_name, payload: payload}}, socket) do
     # Only track VM events during active deployments
-    if socket.assigns.deployment.status in [:pending, :running] do
+    # B-5396: these are the Deployment statuses of a deployment still under
+    # way (it used to test :running, which is not one).
+    if socket.assigns.deployment.status in [:pending, :building, :deploying] do
       vm_event = %{
         event: event,
         vm_name: vm_name,
@@ -247,7 +249,7 @@ defmodule OpsCenterWeb.DeploymentLive do
       </.dossier_card>
     </div>
 
-    <div :if={@vm_events != []} class="mt-6">
+    <div :if={@vm_events != []} id="vm-events" class="mt-6">
       <h3 class="font-bold text-sm tracking-wider uppercase text-primary/90 mb-3">
         // VM State Transitions
       </h3>

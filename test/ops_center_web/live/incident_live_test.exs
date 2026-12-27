@@ -249,4 +249,54 @@ defmodule OpsCenterWeb.IncidentLiveTest do
     assert html =~ "Dismissal reversed"
     assert incident!(primary.id).status == :draft
   end
+
+  # B-5396: the draft textarea had a change event but no name and no form, so
+  # the browser refused to send it and Publish stored the unedited draft.
+  describe "editing the draft" do
+    @edited "# Incident\n\n## Timeline\n\n- boot\n- edited by a person"
+
+    setup %{conn: conn} do
+      primary = draft(@t0)
+
+      {:ok, view, _html} =
+        conn |> log_in_user(Factory.create!(:admin)) |> live(~p"/incidents/#{primary.id}")
+
+      view |> element("#draft-edit") |> render_click()
+      %{view: view, primary: primary}
+    end
+
+    test "the editor is a form with a named field and a button", %{view: view} do
+      assert has_element?(view, ~s(form#draft-form textarea[name="draft"]))
+      assert has_element?(view, ~s(form#draft-form button[type="submit"]))
+    end
+
+    test "typing reaches the page, and Publish stores the edited text", %{
+      view: view,
+      primary: primary
+    } do
+      view |> form("#draft-form", %{"draft" => @edited}) |> render_change()
+      view |> form("#draft-form", %{"draft" => @edited}) |> render_submit()
+
+      refute has_element?(view, "#draft-form")
+      assert has_element?(view, "#draft-text", "edited by a person")
+      assert has_element?(view, "#draft-unpublished")
+      # Nothing is stored before Publish.
+      refute incident!(primary.id).draft_markdown =~ "edited by a person"
+
+      view |> element("#draft-publish") |> render_click()
+
+      published = incident!(primary.id)
+      assert published.status == :published
+      assert published.draft_markdown =~ "edited by a person"
+      refute has_element?(view, "#draft-unpublished")
+    end
+
+    test "cancel drops the edits", %{view: view} do
+      view |> form("#draft-form", %{"draft" => @edited}) |> render_change()
+      view |> element("#draft-cancel") |> render_click()
+
+      refute has_element?(view, "#draft-text", "edited by a person")
+      refute has_element?(view, "#draft-unpublished")
+    end
+  end
 end

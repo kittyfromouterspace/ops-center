@@ -39,6 +39,14 @@ defmodule OpsCenterWeb.DriftLive do
 
   require Ash.Query
 
+  # The actions the row menu offers, by the string the browser sends.
+  @dispatch_actions %{
+    "start_vm" => :start_vm,
+    "stop_vm" => :stop_vm,
+    "abandon_swap" => :abandon_swap,
+    "apply_config" => :apply_config
+  }
+
   @impl true
   def mount(_params, _session, socket) do
     case require_infrastructure_access(socket) do
@@ -92,17 +100,24 @@ defmodule OpsCenterWeb.DriftLive do
         {:noreply, socket}
 
       :ok ->
-        action = String.to_existing_atom(params["action"])
+        # B-5396: only the actions the row menu offers; anything else is
+        # ignored rather than turned into an atom.
+        case Map.fetch(@dispatch_actions, params["action"]) do
+          {:ok, action} ->
+            modal = %{
+              action: action,
+              project_slug: params["slug"],
+              server_name: params["server"],
+              target_version: params["target"] || "",
+              reason: "",
+              reason_error: nil
+            }
 
-        modal = %{
-          action: action,
-          project_slug: params["slug"],
-          server_name: params["server"],
-          target_version: params["target"] || "",
-          reason: ""
-        }
+            {:noreply, assign(socket, dispatch_modal: modal)}
 
-        {:noreply, assign(socket, dispatch_modal: modal)}
+          :error ->
+            {:noreply, socket}
+        end
     end
   end
 
@@ -110,25 +125,27 @@ defmodule OpsCenterWeb.DriftLive do
     {:noreply, assign(socket, dispatch_modal: nil)}
   end
 
-  def handle_event("dispatch_reason_change", %{"reason" => reason}, socket) do
-    case socket.assigns.dispatch_modal do
-      nil ->
-        {:noreply, socket}
-
-      modal ->
-        {:noreply, assign(socket, dispatch_modal: %{modal | reason: reason})}
-    end
-  end
-
-  def handle_event("confirm_dispatch", _params, socket) do
+  # B-5396: the reason arrives with the form (it used to be read from a
+  # stale assign, so it was always empty). Required: it is the audit trail.
+  def handle_event("confirm_dispatch", params, socket) do
     case require_admin(socket) do
       {:error, socket} ->
         {:noreply, socket}
 
       :ok ->
-        modal = socket.assigns.dispatch_modal
-        socket = do_dispatch(socket, modal)
-        {:noreply, socket}
+        reason = String.trim(params["reason"] || "")
+
+        case socket.assigns.dispatch_modal do
+          nil ->
+            {:noreply, socket}
+
+          modal when reason == "" ->
+            error = "Give a reason. It is written to the audit log."
+            {:noreply, assign(socket, dispatch_modal: %{modal | reason: "", reason_error: error})}
+
+          modal ->
+            {:noreply, do_dispatch(socket, %{modal | reason: reason})}
+        end
     end
   end
 
@@ -441,51 +458,81 @@ defmodule OpsCenterWeb.DriftLive do
       icon_name="hero-arrow-path"
     />
 
-    <%!-- Operator dispatch confirmation modal (B-010) --%>
-    <div :if={@dispatch_modal != nil} class="modal modal-open">
-      <div class="modal-box max-w-md">
-        <h3 class="font-bold font-mono text-sm mb-1">DISPATCH PRIMITIVE</h3>
+    <%!-- Operator dispatch confirmation (B-010). B-5396: a form, so the
+         reason is submitted with it. --%>
+    <div :if={@dispatch_modal != nil} id="dispatch-dialog" class="modal modal-open">
+      <.form
+        for={%{}}
+        id="dispatch-form"
+        phx-submit="confirm_dispatch"
+        class="modal-box max-w-md"
+      >
+        <h3 class="font-bold text-sm mb-1">Dispatch an action</h3>
         <p class="text-xs opacity-70 mb-4">
-          Action is logged before execution. Actuator calls are idempotent.
+          This acts on the server directly, not through the reconciler. It is written to the audit log before it runs.
         </p>
 
-        <div class="bg-base-200 rounded p-3 text-xs font-mono mb-4 space-y-1">
-          <div><span class="opacity-60">action //</span> {@dispatch_modal.action}</div>
-          <div><span class="opacity-60">project //</span> {@dispatch_modal.project_slug}</div>
-          <div><span class="opacity-60">server //</span> {@dispatch_modal.server_name}</div>
-          <div :if={@dispatch_modal.target_version not in [nil, ""]}>
-            <span class="opacity-60">target //</span> {short(@dispatch_modal.target_version)}
+        <dl class="bg-base-200 rounded p-3 text-xs font-mono mb-4 space-y-1">
+          <div>
+            <dt class="inline opacity-60">Action:</dt>
+            <dd class="inline">{dispatch_action_label(@dispatch_modal.action)}</dd>
           </div>
-        </div>
+          <div>
+            <dt class="inline opacity-60">Mission:</dt>
+            <dd class="inline">{@dispatch_modal.project_slug}</dd>
+          </div>
+          <div>
+            <dt class="inline opacity-60">Server:</dt>
+            <dd class="inline">{@dispatch_modal.server_name}</dd>
+          </div>
+          <div :if={@dispatch_modal.target_version not in [nil, ""]}>
+            <dt class="inline opacity-60">Version:</dt>
+            <dd class="inline">{short(@dispatch_modal.target_version)}</dd>
+          </div>
+        </dl>
 
         <div class="form-control mb-4">
-          <label class="label">
-            <span class="label-text text-xs">Reason (required for audit log)</span>
+          <label class="label" for="dispatch-reason">
+            <span class="label-text text-xs">Reason</span>
           </label>
           <input
             type="text"
-            class="input input-bordered input-sm font-mono"
-            placeholder="e.g. reconciler stuck, manual recovery"
-            value={@dispatch_modal.reason}
-            phx-keyup="dispatch_reason_change"
-            phx-value-reason={@dispatch_modal.reason}
-            phx-blur="dispatch_reason_change"
+            id="dispatch-reason"
             name="reason"
-            phx-target={self()}
+            value={@dispatch_modal.reason}
+            class={[
+              "input input-bordered input-sm font-mono",
+              @dispatch_modal.reason_error && "input-error"
+            ]}
+            placeholder="For example: reconciler stuck, manual recovery"
+            autocomplete="off"
+            required
+            phx-mounted={JS.focus()}
           />
+          <p
+            :if={@dispatch_modal.reason_error}
+            id="dispatch-reason-error"
+            role="alert"
+            class="text-xs text-error mt-1"
+          >
+            {@dispatch_modal.reason_error}
+          </p>
         </div>
 
         <div class="modal-action">
-          <button class="btn btn-sm btn-ghost" phx-click="cancel_dispatch">Cancel</button>
           <button
-            class="btn btn-sm btn-error"
-            phx-click="confirm_dispatch"
-            disabled={String.trim(@dispatch_modal.reason) == ""}
+            type="button"
+            id="dispatch-cancel"
+            class="btn btn-sm btn-ghost"
+            phx-click="cancel_dispatch"
           >
+            Cancel
+          </button>
+          <button type="submit" class="btn btn-sm btn-error" phx-disable-with="Dispatching...">
             Dispatch
           </button>
         </div>
-      </div>
+      </.form>
       <div class="modal-backdrop" phx-click="cancel_dispatch"></div>
     </div>
 
@@ -656,6 +703,11 @@ defmodule OpsCenterWeb.DriftLive do
 
   ## Dispatch implementation
 
+  defp dispatch_action_label(:start_vm), do: "Start VM"
+  defp dispatch_action_label(:stop_vm), do: "Stop VM"
+  defp dispatch_action_label(:abandon_swap), do: "Abandon swap"
+  defp dispatch_action_label(:apply_config), do: "Apply config"
+
   defp do_dispatch(socket, %{
          action: action,
          project_slug: slug,
@@ -676,12 +728,18 @@ defmodule OpsCenterWeb.DriftLive do
       case result do
         :ok ->
           socket
-          |> put_flash(:info, "#{action} dispatched for #{slug}/#{server_name}")
+          |> put_flash(
+            :info,
+            "#{dispatch_action_label(action)} dispatched for #{slug} on #{server_name}."
+          )
           |> assign(dispatch_modal: nil, rows: load_rows(user))
 
         {:error, reason} ->
           socket
-          |> put_flash(:error, "#{action} failed: #{inspect(reason)}")
+          |> put_flash(
+            :error,
+            "#{dispatch_action_label(action)} failed for #{slug} on #{server_name}: #{inspect(reason)}"
+          )
           |> assign(dispatch_modal: nil, rows: load_rows(user))
       end
     else
@@ -802,7 +860,7 @@ defmodule OpsCenterWeb.DriftLive do
       target_version: non_empty(target_version),
       reason: reason,
       actor_id: user.id,
-      actor_email: user.email
+      actor_email: to_string(user.email)
     }
 
     OperatorAction

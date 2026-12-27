@@ -97,7 +97,8 @@ defmodule OpsCenterWeb.BacklogLive do
   def handle_event("create", %{"item" => params}, socket) do
     if admin?(socket.assigns.current_user) do
       attrs = %{
-        number: params["number"],
+        # B-5396: left out, the server gives the next number.
+        number: blank_to_nil(params["number"]),
         title: params["title"],
         impact: parse_int(params["impact"]),
         complexity: parse_int(params["complexity"]),
@@ -210,8 +211,19 @@ defmodule OpsCenterWeb.BacklogLive do
     </div>
 
     <div :if={@show_new and admin?(@current_user)} class="cyber-card p-4 mb-4">
-      <form phx-submit="create" class="grid grid-cols-2 md:grid-cols-6 gap-2 items-end">
-        <input name="item[number]" placeholder="B-NNN" class="input input-sm input-bordered" required />
+      <form
+        id="new-ticket-form"
+        phx-submit="create"
+        class="grid grid-cols-2 md:grid-cols-6 gap-2 items-end"
+      >
+        <input
+          name="item[number]"
+          placeholder="Number (optional)"
+          aria-label="Ticket number, for example B-123. Leave empty for the next free number."
+          title="For example B-123. Leave empty for the next free number."
+          pattern="B-[0-9]+"
+          class="input input-sm input-bordered"
+        />
         <input
           name="item[title]"
           placeholder="title"
@@ -242,7 +254,9 @@ defmodule OpsCenterWeb.BacklogLive do
         />
         <button class="btn btn-sm btn-primary" type="submit">File</button>
       </form>
-      <p :if={@form_error} class="text-error text-xs mt-2">{@form_error}</p>
+      <p :if={@form_error} id="new-ticket-error" role="alert" class="text-error text-xs mt-2">
+        {@form_error}
+      </p>
     </div>
 
     <div :if={@items != []} class="overflow-x-auto">
@@ -369,9 +383,6 @@ defmodule OpsCenterWeb.BacklogLive do
     |> Enum.reject(&(&1 == ""))
   end
 
-  defp humanize_error(%Ash.Error.Invalid{errors: errors}) do
-    Enum.map_join(errors, "; ", &Map.get(&1, :message, inspect(&1)))
-  end
-
-  defp humanize_error(error), do: inspect(error)
+  # B-5396: a sentence that names the field; never inspect output.
+  defp humanize_error(error), do: OpsCenterWeb.ErrorMessage.message(error)
 end

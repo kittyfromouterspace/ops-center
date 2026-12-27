@@ -12,6 +12,9 @@ defmodule OpsCenterWeb.ServerLive do
   alias OpsCenter.PubSub.Broadcaster
   alias OpsCenterWeb.ErrorMessage
 
+  # B-5396: the "Maintenance" tab is gone; it could only ever be empty.
+  @tabs %{"overview" => :overview, "vms" => :vms, "metrics" => :metrics}
+
   @impl true
   def mount(%{"id" => id}, _session, socket) do
     case require_infrastructure_access(socket) do
@@ -69,7 +72,11 @@ defmodule OpsCenterWeb.ServerLive do
 
   @impl true
   def handle_event("change_tab", %{"tab" => tab}, socket) do
-    {:noreply, assign(socket, active_tab: String.to_existing_atom(tab))}
+    # B-5396: only the tabs this page has.
+    case Map.fetch(@tabs, tab) do
+      {:ok, tab} -> {:noreply, assign(socket, active_tab: tab)}
+      :error -> {:noreply, socket}
+    end
   end
 
   def handle_event("drain", _params, socket) do
@@ -116,7 +123,9 @@ defmodule OpsCenterWeb.ServerLive do
     ~H"""
     <.page_header title={@server.name} subtitle={"#{@server.role} // #{@server.ip_address}"}>
       <:actions>
-        <.status_badge status={@server.status} class="badge-lg" />
+        <span id="server-status" data-status={@server.status}>
+          <.status_badge status={@server.status} class="badge-lg" />
+        </span>
         <%!-- B-5399: only the action that fits the status, and it asks first. --%>
         <.button
           :if={@server.status == :online and can?(@current_user, :admin)}
@@ -145,8 +154,7 @@ defmodule OpsCenterWeb.ServerLive do
       tabs={[
         {"OVERVIEW", :overview},
         {"VMS", :vms},
-        {"TELEMETRY", :metrics},
-        {"MAINTENANCE", :maintenance}
+        {"TELEMETRY", :metrics}
       ]}
       active_tab={@active_tab}
     />
@@ -217,10 +225,6 @@ defmodule OpsCenterWeb.ServerLive do
           </tbody>
         </table>
       </div>
-    </div>
-
-    <div :if={@active_tab == :maintenance}>
-      <.empty_state message="No maintenance windows scheduled" icon_name="hero-clock" />
     </div>
     """
   end

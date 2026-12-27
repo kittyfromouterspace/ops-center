@@ -70,7 +70,7 @@ defmodule OpsCenterWeb.MissionLive.CronsComponent do
         {:noreply, assign(socket, message: {:error, forbidden()})}
 
       {:error, msg} ->
-        {:noreply, assign(socket, form_error: msg, message: nil)}
+        {:noreply, assign(socket, form_error: "Not saved: " <> msg, message: nil)}
     end
   end
 
@@ -103,6 +103,17 @@ defmodule OpsCenterWeb.MissionLive.CronsComponent do
     {:noreply, socket |> update(:history, &Map.delete(&1, name)) |> reload()}
   end
 
+  # B-5396: CronControl's refusals start with the MCP tool's name
+  # ("set_cron refused: ..."), which means nothing on the page.
+  defp without_tool_name(message), do: String.replace(message, ~r/\A[a-z_]+ refused: /, "")
+
+  # CronControl returns its refusals as text; Ash wraps that text in an
+  # error class. B-5396: show the text, not the class's printed form.
+  defp refusal_text(%Ash.Error.Unknown{errors: [%{error: text} | _]}) when is_binary(text),
+    do: text |> String.split("\n", parts: 2) |> List.first()
+
+  defp refusal_text(error), do: OpsCenterWeb.ErrorMessage.message(error)
+
   defp run(socket, action, args) do
     CronControl
     |> Ash.ActionInput.for_action(action, args,
@@ -113,8 +124,7 @@ defmodule OpsCenterWeb.MissionLive.CronsComponent do
     |> case do
       {:ok, msg} -> {:ok, msg}
       {:error, %Ash.Error.Forbidden{}} -> {:error, :forbidden}
-      {:error, msg} when is_binary(msg) -> {:error, msg}
-      {:error, err} -> {:error, Exception.message(err)}
+      {:error, err} -> {:error, err |> refusal_text() |> without_tool_name()}
     end
   end
 
@@ -463,7 +473,7 @@ defmodule OpsCenterWeb.MissionLive.CronsComponent do
       <h3 class="text-sm uppercase tracking-wider">
         {if @editing == :new, do: "New cron", else: "Edit #{@editing}"}
       </h3>
-      <p :if={@error} class="text-sm text-error">{@error}</p>
+      <p :if={@error} id="cron-form-error" class="text-sm text-error">{@error}</p>
 
       <div class="grid grid-cols-1 md:grid-cols-3 gap-3 text-xs">
         <label class="form-control">

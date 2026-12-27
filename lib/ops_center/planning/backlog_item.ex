@@ -368,6 +368,13 @@ defmodule OpsCenter.Planning.BacklogItem do
 
       argument :project_slugs, {:array, :string}
       validate NoSecrets
+
+      # B-5396: a number typed by a person must be a ticket number. The
+      # import path (:upsert) is left as it is.
+      validate match(:number, ~r/\AB-\d+\z/),
+        where: [present(:number)],
+        message: "must look like B-123"
+
       change AllocateNumber
       change StampCodeReality
       change ManageProjectMembership

@@ -1177,7 +1177,7 @@ defmodule OpsCenterWeb.MissionLive do
     |> Enum.map(fn e ->
       field = Map.get(e, :field) || e |> Map.get(:fields, []) |> List.wrap() |> List.first()
       message = Map.get(e, :message) || "is invalid"
-      if field, do: "#{field} #{message}", else: message
+      if field, do: "#{config_field_label(field)} #{message}", else: message
     end)
     |> Enum.uniq()
     |> Enum.join("; ")
@@ -1186,6 +1186,14 @@ defmodule OpsCenterWeb.MissionLive do
       reasons -> reasons
     end
   end
+
+  # B-5396: the word the settings form uses for a field, where it has one.
+  defp config_field_label(:memory_mb), do: "Memory"
+  defp config_field_label(:disk_size_mb), do: "Disk"
+  defp config_field_label(:cpu_units), do: "CPU units"
+  defp config_field_label(:port), do: "Port"
+  defp config_field_label(:health_path), do: "Health path"
+  defp config_field_label(field), do: field
 
   defp params_tab(%{"tab" => tab}) when is_binary(tab) do
     case Enum.find(@valid_tabs, &(Atom.to_string(&1) == tab)) do
@@ -3597,6 +3605,14 @@ defmodule OpsCenterWeb.MissionLive do
             <label class="label">
               <span class="label-text uppercase text-xs tracking-wider">Target Servers</span>
             </label>
+            <%!-- B-5396: say why there is nothing to tick. --%>
+            <p
+              :if={OpsCenter.Infrastructure.FirecrackerManager.configured_servers() == []}
+              id="target-servers-none"
+              class="text-xs text-base-content/60"
+            >
+              No server with a host agent is configured for this OpsCenter, so there is nothing to choose here. The current setting is kept.
+            </p>
             <div class="flex flex-col gap-1">
               <label
                 :for={server <- OpsCenter.Infrastructure.FirecrackerManager.configured_servers()}
@@ -3635,6 +3651,8 @@ defmodule OpsCenterWeb.MissionLive do
               name="config[health_path]"
               value={@project.health_path}
               class="input input-bordered input-sm font-mono"
+              pattern="/\S*"
+              title="Starts with / and contains no spaces."
             />
           </div>
           <div class="form-control">
