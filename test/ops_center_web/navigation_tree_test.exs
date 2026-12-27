@@ -31,6 +31,7 @@ defmodule OpsCenterWeb.NavigationTreeTest do
                {"Infrastructure",
                 [
                   "/servers",
+                  "/platform",
                   "/databases",
                   "/logs",
                   "/host-security",
