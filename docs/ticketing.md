@@ -89,7 +89,7 @@ also carry `ticket_provider`, `external_key`, `external_url`,
 |---|---|
 | Platform `admin`, platform `user` | Every ticket. |
 | Key flagged `agent_principal` | Every ticket (the ops agent files and claims tickets with no mission). |
-| `mission_user` | Tickets linked to a mission the caller is a member of, any membership role. A ticket with no mission is not readable. |
+| `mission_user` | Tickets with no mission, and tickets linked to a mission the caller is a member of (any membership role; one of several missions is enough). A ticket linked only to other missions is not readable. |
 
 The rule is a read policy on the ticket, its activity trail, its claims and
 its mission links (B-5423), so it holds for every tool: `list_backlog`,
@@ -102,6 +102,14 @@ caller can read.
 answer "no backlog item B-NNN" for a ticket the caller cannot read, the same
 as for a number that does not exist. For everyone who can read the ticket a
 claim is never refused, as before.
+
+Reading is not writing. A mission user still cannot edit, comment on or ship
+any ticket. `mark_backlog_implemented` changes the ticket's status, so for a
+mission user it works only on a ticket of one of their missions, not on a
+ticket with no mission; they can still claim that one.
+
+Mission users read tickets with no mission by owner decision of 2026-12-27.
+The first version of the read scope (v1.1.46) hid them.
 
 ## Assignment and inbox
 

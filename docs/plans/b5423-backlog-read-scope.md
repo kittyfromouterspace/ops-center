@@ -40,6 +40,31 @@ unchanged.
 The same rule decides the ticket, its activity trail, its claims and its
 mission links, so they cannot drift apart.
 
+### Changed 2026-12-27: tickets with no mission are readable
+
+Owner decision, 2026-12-27: "mission users may read non-mission backlogs".
+Branch `fix/b5423-no-mission-readable`. The rule is now:
+
+**A mission user reads a ticket when it has no mission, or is linked to a
+mission they are a member of.** A ticket linked only to other missions stays
+hidden. One clause, `not exists(projects, true)`, on the read policy of
+`BacklogItem`, `BacklogActivity` and `BacklogClaim`; the listings and the
+claim lookups follow because they read through that policy.
+`BacklogItemProject` is unchanged: a link row always has a mission.
+
+Writes stay as they are. A mission user cannot edit, comment on or ship any
+ticket. Chosen for the claim tools:
+
+- `claim_backlog_item` and `release_backlog_item` follow the read rule, so a
+  mission user can claim a ticket with no mission. A claim reports the
+  caller's own work and shows nothing they cannot read.
+- `mark_backlog_implemented` flips the ticket's status. For a mission user
+  it works on a ticket of one of their missions (as since step 1) and is
+  refused on a ticket with no mission, with a message that says so.
+
+This also answers the open read-policy question in B-5431. The rule text
+and the design below describe the first version.
+
 ## Design
 
 - `OpsCenter.Access.backlog_staff?/1`: admin, user, or a key flagged
