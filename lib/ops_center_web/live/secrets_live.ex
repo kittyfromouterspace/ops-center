@@ -580,11 +580,17 @@ defmodule OpsCenterWeb.SecretsLive do
           </tbody>
         </table>
       </div>
-      <.empty_state
-        :if={@secrets == []}
-        message="No crypto keys stored // Add key to initialize"
-        icon_name="hero-key"
-      />
+      <div :if={@secrets == []} id="secrets-empty">
+        <.empty_state
+          message="No secrets yet."
+          icon_name="hero-key"
+        >
+          <:action>
+            Add the first one with the button above this list. A mission then gets it as an
+            environment variable, on the other tab.
+          </:action>
+        </.empty_state>
+      </div>
     </div>
 
     <%!-- Container Bindings Tab --%>
@@ -815,16 +821,25 @@ defmodule OpsCenterWeb.SecretsLive do
           </tbody>
         </table>
       </div>
-      <.empty_state
-        :if={@bindings == [] && @selected_project}
-        message={"No bindings for #{@selected_project} // Add binding to initialize"}
-        icon_name="hero-link"
-      />
-      <.empty_state
-        :if={@project_slugs == []}
-        message="No missions found // Create a mission first"
-        icon_name="hero-folder"
-      />
+      <div :if={@bindings == [] && @selected_project} id="bindings-empty">
+        <.empty_state
+          message={"No environment variables for #{@selected_project} yet."}
+          icon_name="hero-link"
+        >
+          <:action>Add the first one with the button above this list.</:action>
+        </.empty_state>
+      </div>
+      <div :if={@project_slugs == []} id="bindings-no-missions">
+        <.empty_state
+          message="No missions yet."
+          icon_name="hero-folder"
+        >
+          <:action>
+            An environment variable belongs to a mission.
+            <.link navigate={~p"/missions"} class="link link-primary">Add a mission first</.link>
+          </:action>
+        </.empty_state>
+      </div>
     </div>
     """
   end

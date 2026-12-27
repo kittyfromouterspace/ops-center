@@ -35,14 +35,19 @@ defmodule OpsCenterWeb.DatabasesLive do
             _ -> []
           end
 
+        {managed, other} = split_managed(databases)
+
         {:ok,
-         assign(socket,
+         socket
+         |> assign(
            page_title: OpsCenterWeb.Nav.title(:databases),
-           databases: databases,
+           managed: managed,
+           other: other,
+           show_other: false,
            engine_filter: "all",
-           engine_counts: Enum.frequencies_by(databases, & &1.engine),
            tab: :databases
-         )}
+         )
+         |> assign_listed()}
     end
   end
 
@@ -66,9 +71,51 @@ defmodule OpsCenterWeb.DatabasesLive do
   def handle_event(event, params, socket) when event in ["trigger-backup", "refresh-backups"],
     do: {:noreply, BackupsTab.handle_event(event, params, socket)}
 
+  # B-5395: the page lists what OpsCenter manages. The monitor records every
+  # database on the PostgreSQL cluster (the catalog is the source of truth,
+  # docs/manifest.md §1.4), which on a shared or development machine is
+  # mostly other people's. Those stay one click away.
+  def handle_event("toggle_other", _params, socket) do
+    {:noreply, socket |> assign(show_other: !socket.assigns.show_other) |> assign_listed()}
+  end
+
   def handle_event("filter_engine", %{"engine" => engine}, socket) do
     known = ["all" | Enum.map(@engines, fn {e, _} -> Atom.to_string(e) end)]
     {:noreply, assign(socket, engine_filter: if(engine in known, do: engine, else: "all"))}
+  end
+
+  defp assign_listed(socket) do
+    %{managed: managed, other: other, show_other: show_other} = socket.assigns
+
+    databases =
+      if show_other,
+        do: Enum.sort_by(managed ++ other, &{engine_rank(&1.engine), &1.name}),
+        else: managed
+
+    assign(socket,
+      databases: databases,
+      engine_counts: Enum.frequencies_by(databases, & &1.engine)
+    )
+  end
+
+  # Managed: a mission's database, OpsCenter's own, and every row of another
+  # engine (MySQL, MariaDB and Redis rows exist only for configured hosts).
+  defp split_managed(databases) do
+    names = managed_postgres_names()
+    Enum.split_with(databases, &(&1.engine != :postgresql or MapSet.member?(names, &1.name)))
+  end
+
+  defp managed_postgres_names do
+    own = OpsCenter.Repo.config()[:database]
+
+    # authz: database names only, for a page behind require_infrastructure_access
+    mission_names =
+      case Ash.read(OpsCenter.Domain.Project, authorize?: false) do
+        {:ok, projects} -> for %{database_name: name} when is_binary(name) <- projects, do: name
+        _ -> []
+      end
+
+    MapSet.new([own | mission_names])
   end
 
   defp engine_rank(engine), do: Enum.find_index(@engines, fn {e, _} -> e == engine end) || 99
@@ -163,11 +210,29 @@ defmodule OpsCenterWeb.DatabasesLive do
           </.dossier_card>
         </div>
       </div>
-      <.empty_state
-        :if={@databases == []}
-        message="No datastores registered // Initialize persistence layer"
-        icon_name="hero-circle-stack"
-      />
+      <div :if={@databases == []} id="databases-empty">
+        <.empty_state message="No databases yet." icon_name="hero-circle-stack">
+          <:action>
+            A mission's database shows here once the mission is provisioned.
+            <.link navigate={~p"/missions"} class="link link-primary">Go to Missions</.link>
+          </:action>
+        </.empty_state>
+      </div>
+
+      <div :if={@other != []} class="mt-6 text-center">
+        <.button
+          type="button"
+          id="databases-toggle-other"
+          phx-click="toggle_other"
+          variant="ghost"
+          size="xs"
+          title="PostgreSQL databases on the same cluster that belong to no mission"
+        >
+          {if @show_other,
+            do: "Hide other databases",
+            else: "Show other databases (#{length(@other)})"}
+        </.button>
+      </div>
     </div>
     """
   end

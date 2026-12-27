@@ -9,8 +9,10 @@ defmodule OpsCenterWeb.RebootWavesLiveTest do
   alias OpsCenter.Factory
 
   test "an empty fleet history says so", %{conn: conn} do
-    {:ok, _view, html} = conn |> log_in_user(Factory.create!(:admin)) |> live(~p"/reboot-waves")
-    assert html =~ "NO REBOOT WAVE HAS RUN"
+    {:ok, view, _html} = conn |> log_in_user(Factory.create!(:admin)) |> live(~p"/reboot-waves")
+    # B-5395: in a sentence, with how a wave is started.
+    assert has_element?(view, "#reboot-waves-empty", "No reboot wave has run yet.")
+    assert has_element?(view, "#reboot-waves-empty", "start_reboot_wave")
   end
 
   test "shows an aborted wave's hosts and abort reason", %{conn: conn} do

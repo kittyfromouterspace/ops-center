@@ -182,11 +182,14 @@ defmodule OpsCenterWeb.DeploymentsLive do
           </:field>
         </.dossier_card>
       </div>
-      <.empty_state
-        :if={@deployments == []}
-        message="No deployments yet."
-        icon_name="hero-rocket-launch"
-      />
+      <div :if={@deployments == []} id="deployments-empty">
+        <.empty_state message="No deployments yet." icon_name="hero-rocket-launch">
+          <:action>
+            A deployment starts when a mission's repository gets a push, or from the mission's page.
+            <.link navigate={~p"/missions"} class="link link-primary">Go to Missions</.link>
+          </:action>
+        </.empty_state>
+      </div>
     </div>
     """
   end

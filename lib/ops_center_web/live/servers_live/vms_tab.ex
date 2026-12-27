@@ -56,7 +56,14 @@ defmodule OpsCenterWeb.ServersLive.VmsTab do
         <:field label="Address">{vm.guest_ip || "—"}</:field>
       </.dossier_card>
     </div>
-    <.empty_state :if={@vms == []} message="No VMs yet." icon_name="hero-cpu-chip" />
+    <div :if={@vms == []} id="vms-empty">
+      <.empty_state message="No VMs yet." icon_name="hero-cpu-chip">
+        <:action>
+          A VM starts when a mission is deployed.
+          <.link navigate="/missions" class="link link-primary">Go to Missions</.link>
+        </:action>
+      </.empty_state>
+    </div>
     """
   end
 end
