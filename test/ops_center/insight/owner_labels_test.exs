@@ -84,29 +84,29 @@ defmodule OpsCenter.Insight.OwnerLabelsTest do
     end
   end
 
-  describe "Mission Control label flow" do
-    test "the owner labels from the row; the label is recorded and the situation leaves the list",
+  # B-5404: the verdict form moved to Alerts › Situations and asks in words.
+  describe "Alerts › Situations label flow" do
+    test "the owner labels a situation; the label is recorded and the situation leaves the list",
          %{
            conn: conn,
            situation: s
          } do
-      # Top situations lists P1-P3; the advisory fixture scores P4.
-      OpsCenter.Repo.query!("UPDATE situations SET band = 'P2', score = 40 WHERE id = $1", [
-        Ecto.UUID.dump!(s.id)
-      ])
-
       admin = Factory.create!(:admin)
-      {:ok, view, html} = conn |> log_in_user(admin) |> live(~p"/")
-      assert html =~ ~s(id="label-#{s.id}")
+      {:ok, view, html} = conn |> log_in_user(admin) |> live(~p"/alerts?tab=situations")
+      assert html =~ ~s(id="verdict-#{s.id}")
 
       html =
         view
-        |> form("#label-#{s.id}", %{"situation_id" => s.id, "note" => "upstream pin"})
-        |> render_submit(%{"verdict" => "known"})
+        |> form("#verdict-#{s.id}", %{
+          "situation_id" => s.id,
+          "verdict" => "known",
+          "note" => "upstream pin"
+        })
+        |> render_submit()
 
-      assert html =~ "Labelled known"
+      assert html =~ "Labelled as a known issue."
       assert Ash.get!(Situation, s.id, authorize?: false).status == :dismissed
-      refute html =~ ~s(id="label-#{s.id}")
+      refute html =~ ~s(id="verdict-#{s.id}")
     end
   end
 

@@ -83,13 +83,14 @@ defmodule OpsCenterWeb.MissionControlV2Test do
     # P4 is a count, not a row; the stalled one is also listed under needs-you.
     refute html =~ "a quiet P4"
     assert html =~ "1 at P4"
-    assert html =~ "Situations needing a human"
+    assert html =~ "Situations needing a person"
 
     # The roll-up moved to /missions (B-2495 b).
     assert html =~ ~s(id="all-missions-link")
   end
 
-  test "phase (b): the automation and change bands render from signals and situations", %{
+  # B-5404: the automation and change bands moved to Activity.
+  test "phase (b): the automation and change bands render on Activity", %{
     conn: conn
   } do
     admin = Factory.create!(:admin)
@@ -121,11 +122,13 @@ defmodule OpsCenterWeb.MissionControlV2Test do
       ownership: "unowned"
     })
 
-    {:ok, _view, html} = conn |> log_in_user(admin) |> live(~p"/")
+    {:ok, _view, html} = conn |> log_in_user(admin) |> live(~p"/activity?tab=automation")
 
     assert html =~ "Automation at work"
     assert html =~ ~s(id="automation")
     assert html =~ "No live claims"
+
+    {:ok, _view, html} = conn |> log_in_user(admin) |> live(~p"/activity")
     assert html =~ "What changed (24h)"
     assert html =~ "blog@server4"
     assert html =~ "default aaa111 → bbb222 (ended succeeded)"
@@ -175,7 +178,7 @@ defmodule OpsCenterWeb.MissionControlV2Test do
       current_step: "toolchain"
     })
 
-    {:ok, _view, html} = conn |> log_in_user(admin) |> live(~p"/")
+    {:ok, _view, html} = conn |> log_in_user(admin) |> live(~p"/activity?tab=automation")
     refute html =~ "No builds running"
     assert html =~ "building · toolchain"
   end
@@ -186,8 +189,7 @@ defmodule OpsCenterWeb.MissionControlV2Test do
 
     assert html =~ "NO SITUATIONS"
     assert html =~ "No open situations above P4"
-    assert html =~ "Nothing awaiting approval"
-    assert html =~ "No changes in 24 hours"
+    assert html =~ "Approvals waiting"
 
     # (b) step 3: the bands that re-derived alert-rule thresholds are gone;
     # paused intents moved under needs-you.
@@ -195,7 +197,11 @@ defmodule OpsCenterWeb.MissionControlV2Test do
     refute html =~ "forward-looking signals"
     refute html =~ "Drifted replicas"
     refute html =~ "DRIFT ×"
-    assert html =~ "No missions paused"
+    assert html =~ "Paused missions"
+
+    {:ok, _view, html} = conn |> log_in_user(admin) |> live(~p"/activity")
+    assert html =~ "No changes in 24 hours"
+    {:ok, _view, html} = conn |> log_in_user(admin) |> live(~p"/activity?tab=automation")
     assert html =~ "No proposals in 7 days"
   end
 end

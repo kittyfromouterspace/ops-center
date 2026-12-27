@@ -71,7 +71,8 @@ defmodule OpsCenterWeb.Api.V1.Serializer do
       total_replicas: d.total_replicas,
       # B-2495 phase (a), additive: the old keys above stay for one release.
       status: Map.get(d, :status),
-      situations: Map.get(d, :situations),
+      # B-5404: `all` feeds Alerts › Situations; the wire shape stays top/more/p4_count.
+      situations: d |> Map.get(:situations) |> drop_all(),
       needs_you: Map.get(d, :needs_you),
       # B-2495 phase (b), additive.
       automation: Map.get(d, :automation),
@@ -340,4 +341,7 @@ defmodule OpsCenterWeb.Api.V1.Serializer do
       role: m.role
     }
   end
+
+  defp drop_all(%{} = situations), do: Map.delete(situations, :all)
+  defp drop_all(other), do: other
 end

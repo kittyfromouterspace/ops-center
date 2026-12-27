@@ -288,6 +288,8 @@ defmodule OpsCenter.MissionControl.Board do
         projects_down: raw.down_alerts |> Enum.map(& &1.service_name) |> Enum.uniq() |> Enum.sort()
       },
       situations: %{
+        # B-5404: every open situation, ranked (Alerts › Situations).
+        all: ranked,
         top: Enum.take(top, @top_limit),
         more: max(length(top) - @top_limit, 0),
         p4_count: length(p4)
