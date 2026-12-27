@@ -7,6 +7,66 @@ defmodule OpsCenterWeb.Layouts do
   embed_templates "layouts/*"
 
   attr :flash, :map, required: true, doc: "the map of flash messages"
+  attr :heading, :string, required: true, doc: "the page's one heading, also its tab title"
+
+  slot :lead, required: true, doc: "one sentence: what the page is for and what happens next"
+  slot :inner_block, required: true
+  slot :footer, doc: "the ways out of the page, one link each"
+
+  @doc """
+  The layout of every page before the app (B-5407): the logo and the name
+  above one card with the heading, one sentence, the flash messages and the
+  form. It uses the theme's own colours, so light and dark both work.
+  """
+  def auth(assigns) do
+    ~H"""
+    <main class="min-h-screen flex items-center justify-center p-4">
+      <div class="w-full max-w-md">
+        <div id="auth-brand" class="flex items-center justify-center gap-3 mb-6">
+          <img src={~p"/images/ops-center-mark.svg"} alt="" width="40" height="40" class="size-10" />
+          <span class="text-2xl font-bold tracking-wider text-primary">OpsCenter</span>
+        </div>
+
+        <div id="auth-card" class="cyber-card p-8">
+          <div class="text-center mb-6">
+            <h1 class="text-lg font-bold tracking-wider text-primary">{@heading}</h1>
+            <p id="auth-lead" class="text-sm text-base-content/70 mt-2">{render_slot(@lead)}</p>
+          </div>
+
+          <div class="hud-divider mb-6"></div>
+
+          <p
+            :if={message = Phoenix.Flash.get(@flash, :error)}
+            id="auth-flash-error"
+            role="alert"
+            class="text-sm text-error text-center mb-4"
+          >
+            {message}
+          </p>
+          <p
+            :if={message = Phoenix.Flash.get(@flash, :info)}
+            id="auth-flash-info"
+            role="status"
+            class="text-sm text-success text-center mb-4"
+          >
+            {message}
+          </p>
+
+          {render_slot(@inner_block)}
+
+          <div :if={@footer != []} class="mt-6">
+            <div class="hud-divider mb-4"></div>
+            <ul class="space-y-2 text-center text-sm text-base-content/70">
+              <li :for={link <- @footer}>{render_slot(link)}</li>
+            </ul>
+          </div>
+        </div>
+      </div>
+    </main>
+    """
+  end
+
+  attr :flash, :map, required: true, doc: "the map of flash messages"
 
   attr :current_scope, :map,
     default: nil,
@@ -146,14 +206,17 @@ defmodule OpsCenterWeb.Layouts do
             <span class="system-ticker">
               <span class="animate-cyber-pulse">SYS::ACTIVE</span>
             </span>
-            <.link
+            <%!-- B-5407: a form that posts, so signing out does not depend on
+                 JavaScript and never lands on the confirmation page. --%>
+            <.form
               :if={assigns[:current_user] && @current_user}
-              href="/sign-out"
+              for={%{}}
+              id="sidebar-sign-out"
+              action={~p"/sign-out"}
               method="delete"
-              class="btn btn-ghost btn-xs text-error/70 hover:text-error"
             >
-              Disconnect
-            </.link>
+              <.button type="submit" variant="ghost" size="xs">Sign out</.button>
+            </.form>
           </div>
         </div>
       </:sidebar_footer>

@@ -1,5 +1,5 @@
 CI.System: Command Injection via `System` function,lib/ops_center/infrastructure/tarsnap.ex:209,39AD48
-Config.CSP: Missing Content-Security-Policy,lib/ops_center_web/router.ex:25,6777982
+Config.CSP: Missing Content-Security-Policy,lib/ops_center_web/router.ex:24,7064931
 Config.CSWH: Cross-Site Websocket Hijacking,lib/ops_center_web/endpoint.ex:18,5750393
 Config.CSWH: Cross-Site Websocket Hijacking,lib/ops_center_web/endpoint.ex:41,33D7E8C
 Config.HTTPS: HTTPS Not Enabled,config/prod.exs:0,2B5C077

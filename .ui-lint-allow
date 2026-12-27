@@ -4,7 +4,6 @@ lib/ops_center_web/components/app_metrics_components.ex raw_button 1
 lib/ops_center_web/components/app_metrics_components.ex raw_table 3
 lib/ops_center_web/components/app_metrics_components.ex strftime 3
 lib/ops_center_web/components/layouts.ex raw_badge 1
-lib/ops_center_web/components/layouts.ex raw_button 1
 lib/ops_center_web/components/layouts.ex small_text 4
 lib/ops_center_web/components/one_time_secret.ex raw_button 3
 lib/ops_center_web/components/one_time_secret.ex small_text 1

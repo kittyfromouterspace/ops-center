@@ -1,0 +1,30 @@
+<Layouts.auth flash={@flash} heading={@page_title}>
+  <:lead>
+    This link was already used or has expired. A link from an OpsCenter email works once.
+  </:lead>
+
+  <%= case @kind do %>
+    <% :password_reset -> %>
+      <p class="text-sm text-base-content/70 mb-4">
+        To choose a password, ask for a new link with your email.
+      </p>
+      <div class="grid">
+        <.button href={~p"/reset"} variant="primary">Ask for a new link</.button>
+      </div>
+    <% :magic_link -> %>
+      <div class="grid">
+        <.button href={~p"/sign-in/link"} variant="primary">Ask for a new link</.button>
+      </div>
+    <% :confirm -> %>
+      <p class="text-sm text-base-content/70 mb-4">
+        If you already confirmed your email, you can sign in.
+      </p>
+      <div class="grid">
+        <.button href={~p"/sign-in"} variant="primary">Go to sign in</.button>
+      </div>
+  <% end %>
+
+  <:footer :if={@kind != :confirm}>
+    <a href={~p"/sign-in"} class="link link-hover">Back to sign in</a>
+  </:footer>
+</Layouts.auth>

@@ -5,7 +5,6 @@ defmodule OpsCenterWeb.Router do
 
   import Oban.Web.Router
 
-  alias Elixir.AshAuthentication.Phoenix.Overrides.DaisyUI
   alias OpsCenter.Accounts.User
   alias OpsCenter.Agent.Policy, as: AgentPolicy
   alias OpsCenterWeb.Api.V1
@@ -474,34 +473,21 @@ defmodule OpsCenterWeb.Router do
     # are created by admins on /users. Password + magic-link registration are
     # switched off on the User resource's strategies.
     auth_routes AuthController, User, path: "/auth"
-    sign_out_route AuthController
 
-    # Remove these if you'd like to use your own authentication views
-    sign_in_route reset_path: "/reset",
-                  auth_routes_prefix: "/auth",
-                  on_mount: [{OpsCenterWeb.LiveUserAuth, :live_no_user}],
-                  overrides: [
-                    OpsCenterWeb.AuthOverrides,
-                    DaisyUI
-                  ]
+    # B-5407: the pages before the app are controller pages in one layout
+    # (OpsCenterWeb.Layouts.auth/1). Their native forms post to the library's
+    # routes above; the library's own LiveView pages are not mounted.
+    get "/sign-in", AuthPageController, :sign_in
+    get "/sign-in/link", AuthPageController, :sign_in_link
+    get "/reset", AuthPageController, :reset_request
+    get "/password-reset/:token", AuthPageController, :choose_password
+    get "/confirm_new_user/:token", AuthPageController, :confirm
+    get "/magic_link/:token", AuthPageController, :magic_link
 
-    # Remove this if you do not want to use the reset password feature
-    reset_route auth_routes_prefix: "/auth",
-                overrides: [
-                  OpsCenterWeb.AuthOverrides,
-                  DaisyUI
-                ]
-
-    # Remove this if you do not use the confirmation strategy
-    confirm_route User, :confirm_new_user,
-      auth_routes_prefix: "/auth",
-      overrides: [OpsCenterWeb.AuthOverrides, DaisyUI]
-
-    # Remove this if you do not use the magic link strategy.
-    magic_sign_in_route(User, :magic_link,
-      auth_routes_prefix: "/auth",
-      overrides: [OpsCenterWeb.AuthOverrides, DaisyUI]
-    )
+    # A GET never ends a session (logout CSRF): it renders a page with one
+    # button. The sidebar and that button send the DELETE.
+    get "/sign-out", AuthPageController, :sign_out
+    delete "/sign-out", AuthController, :sign_out
   end
 
   # Other scopes may use custom stacks.
