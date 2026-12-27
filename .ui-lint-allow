@@ -72,7 +72,7 @@ lib/ops_center_web/live/mission_live/crons_component.ex raw_table 2
 lib/ops_center_web/live/mission_live/processes_component.ex raw_badge 2
 lib/ops_center_web/live/mission_live/processes_component.ex raw_button 3
 lib/ops_center_web/live/mission_live/processes_component.ex raw_table 1
-lib/ops_center_web/live/missions_live.ex raw_badge 2
+lib/ops_center_web/live/missions_live.ex raw_badge 1
 lib/ops_center_web/live/notification_preferences_live.ex raw_button 1
 lib/ops_center_web/live/reboot_waves_live.ex raw_table 2
 lib/ops_center_web/live/secrets_live.ex raw_button 13

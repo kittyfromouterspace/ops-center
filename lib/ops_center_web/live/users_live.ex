@@ -555,11 +555,14 @@ defmodule OpsCenterWeb.UsersLive do
       </form>
     </div>
 
-    <.empty_state
-      :if={@users == []}
-      message="No operators registered // Add personnel to initialize"
-      icon_name="hero-users"
-    />
+    <div :if={@users == []} id="users-empty">
+      <.empty_state
+        message="No users yet."
+        icon_name="hero-users"
+      >
+        <:action>Invite the first one with the form on this page.</:action>
+      </.empty_state>
+    </div>
     """
   end
 

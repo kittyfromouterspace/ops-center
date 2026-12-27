@@ -47,7 +47,17 @@ defmodule OpsCenterWeb.RebootWavesLive do
       subtitle="Kernel reboots, one server at a time."
     />
 
-    <.empty_state :if={@current == nil} message="NO REBOOT WAVE HAS RUN" icon_name="hero-arrow-path" />
+    <div :if={@current == nil} id="reboot-waves-empty">
+      <.empty_state
+        message="No reboot wave has run yet."
+        icon_name="hero-arrow-path"
+      >
+        <:action>
+          A wave is started through the API (the MCP tool <code>start_reboot_wave</code>), not from
+          this page. Once one runs, its progress shows here.
+        </:action>
+      </.empty_state>
+    </div>
 
     <div :if={@current} class="cyber-card p-4 mb-6">
       <div class="flex items-center gap-3 mb-3">

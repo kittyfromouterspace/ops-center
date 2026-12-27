@@ -102,11 +102,16 @@ defmodule OpsCenterWeb.IncidentsLive do
         </tbody>
       </table>
     </div>
-    <.empty_state
-      :if={@incidents == []}
-      message="No incidents // System nominal"
-      icon_name="hero-shield-check"
-    />
+    <div :if={@incidents == []} id="incidents-empty">
+      <.empty_state
+        message="No incidents."
+        icon_name="hero-shield-check"
+      >
+        <:action>
+          A review is drafted here by itself after an incident. There is nothing to set up.
+        </:action>
+      </.empty_state>
+    </div>
     """
   end
 

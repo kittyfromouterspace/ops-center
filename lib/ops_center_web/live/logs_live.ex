@@ -12,6 +12,10 @@ defmodule OpsCenterWeb.LogsLive do
   alias OpsCenter.Ash.SafeRead
   alias OpsCenter.VictoriaLogs.Client
   alias OpsCenterWeb.LogsLive.FindingsTab
+  alias OpsCenterWeb.LogsLive.Query
+
+  # B-5398: same rule as the sidebar entry.
+  on_mount {OpsCenterWeb.LiveUserAuth, {:require, :staff}}
 
   @default_limit 200
   @refresh_interval 5_000
@@ -146,6 +150,10 @@ defmodule OpsCenterWeb.LogsLive do
            remote_errors: remote_errors
          )}
 
+      # B-5398: a query outside the user's scope; logs are fine.
+      {:refused, message} ->
+        {:noreply, assign(socket, logs: [], loading: false, error: message, remote_errors: [])}
+
       {:error, reason} ->
         {:noreply,
          assign(socket,
@@ -178,8 +186,6 @@ defmodule OpsCenterWeb.LogsLive do
 
   def handle_info(_msg, socket), do: {:noreply, socket}
 
-  # ── Data Loading ────────────────────────────────────────────────────
-
   defp load_logs_async(socket) do
     filters = socket.assigns.filters
     allowed = if socket.assigns.infra_access, do: :all, else: socket.assigns.services
@@ -188,6 +194,8 @@ defmodule OpsCenterWeb.LogsLive do
       {:logs_result, query_logs_cluster(filters, allowed)}
     end)
 
+    # ── Data Loading ────────────────────────────────────────────────────
+
     Task.async(fn ->
       {:histogram_result, query_histogram(filters, allowed)}
     end)
@@ -195,17 +203,30 @@ defmodule OpsCenterWeb.LogsLive do
     socket
   end
 
+  # B-5398: Query.build keeps a scoped user's query inside their services.
   defp query_logs_cluster(filters, allowed) do
-    query = build_query(filters, allowed)
-    Client.query_cluster(query, start: filters.time_range, limit: @default_limit)
+    case Query.build(filters, allowed) do
+      {:ok, query} ->
+        Client.query_cluster(query, start: filters.time_range, limit: @default_limit)
+
+      {:error, message} ->
+        {:refused, message}
+    end
   rescue
     e -> {:error, Exception.message(e)}
   end
 
   defp query_histogram(filters, allowed) do
-    query = build_query(filters, allowed)
-    step = histogram_step(filters.time_range)
-    Client.hits_cluster(query, start: filters.time_range, step: step)
+    case Query.build(filters, allowed) do
+      {:ok, query} ->
+        Client.hits_cluster(query,
+          start: filters.time_range,
+          step: histogram_step(filters.time_range)
+        )
+
+      {:error, message} ->
+        {:refused, message}
+    end
   rescue
     e -> {:error, Exception.message(e)}
   end
@@ -219,53 +240,9 @@ defmodule OpsCenterWeb.LogsLive do
   defp histogram_step(_), do: "5m"
 
   # ── Query Building ──────────────────────────────────────────────────
-
-  defp build_query(filters, allowed_services) do
-    parts = []
-
-    parts =
-      case filters.level do
-        "all" -> parts
-        level -> ["level:#{level}" | parts]
-      end
-
-    # Match both JSON-ingested logs (service:) and syslog-ingested logs (app_name:)
-    parts =
-      case {filters.service, allowed_services} do
-        {"all", :all} ->
-          parts
-
-        {"all", services} when is_list(services) ->
-          clause = Enum.map_join(services, " OR ", &"(service:#{&1} OR app_name:#{&1})")
-
-          ["(#{clause})" | parts]
-
-        {service, _} ->
-          ["(service:#{service} OR app_name:#{service})" | parts]
-      end
-
-    parts =
-      case filters.host do
-        "all" -> parts
-        host -> ["(host:#{host} OR hostname:#{host})" | parts]
-      end
-
-    parts =
-      case filters.search do
-        "" -> parts
-        search -> [search | parts]
-      end
-
-    case parts do
-      [] -> "*"
-      _ -> Enum.join(parts, " AND ")
-    end
-  end
-
-  # ── Helpers ─────────────────────────────────────────────────────────
-
   defp default_filters do
     %{
+      # ── Helpers ─────────────────────────────────────────────────────────
       level: "all",
       service: "all",
       host: "all",
@@ -331,14 +308,13 @@ defmodule OpsCenterWeb.LogsLive do
 
   defp format_bar_time(timestamp) when is_binary(timestamp) do
     case DateTime.from_iso8601(timestamp) do
+      # ── Render ──────────────────────────────────────────────────────────
       {:ok, dt, _} -> Calendar.strftime(dt, "%H:%M")
       _ -> timestamp
     end
   end
 
   defp format_bar_time(_), do: ""
-
-  # ── Render ──────────────────────────────────────────────────────────
 
   @impl true
   def render(assigns) do
@@ -464,11 +440,13 @@ defmodule OpsCenterWeb.LogsLive do
       </div>
 
       <%!-- Empty state --%>
-      <.empty_state
-        :if={!@loading and @logs == []}
-        message="No signal intercepts found // Adjust filters or wait for data"
-        icon_name="hero-signal"
-      />
+      <div :if={!@loading and @logs == []} id="logs-empty">
+        <.empty_state message="No log lines match." icon_name="hero-signal">
+          <:action>
+            Change the filters or the time range. A new mission's lines arrive once its first VM runs.
+          </:action>
+        </.empty_state>
+      </div>
 
       <%!-- Log table + detail --%>
       <div :if={!@loading and @logs != []} class="flex gap-4">
@@ -521,9 +499,9 @@ defmodule OpsCenterWeb.LogsLive do
       </div>
     </div>
     """
-  end
 
-  # ── Sub-components ──────────────────────────────────────────────────
+    # ── Sub-components ──────────────────────────────────────────────────
+  end
 
   attr :bars, :list, required: true
 

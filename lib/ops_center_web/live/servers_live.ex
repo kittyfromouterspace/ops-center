@@ -150,11 +150,21 @@ defmodule OpsCenterWeb.ServersLive do
         <:field label="Memory">{server.memory_gb || "---"} GB</:field>
       </.dossier_card>
     </div>
-    <.empty_state
-      :if={@tab == :servers and @servers == []}
-      message="No nodes registered // Deploy hardware to initialize"
-      icon_name="hero-server"
-    />
+    <div :if={@tab == :servers and @servers == []} id="servers-empty">
+      <.empty_state message="No servers yet." icon_name="hero-server">
+        <:action>
+          A server shows here once it runs the host agent.
+          <a
+            href={OpsCenterWeb.FirstRun.doc_url(:servers)}
+            target="_blank"
+            rel="noopener"
+            class="link link-primary"
+          >
+            Open the host setup guide
+          </a>
+        </:action>
+      </.empty_state>
+    </div>
 
     <div :if={@tab == :servers and @project_nodes != []} class="mt-10">
       <.page_header

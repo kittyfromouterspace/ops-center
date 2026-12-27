@@ -105,6 +105,72 @@ defmodule OpsCenterWeb.RoleAwareUiTest do
     end
   end
 
+  # Pages anyone signed in may open without a sidebar entry: they are reached
+  # from a link (Mission Control, a mission, the account menu) and scope their
+  # own data. Every other page must match the sidebar (B-5398 parity).
+  @reachable_without_entry ~w(/ /missions /campaigns /security /notifications)
+
+  # Pages without a sidebar entry of their own, reached from a page that has
+  # one; they follow that page's rule. /alerts is opened from Mission Control.
+  @linked_pages %{"/alerts" => :fleet}
+
+  defp general_pages do
+    for %{path: path, metadata: %{phoenix_live_view: {_, _, _, %{name: :authenticated_routes}}}} <-
+          Phoenix.Router.routes(OpsCenterWeb.Router),
+        not String.contains?(path, ":"),
+        path not in @reachable_without_entry,
+        uniq: true,
+        do: path
+  end
+
+  defp assert_parity(conn, user) do
+    hrefs = sidebar_hrefs(user)
+
+    for path <- general_pages() do
+      result = conn |> recycle() |> log_in_user(user) |> live(path)
+
+      allowed? =
+        case Map.fetch(@linked_pages, path) do
+          {:ok, ability} -> OpsCenterWeb.Can.can?(user, ability)
+          :error -> path in hrefs
+        end
+
+      case result do
+        {:ok, _, _} ->
+          assert allowed?, "#{path} is not in the sidebar of a #{user.platform_role} but opens"
+
+        {:error, {kind, %{to: "/missions", flash: flash}}}
+        when kind in [:redirect, :live_redirect] ->
+          refute allowed?, "#{path} is in the sidebar of a #{user.platform_role} but refuses"
+
+          assert flash["error"] == "You do not have access to that page.",
+                 "#{path}: #{inspect(flash)}"
+
+        other ->
+          flunk("#{path} for a #{user.platform_role}: #{inspect(other, limit: 3)}")
+      end
+    end
+  end
+
+  describe "a page outside the sidebar refuses, by direct address too" do
+    test "for a mission user", %{conn: conn, project: project} do
+      assert_parity(conn, member!(project, :mission_user))
+    end
+
+    test "for a member-scoped user", %{conn: conn, project: project} do
+      assert_parity(conn, member!(project, :user))
+    end
+
+    test "for a fleet-scoped user", %{conn: conn} do
+      fleet_scope!()
+      assert_parity(conn, Factory.create!(:user))
+    end
+
+    test "for an admin", %{conn: conn} do
+      assert_parity(conn, Factory.create!(:admin))
+    end
+  end
+
   describe "admin pages are gated before they mount" do
     for path <- ~w(/users /settings /secrets) do
       test "#{path} is in the admin live session" do

@@ -62,6 +62,7 @@ Sensitive actions need a TOTP code confirmed within the last 10 minutes (`:step_
 - **Users:** creating, approving, rejecting and deactivating users, and changing roles (a role changes on Save).
 - **Settings:** revoking fleet keys, disconnecting GitHub, and adding, toggling and deleting add-ons.
 - **Security:** creating a personal API key.
+- **Missions:** adding a mission (B-5395): the repository named there decides which code runs on the servers.
 
 If the last confirmation is older than that, the action does not run yet. The page shows a prompt for a code (authenticator or backup code). A correct code runs the action with what the user had entered; nothing is typed again and the page does not reload (B-5393). Cancel drops the action. The confirmation then holds for that page for the same 10 minutes; another page asks again once the confirmation from sign-in is too old. Users without TOTP cannot run these actions until they set it up under Security. The list of guarded actions is in `OpsCenterWeb.StepUp`.
 
@@ -143,6 +144,16 @@ and down, paused and degraded are never hidden. While a release is open,
 Mission Control shows a release line under the status strip with each
 platform step: done (✓), rolling out (with its hold), or waiting.
 
+### First run (B-5395)
+
+A new installation has no server and no mission. For an admin, **Missions** (`/missions`) then shows a checklist ("Getting started"): turn on two-step sign-in, add a server, connect GitHub, add a mission. Each open step links to where it is done; a step is ticked from what exists (`OpsCenterWeb.FirstRun.steps/1`). The checklist goes away once there is a server and a mission.
+
+**Add a mission** (`/missions?new=1`, admins) takes a name, a slug, the repository, the stack, the branch, an optional public domain and the servers to run on. It runs the same action as the MCP tool `add_project`, then opens the mission's page, where the Settings tab offers Provision. It needs a step-up confirmation.
+
+Empty lists say what is missing and what to do next, with a link where there is a place to go (the `:action` slot of `<.empty_state>`).
+
+**Cost** opens on the current month until a month has been stored, then on the previous month.
+
 ### Hardware Ops
 
 **Servers** (`/servers`) — Grid of server cards showing status, IP, specs, metric gauges.
@@ -159,7 +170,7 @@ platform step: done (✓), rolling out (with its hold), or waiting.
 - Metrics: Current resource usage
 - Actions: Start/stop/restart
 
-**Databases** (`/databases`) — Grid of PostgreSQL databases.
+**Databases** (`/databases`) — Grid of the databases OpsCenter manages: each mission's database, OpsCenter's own, and the MySQL, MariaDB and Redis ones of configured hosts. Other PostgreSQL databases on the same cluster are behind "Show other databases" (B-5395); the monitor still records them and Drift still reports them.
 
 **Database Detail** (`/databases/:id`) — Tabs:
 - Overview: Size, connections, status
