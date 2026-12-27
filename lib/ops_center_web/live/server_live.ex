@@ -199,7 +199,7 @@ defmodule OpsCenterWeb.ServerLive do
     <div :if={@active_tab == :metrics}>
       <div :if={@metric_history == []}>
         <.empty_state
-          message="No telemetry data acquired // Awaiting collection"
+          message="No measurements from this server yet. They arrive within a few minutes of it joining."
           icon_name="hero-chart-bar"
         />
       </div>

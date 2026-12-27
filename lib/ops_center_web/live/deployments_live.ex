@@ -125,7 +125,11 @@ defmodule OpsCenterWeb.DeploymentsLive do
     ~H"""
     <.page_header
       title={OpsCenterWeb.Nav.title(:deployments)}
-      subtitle="Every deployment of every mission, newest first."
+      subtitle={
+        if can?(@current_user, :fleet),
+          do: "Every deployment of every mission, newest first.",
+          else: "Deployments of your missions, newest first."
+      }
     />
 
     <.page_tabs :if={length(@tabs) > 1} path="/deployments" tabs={@tabs} active={@tab} />

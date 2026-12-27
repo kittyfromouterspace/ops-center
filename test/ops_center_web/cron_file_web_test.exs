@@ -1,7 +1,7 @@
 defmodule OpsCenterWeb.CronFileWebTest do
   @moduledoc """
   B-43: the build worker's artifact registration carries the normalised
-  `.opscenter/cron.yml`, and /drift shows where the file and the DB disagree.
+  `.opscenter/cron.yml`, and /platform shows where the file and the DB disagree.
   """
   use OpsCenterWeb.ConnCase, async: false
   use Oban.Testing, repo: OpsCenter.Repo
@@ -155,7 +155,7 @@ defmodule OpsCenterWeb.CronFileWebTest do
     end
   end
 
-  describe "/drift" do
+  describe "/platform" do
     test "shows the cron file vs DB panel and a mismatch", %{conn: conn} do
       p = project!()
 
@@ -175,7 +175,7 @@ defmodule OpsCenterWeb.CronFileWebTest do
       )
       |> Ash.create!()
 
-      {:ok, _view, html} = conn |> log_in_user(Factory.create!(:admin)) |> live(~p"/drift")
+      {:ok, _view, html} = conn |> log_in_user(Factory.create!(:admin)) |> live(~p"/platform")
 
       assert html =~ "Crons: repository file vs DB"
       assert html =~ "#{p.slug}/cleanup"
@@ -183,7 +183,7 @@ defmodule OpsCenterWeb.CronFileWebTest do
     end
 
     test "says so when files and DB agree", %{conn: conn} do
-      {:ok, _view, html} = conn |> log_in_user(Factory.create!(:admin)) |> live(~p"/drift")
+      {:ok, _view, html} = conn |> log_in_user(Factory.create!(:admin)) |> live(~p"/platform")
       assert html =~ "Crons: repository file vs DB"
       assert html =~ "Every cron file matches the DB."
     end
