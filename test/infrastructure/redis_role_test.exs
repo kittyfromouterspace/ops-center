@@ -4,6 +4,10 @@ defmodule OpsCenter.Infrastructure.RedisRoleTest do
   """
   use ExUnit.Case, async: true
 
+  # B-5410: ansible-playbook starts slowly on a loaded machine; the default
+  # 60 s made the gate fail on unrelated changes.
+  @moduletag timeout: 180_000
+
   @conf Path.expand("../../infrastructure/roles/redis/templates/redis.conf.j2", __DIR__)
 
   # Protected mode refuses every non-loopback client while `default` has no
