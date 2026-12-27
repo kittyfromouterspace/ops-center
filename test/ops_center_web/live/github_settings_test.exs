@@ -32,9 +32,11 @@ defmodule OpsCenterWeb.GitHubSettingsTest do
   defp restore(k, {:ok, v}), do: Application.put_env(:ops_center, k, v)
   defp restore(k, :error), do: Application.delete_env(:ops_center, k)
 
+  # B-5401: GitHub is on the landing tab (Integrations). What GitHub says is
+  # read once the page is connected.
   defp github_tab(conn) do
     {:ok, view, _html} = conn |> log_in_user_confirmed(create_admin()) |> live("/settings")
-    view |> element("button", "GITHUB") |> render_click()
+    render(view)
   end
 
   @tag :capture_log
@@ -103,10 +105,10 @@ defmodule OpsCenterWeb.GitHubSettingsTest do
       )
 
       {:ok, view, _} = conn |> log_in_user_confirmed(create_admin()) |> live("/settings")
-      html = view |> element("button", "GITHUB") |> render_click()
+      html = render(view)
 
       assert html =~ "opscenter-test"
-      assert html =~ "not installed yet"
+      assert html =~ "Not installed yet"
       refute html =~ "Create GitHub App"
 
       html = view |> element("button", "Check installation") |> render_click()

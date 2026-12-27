@@ -53,8 +53,8 @@ defmodule OpsCenterWeb.AddonsSettingsTest do
   end
 
   defp open_tab(conn, admin) do
+    # B-5401: add-ons are on the landing tab (Integrations).
     {:ok, view, _} = conn |> log_in_user_confirmed(admin) |> live(~p"/settings")
-    render_click(view, "change_tab", %{"tab" => "addons"})
     view
   end
 
@@ -63,7 +63,7 @@ defmodule OpsCenterWeb.AddonsSettingsTest do
     admin: admin
   } do
     view = open_tab(conn, admin)
-    assert render(view) =~ "No add-ons registered"
+    assert has_element?(view, "#addons-empty")
 
     view
     |> form("#addon-form", %{
@@ -82,7 +82,7 @@ defmodule OpsCenterWeb.AddonsSettingsTest do
     # B-5061: the project whose edge backend serves the mount.
     assert has_element?(view, "#addon-agents", "be_agents_addon")
     assert [%{edge_project: "agents_addon"}] = Addons.all()
-    assert has_element?(view, "#addon-agents", "healthy")
+    assert has_element?(view, "#addon-agents", "Healthy")
     assert has_element?(view, "#addon-agents", "1.2.0")
     refute html =~ "very-secret-core-token"
   end
@@ -103,10 +103,10 @@ defmodule OpsCenterWeb.AddonsSettingsTest do
     view = open_tab(conn, admin)
 
     view |> element("#addon-agents button", "Check now") |> render_click()
-    assert has_element?(view, "#addon-agents", "healthy")
+    assert has_element?(view, "#addon-agents", "Healthy")
 
     view |> element("#addon-agents button", "Disable") |> render_click()
-    assert has_element?(view, "#addon-agents", "disabled")
+    assert has_element?(view, "#addon-agents", "Disabled")
     refute Ash.get!(OpsCenter.Domain.Addon, addon.id, authorize?: false).enabled
 
     view |> element("#addon-agents button", "Delete") |> render_click()
@@ -167,7 +167,7 @@ defmodule OpsCenterWeb.AddonsSettingsTest do
       Application.put_env(:ops_center, :addon_edge_mounts, true)
       register!(admin, "agents_addon")
       view = open_tab(conn, admin)
-      assert has_element?(view, "#addon-agents-mount", "mounted at /agents")
+      assert has_element?(view, "#addon-agents-mount", "Mounted at /agents")
     end
 
     test "B-14: an edge without paths.map says what to run", %{conn: conn, admin: admin} do
@@ -187,6 +187,10 @@ defmodule OpsCenterWeb.AddonsSettingsTest do
     test "B-14: the edge project is picked from existing projects", %{conn: conn, admin: admin} do
       view = open_tab(conn, admin)
 
+      # B-5401: a form of its own under the list, not in a card header.
+      assert has_element?(view, "#addon-register > form#addon-form")
+      refute has_element?(view, ".cyber-card #addon-form")
+
       assert has_element?(
                view,
                ~s(#addon-form select[name="addon[edge_project]"] option[value="agents_addon"])
@@ -197,14 +201,14 @@ defmodule OpsCenterWeb.AddonsSettingsTest do
       Application.put_env(:ops_center, :addon_edge_mounts, true)
       register!(admin, nil)
       view = open_tab(conn, admin)
-      assert has_element?(view, "#addon-agents-mount", "not mounted: no edge project")
+      assert has_element?(view, "#addon-agents-mount", "Not mounted: no edge mission")
     end
 
     test "mounts off", %{conn: conn, admin: admin} do
       Application.put_env(:ops_center, :addon_edge_mounts, false)
       register!(admin, "agents_addon")
       view = open_tab(conn, admin)
-      assert has_element?(view, "#addon-agents-mount", "edge mounts are off")
+      assert has_element?(view, "#addon-agents-mount", "Edge mounts are off")
     end
   end
 end

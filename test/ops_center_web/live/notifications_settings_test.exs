@@ -1,8 +1,9 @@
 defmodule OpsCenterWeb.NotificationsSettingsTest do
   @moduledoc """
-  B-9: Settings → Notifications sees the fleet default webhook wherever it is
-  stored (config or the encrypted secret store), names its kind (Discord or
-  Slack) and never shows the URL.
+  B-9: System settings sees the fleet default webhook wherever it is stored
+  (config or the encrypted secret store), names its kind (Discord or Slack)
+  and never shows the URL. B-5401: the section is "Webhooks" on the
+  Integrations tab; "Notifications" is the personal page only.
   """
   use OpsCenterWeb.ConnCase, async: false
 
@@ -29,8 +30,8 @@ defmodule OpsCenterWeb.NotificationsSettingsTest do
 
   defp open_tab(conn, admin) do
     {:ok, view, _} = conn |> log_in_user_confirmed(admin) |> live(~p"/settings")
-    render_click(view, "change_tab", %{"tab" => "notifications"})
-    render(view)
+    assert has_element?(view, "#settings-webhooks")
+    view |> element("#settings-webhooks") |> render()
   end
 
   test "a Slack default in the secret store shows as configured, kind Slack, URL hidden",
@@ -39,17 +40,28 @@ defmodule OpsCenterWeb.NotificationsSettingsTest do
       Secret.set_secret("discord", "DISCORD_WEBHOOK_OPS", @slack, "fleet default", authorize?: false)
 
     html = open_tab(conn, admin)
-    assert html =~ "CONFIGURED"
+    assert html =~ "Configured"
     assert html =~ "Slack"
     refute html =~ "not-a-real-token"
     refute html =~ "hooks.slack.com/services"
   end
 
-  test "nothing stored shows NOT SET", %{conn: conn, admin: admin} do
+  test "nothing stored shows Not set", %{conn: conn, admin: admin} do
     html = open_tab(conn, admin)
-    assert html =~ "NOT SET"
+    assert html =~ "Not set"
     # Both places a default can live are named (config env var or secret store).
     assert html =~ "DISCORD_WEBHOOK_URL"
     assert html =~ "DISCORD_WEBHOOK_OPS"
+  end
+
+  test "no tab or section on this page is called Notifications", %{conn: conn, admin: admin} do
+    {:ok, view, html} = conn |> log_in_user_confirmed(admin) |> live(~p"/settings")
+    refute has_element?(view, "[role=tab]", "Notifications")
+    refute has_element?(view, "[role=tab]", "NOTIFICATIONS")
+
+    headings =
+      html |> LazyHTML.from_document() |> LazyHTML.query("main h2, main h3") |> LazyHTML.text()
+
+    refute headings =~ ~r/notifications/i
   end
 end

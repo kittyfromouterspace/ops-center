@@ -206,11 +206,13 @@ Alert visibility (B-2316): `admin` and `user` see every alert; a `mission_user` 
 - Invite new users. The invitation is an email with a link on which the operator chooses a password (B-5405). The link is a password reset token: it works once, expires with the reset token lifetime (3 days) and confirms the address. No password is generated for the account, so nothing can sign in before the operator has chosen one. If the mail cannot be delivered, no account is created. After choosing a password the operator lands on Security to set up two-factor authentication.
 - Resend the invitation while the operator has not chosen a password
 
-**Settings** (`/settings`) — System configuration:
-- Add-ons: register, enable/disable, check and remove add-ons, and see their health (see [addons.md](addons.md))
-- GitHub: the GitHub App (create it from a manifest, check its installation, remove it; see [github-app.md](github-app.md)) or an OAuth connection, and whether GitHub still accepts the credential
-- Consul/Prometheus/Ansible connection settings
-- Notification preferences
+**System settings** (`/settings`) — Admin-only, in three tabs (B-5401). The tab is part of the address (`/settings?tab=access`):
+- **Integrations** (the landing tab):
+  - GitHub: an OAuth connection or the GitHub App (create it from a manifest, check its installation, remove it; see [github-app.md](github-app.md)), and whether GitHub still accepts the credential
+  - Webhooks: whether the default Discord or Slack webhook is set, and its kind. The address is never shown. Personal notification preferences are on `/notifications`
+  - Add-ons: register, enable/disable, check and remove add-ons, and see their health (see [addons.md](addons.md))
+- **Access**: every API key on the installation, with revoke. A user's own keys are created on Account (`/security?tab=api_keys`)
+- **About**: the running release, commit and build hash, and the MCP endpoint
 
 **Security** (`/security`) — Per-user account security:
 - Password change

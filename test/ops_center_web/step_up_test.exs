@@ -306,7 +306,6 @@ defmodule OpsCenterWeb.StepUpTest do
 
       {user, secret} = totp_admin()
       {:ok, view, _} = live(sign_in(conn, user, stale()), "/settings")
-      render_click(view, "change_tab", %{"tab" => "addons"})
 
       view
       |> form("#addon-form", %{
