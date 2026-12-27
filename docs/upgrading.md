@@ -49,8 +49,17 @@ No database migrations. The Elixir libraries stay at v1.1.0.
 Upgrade core, ops-center-host and ops-center-builder together (the release
 channel does this). Host changes only its version.
 
-**One database migration** (`20261227152414_b5422_ticket_assignment`). Back
-up the database first. It adds seven nullable or defaulted columns to
+**Check before upgrading: new tickets need a mission (B-5431).** From this
+release, `create_backlog_item` (and the New ticket form) refuses a ticket
+that names no mission: "a ticket needs a mission: name at least one mission
+(several are allowed)". Every agent, script or integration that files
+tickets over MCP must pass `project_slugs`. Existing tickets without a
+mission are unchanged and stay editable, but an update cannot remove a
+ticket's last mission.
+
+**Two database migrations.** Back up the database first.
+
+`20261227152414_b5422_ticket_assignment` adds seven nullable or defaulted columns to
 `backlog_items` (`requester_id`, `assignee_id`, `assignee_agent`,
 `assignment_state`, `assigned_at`, `assigned_by_id`, `needs_triage` default
 false) and two partial indexes. It then fills `requester_id` for existing
@@ -58,6 +67,9 @@ tickets from the oldest `filed` activity that has an actor; tickets filed by
 the system or imported stay empty. The update touches each ticket once, so
 on a large backlog it takes longer than a schema-only change. Rolling back
 removes the columns and the indexes.
+
+`20261227154311_b5423_ticket_owner` adds one nullable column,
+`projects.ticket_owner_id`. Schema only.
 
 - **Requester and assignee on tickets (B-5422).** A ticket records who asked
   for it and, separately from a claim, who is asked to do it. New ticket
@@ -68,7 +80,7 @@ removes the columns and the indexes.
   the claim response then says `assignment_accepted: true`. Claims are never
   refused because of an assignment. No foreign keys to users: a deleted user
   leaves an id that reads as nobody. See `docs/ticketing.md`, "Assignment
-  and inbox". The MCP tools come in a later release.
+  and inbox". The assignee may also mark the ticket implemented.
 - **Controls that did nothing now work or are gone (B-5396).** Dispatching
   from `/drift` works again: the dialog crashed, and the action refused
   every dispatch from that page before it ran. Also: the incident draft is a
@@ -98,6 +110,52 @@ removes the columns and the indexes.
   upgrading:** a static project that relied on having no start script of its
   own switches from Python's server to nginx on its next build. A
   repository's own `bin/<slug>` is kept as it is.
+- **Inbox (B-5423, B-5424, B-5425).** A new Inbox page (`/inbox`, under
+  Approvals in the sidebar, with a badge) for every signed-in role: questions
+  asked of you, tickets assigned to you (accept, decline with a reason, or
+  hand on), and the tickets you sent. The Backlog's "Waiting for you" section
+  and Mission Control's Needs you show the same two kinds and the same
+  counts. The ticket page now opens for anyone who may read the ticket
+  (others get "not found") and shows the requester and assignee; the Backlog
+  list gains an assignee column and an "Assigned to" filter.
+- **Sending a ticket (B-5423).** Members of a mission (owner, admin or
+  member, not viewer), and fleet operators for any mission, can send a
+  ticket to it from the Inbox or with `send_ticket`. The server sets the
+  number, impact and complexity 3 and "needs triage". It goes to the named
+  person, else to the mission's ticket owner, else it stays unassigned for an
+  admin to triage. An admin sets the ticket owner with `set_ticket_owner`
+  (there is no field in mission settings yet).
+- **New MCP tools:** `my_inbox`, `my_sent`, `send_ticket`,
+  `assign_backlog_item`, `unassign_backlog_item`, `accept_assignment`,
+  `decline_assignment`, `withdraw_ticket` and `list_assignees`; for admins
+  `list_unowned_backlog`, `triage_backlog_item` and `set_ticket_owner`.
+  Backlog listings gain `requester` and `assignee`; project tools return
+  `ticket_owner_id`.
+- **Tickets the platform files itself (B-5431).** Agent findings,
+  optimisation missions, incident follow-ups and scorer calibration tickets
+  are filed under the platform mission (the `ops_center` system project). On
+  an install without that project they are still filed without a mission,
+  and a warning is logged. `file_agent_finding` and
+  `propose_optimization_mission` accept `project_slugs`.
+- **Mission users read tickets with no mission (B-5423).** This widens the
+  v1.1.46 rule: a mission user now reads a ticket that is linked to none of
+  the missions, as well as tickets of their own missions; tickets linked
+  only to other missions stay hidden. They can claim and release a ticket
+  with no mission, but not mark it implemented, edit, comment on or ship
+  it. Owner decision 2026-12-27.
+- **Drift shows only version drift (B-5404, step 2).** Eight columns, with
+  build, resources, reconciler decision and placement in a row detail, and
+  `?filter=drift` (default), `paused` or `all`. Fusebox peers, the search
+  index, Meilisearch base snapshots and the cron checks moved to the new
+  Platform health page (`/platform`, Infrastructure section); the Databases
+  panel is gone. Audit now lists operator actions (Drift dispatches, cron
+  and process overrides, renames) with who, why and the result, and
+  `?filter=failed` shows only failures. Incidents opens filtered with
+  `?filter=unreviewed`. The Alerts and Agent findings links from Needs you
+  still open their page unfiltered.
+- **Plain messages (B-5402).** The remaining all-caps messages are
+  sentences, and Deployments and Logs say "your missions" to users who see
+  only their own.
 - The Ansible role tests get 180 seconds (B-5410); test suites only.
 
 ## v1.1.46
