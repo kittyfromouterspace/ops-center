@@ -208,6 +208,7 @@ defmodule OpsCenterWeb.Router do
       live "/deployments", DeploymentsLive
       live "/deployments/:id", DeploymentLive
       live "/drift", DriftLive
+      live "/platform", PlatformHealthLive
       live "/cost-allocation", CostAllocationLive
       live "/slo-attainment", SloAttainmentLive
       live "/incidents", IncidentsLive

@@ -24,6 +24,24 @@ defmodule OpsCenterWeb.IncidentsLive do
     end
   end
 
+  # B-5404: Mission Control's "Unreviewed incidents" links here with
+  # ?filter=unreviewed; the other filters can be linked by their own value.
+  @impl true
+  def handle_params(params, _uri, socket) do
+    if Map.has_key?(socket.assigns, :incidents) do
+      filter =
+        case params["filter"] do
+          "unreviewed" -> "draft"
+          f when f in ["draft", "published", "discarded"] -> f
+          _ -> socket.assigns.filter
+        end
+
+      {:noreply, socket |> assign(:filter, filter) |> load_incidents()}
+    else
+      {:noreply, socket}
+    end
+  end
+
   @impl true
   def handle_event("filter", %{"filter" => filter}, socket) do
     {:noreply, socket |> assign(:filter, filter) |> load_incidents()}

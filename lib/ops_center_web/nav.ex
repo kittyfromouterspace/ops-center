@@ -107,6 +107,7 @@ defmodule OpsCenterWeb.Nav do
     missions: "Missions",
     deployments: "Deployments",
     drift: "Drift",
+    platform: "Platform health",
     slo_attainment: "SLOs",
     servers: "Servers",
     databases: "Databases",
@@ -173,6 +174,7 @@ defmodule OpsCenterWeb.Nav do
         ]),
         section(:infrastructure, "Infrastructure", [
           fleet? && item(:servers, "hero-server", "/servers"),
+          fleet? && item(:platform, "hero-heart", "/platform"),
           fleet? && item(:databases, "hero-circle-stack", "/databases"),
           staff? && item(:logs, "hero-signal", "/logs"),
           fleet? && item(:host_security, "hero-bug-ant", "/host-security"),

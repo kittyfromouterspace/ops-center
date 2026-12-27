@@ -19,7 +19,10 @@ defmodule OpsCenterWeb.LandingDensityStep2Test do
     ProjectIntent
     |> Ash.Changeset.for_create(
       :create,
-      Map.merge(%{project_id: project.id, desired_version: "v2", replica_servers: [server.name]}, attrs),
+      Map.merge(
+        %{project_id: project.id, desired_version: "v2", replica_servers: [server.name]},
+        attrs
+      ),
       authorize?: false
     )
     |> Ash.create!()
@@ -40,7 +43,16 @@ defmodule OpsCenterWeb.LandingDensityStep2Test do
         |> then(&Regex.scan(~r/<th[^>]*>\s*([^<]+?)\s*<\/th>/, &1))
         |> Enum.map(fn [_, h] -> h end)
 
-      assert headers == ["Mission", "Server", "Desired", "Running", "Health", "Swap", "Last seen", "Actions"]
+      assert headers == [
+               "Mission",
+               "Server",
+               "Desired",
+               "Running",
+               "Health",
+               "Swap",
+               "Last seen",
+               "Actions"
+             ]
     end
 
     test "the reconciler decision and resources sit in the row detail", %{conn: conn} do
@@ -90,7 +102,7 @@ defmodule OpsCenterWeb.LandingDensityStep2Test do
       p = Factory.create!(:project)
       s = Factory.create!(:server)
       intent!(p, s)
-      Factory.heartbeat!(p, s, last_heartbeat_at: DateTime.add(DateTime.utc_now(), -72 * 3600))
+      Factory.heartbeat!(p, s, last_heartbeat_at: DateTime.shift(DateTime.utc_now(), day: -3))
 
       {:ok, view, _} = conn |> admin_conn() |> live(~p"/drift?filter=all")
       assert render(element(view, "#drift-table")) =~ "3 days ago"
@@ -105,9 +117,16 @@ defmodule OpsCenterWeb.LandingDensityStep2Test do
       assert has_element?(view, "#cron-file-drift")
     end
 
-    test "is in the sidebar under Infrastructure", %{conn: conn} do
-      {:ok, view, _} = conn |> admin_conn() |> live(~p"/drift")
-      assert has_element?(view, ~s(nav a[href="/platform"]))
+    test "is in the sidebar under Infrastructure" do
+      user = Factory.create!(:admin)
+
+      infra =
+        Enum.find(
+          OpsCenterWeb.Nav.sections(user, OpsCenterWeb.Nav.load(user)),
+          &(&1.id == :infrastructure)
+        )
+
+      assert "/platform" in Enum.map(infra.items, & &1.href)
     end
   end
 
@@ -150,7 +169,9 @@ defmodule OpsCenterWeb.LandingDensityStep2Test do
           authorize?: false
         )
         |> Ash.create!()
-        |> Ash.Changeset.for_update(:update_outcome, %{outcome: :error, outcome_reason: "timeout"},
+        |> Ash.Changeset.for_update(
+          :update_outcome,
+          %{outcome: :error, outcome_reason: "timeout"},
           authorize?: false
         )
         |> Ash.update!()
@@ -158,7 +179,8 @@ defmodule OpsCenterWeb.LandingDensityStep2Test do
       %{admin: admin, project: p, server: s, ok: ok, failed: failed}
     end
 
-    test "lists Drift dispatches with who, target, reason and result", %{conn: conn, admin: admin} = ctx do
+    test "lists Drift dispatches with who, target, reason and result",
+         %{conn: conn, admin: admin} = ctx do
       {:ok, view, _} = conn |> log_in_user(admin) |> live(~p"/audit")
 
       assert has_element?(view, "#operator-action-#{ctx.ok.id}", "Start VM")

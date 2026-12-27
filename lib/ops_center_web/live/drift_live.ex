@@ -23,21 +23,20 @@ defmodule OpsCenterWeb.DriftLive do
 
   alias OpsCenter.Ash.SafeRead
   alias OpsCenter.ControlPlane.Converger.DivergenceRecorder
-  alias OpsCenter.ControlPlane.MeiliReplication
   alias OpsCenter.ControlPlane.PeerHealth
   alias OpsCenter.ControlPlane.Reconciler
   alias OpsCenter.ControlPlane.Reconciler.Actuator
   alias OpsCenter.Domain.BuildArtifact
-  alias OpsCenter.Domain.Database
   alias OpsCenter.Domain.OperatorAction
   alias OpsCenter.Domain.Project
   alias OpsCenter.Domain.ProjectIntent
   alias OpsCenter.Domain.Server
   alias OpsCenter.Domain.SwapAttempt
-  alias OpsCenter.Infrastructure.HAProxyConfigSync
   alias OpsCenter.PubSub.Broadcaster
 
   require Ash.Query
+
+  @filters [{"drift", "Drift only"}, {"paused", "Paused"}, {"all", "All"}]
 
   # The actions the row menu offers, by the string the browser sends.
   @dispatch_actions %{
@@ -66,13 +65,28 @@ defmodule OpsCenterWeb.DriftLive do
          |> assign(
            page_title: OpsCenterWeb.Nav.title(:drift),
            rows: rows,
-           databases: load_databases(),
-           peers: peer_snapshot(),
-           search_index: load_search_index(),
+           peers: OpsCenterWeb.PlatformHealthLive.peer_snapshot(),
            convergers: load_convergers(socket.assigns.current_user),
-           dispatch_modal: nil
+           dispatch_modal: nil,
+           filters: @filters,
+           filter: "drift"
          )
-         |> load_cron_edge()}
+         |> assign_visible()}
+    end
+  end
+
+  # B-5404: drift only (the default), paused missions, or every row.
+  @impl true
+  def handle_params(params, _uri, socket) do
+    if Map.has_key?(socket.assigns, :rows) do
+      filter =
+        if params["filter"] in Enum.map(@filters, &elem(&1, 0)),
+          do: params["filter"],
+          else: "drift"
+
+      {:noreply, socket |> assign(filter: filter) |> assign_visible()}
+    else
+      {:noreply, socket}
     end
   end
 
@@ -84,12 +98,10 @@ defmodule OpsCenterWeb.DriftLive do
      socket
      |> assign(
        rows: load_rows(socket.assigns.current_user),
-       databases: load_databases(),
-       peers: peer_snapshot(),
-       search_index: load_search_index(),
+       peers: OpsCenterWeb.PlatformHealthLive.peer_snapshot(),
        convergers: load_convergers(socket.assigns.current_user)
      )
-     |> load_cron_edge()}
+     |> assign_visible()}
   end
 
   ## Operator dispatch events (admin-only)
@@ -153,11 +165,11 @@ defmodule OpsCenterWeb.DriftLive do
 
   @impl true
   def handle_info({:replicas, _payload}, socket) do
-    {:noreply, assign(socket, rows: load_rows(socket.assigns.current_user))}
+    {:noreply, socket |> assign(rows: load_rows(socket.assigns.current_user)) |> assign_visible()}
   end
 
   def handle_info({:peer_health, _payload}, socket) do
-    {:noreply, assign(socket, peers: peer_snapshot())}
+    {:noreply, assign(socket, peers: OpsCenterWeb.PlatformHealthLive.peer_snapshot())}
   end
 
   @impl true
@@ -173,17 +185,6 @@ defmodule OpsCenterWeb.DriftLive do
       <span :if={admin?(@current_user)} class="badge badge-outline badge-sm">
         Admin mode: dispatch enabled
       </span>
-    </div>
-
-    <div :if={@peers != %{}} class="mb-4 flex flex-wrap gap-2 text-xs font-mono">
-      <div class="opacity-70 self-center mr-2">FUSEBOX PEERS //</div>
-      <div
-        :for={{server, status} <- Enum.sort(@peers)}
-        class={"badge gap-2 " <> peer_badge_class(status.status)}
-      >
-        <span class="font-bold">{server}</span>
-        <span>{peer_status_label(status)}</span>
-      </div>
     </div>
 
     <%!-- B-1011: Converger divergences (§2.12/§1.6). A `:shadow` badge means the
@@ -227,54 +228,6 @@ defmodule OpsCenterWeb.DriftLive do
       </div>
     </div>
 
-    <%!-- B-094 §4: per-node search-index observed state (active/active since
-          Phase 2 — each node builds its own index; divergence is the drift). --%>
-    <div :if={@search_index.replicas != []} class="mb-4 flex flex-wrap gap-2 text-xs font-mono">
-      <div class="opacity-70 self-center mr-2">SEARCH INDEX //</div>
-      <div
-        :for={r <- @search_index.replicas}
-        class={"badge gap-2 " <> index_replica_badge_class(r, @search_index.replicas)}
-      >
-        <span class="font-bold">{r.server_name}</span>
-        <span>{format_doc_count(r.doc_count)} docs</span>
-        <span :if={r.is_indexing}>· indexing</span>
-      </div>
-      <div class="badge badge-outline gap-2">
-        <span>divergence {index_divergence_pct(@search_index.replicas)}%</span>
-      </div>
-      <div :if={@search_index.latest_snapshot} class="badge badge-outline gap-2">
-        <span class="opacity-70">snapshot</span>
-        <span class="font-bold">
-          {String.slice(@search_index.latest_snapshot.artifact_hash, 0, 12)}
-        </span>
-        <span :if={@search_index.latest_snapshot.size_bytes}>
-          {Float.round(@search_index.latest_snapshot.size_bytes / 1_073_741_824, 2)} GiB
-        </span>
-        <span>on {Enum.join(@search_index.latest_snapshot.present_on_servers, "+")}</span>
-      </div>
-    </div>
-
-    <%!-- B-279 acceptance #4: per-dataset meili base-snapshot usage (build box +
-          serving recv-bases). A climbing snapshot count / usedbysnapshots on a
-          dataset = a leaking ZFS-incremental GC (the B-205 invisibility, where
-          rpool/meili silently grew to 519 G / 441 snapshots). Empty until the
-          transport cutover configures serving_targets. --%>
-    <div :if={@search_index.base_snapshots != []} class="mb-4 flex flex-wrap gap-2 text-xs font-mono">
-      <div class="opacity-70 self-center mr-2">MEILI BASE SNAPSHOTS //</div>
-      <div
-        :for={b <- @search_index.base_snapshots}
-        class={"badge gap-2 " <> base_snapshot_badge_class(b)}
-      >
-        <span class="font-bold">{b.server}</span>
-        <span class="opacity-70">{b.role}</span>
-        <span :if={b[:error]}>unreachable</span>
-        <span :if={!b[:error]}>{b.snapshot_count} snaps</span>
-        <span :if={!b[:error] and b.usedbysnapshots_bytes}>
-          {format_gib(b.usedbysnapshots_bytes)} GiB
-        </span>
-      </div>
-    </div>
-
     <div :if={any_peer_unreachable?(@peers)} class="alert alert-error mb-4 text-xs">
       <div>
         <div class="font-bold">CLUSTER OVERLAY DEGRADED</div>
@@ -290,89 +243,103 @@ defmodule OpsCenterWeb.DriftLive do
       </div>
     </div>
 
-    <div :if={@rows != []} class="overflow-x-auto">
-      <table class="table table-sm">
+    <div class="mb-3 flex items-center gap-3 text-sm" id="drift-filters">
+      <span class="text-base-content/60">Show:</span>
+      <.link
+        :for={{id, label} <- @filters}
+        patch={~p"/drift?#{[filter: id]}"}
+        class={["link", @filter == id && "link-primary font-bold"]}
+      >
+        {label}
+      </.link>
+      <span class="flex-1"></span>
+      <.link navigate={~p"/platform"} class="link text-xs">Platform health</.link>
+    </div>
+
+    <div :if={@visible_rows != []} class="overflow-x-auto">
+      <table id="drift-table" class="table table-sm">
         <thead>
           <tr>
-            <th>Project</th>
-            <th>Desired</th>
-            <th>Artifact</th>
+            <th>Mission</th>
             <th>Server</th>
-            <th>Observed</th>
+            <th>Desired</th>
+            <th>Running</th>
             <th>Health</th>
-            <th>Resources</th>
-            <th>Swap phase</th>
-            <th>Last heartbeat</th>
-            <th>Reconciler</th>
-            <th>Δ</th>
+            <th>Swap</th>
+            <th>Last seen</th>
             <th :if={admin?(@current_user)}>Actions</th>
           </tr>
         </thead>
         <tbody>
-          <tr :for={row <- @rows} class={row_class(row)}>
-            <td class="font-mono">{row.project_slug}</td>
-            <td class="font-mono">{short(row.desired_version)}</td>
-            <td>
-              <span class={"badge " <> artifact_class(row.artifact_status)}>
-                {row.artifact_status || "—"}
-              </span>
+          <tr :for={row <- @visible_rows} class={row_class(row)}>
+            <td class="font-mono align-top">
+              <details>
+                <summary class="cursor-pointer">
+                  {row.project_slug}
+                  <span :if={row.paused} class="badge badge-ghost badge-xs ml-1">paused</span>
+                </summary>
+                <dl class="mt-2 grid grid-cols-[auto_1fr] gap-x-3 gap-y-1 text-xs font-sans">
+                  <dt class="opacity-60">Build</dt>
+                  <dd>
+                    <span class={"badge badge-xs " <> artifact_class(row.artifact_status)}>
+                      {row.artifact_status || "none"}
+                    </span>
+                  </dd>
+                  <dt class="opacity-60">Resources</dt>
+                  <dd>
+                    <span
+                      :if={row.resource_health && elem(row.resource_health, 0) != :unknown}
+                      class={"badge badge-xs " <> pressure_class(elem(row.resource_health, 0))}
+                      title={rh_title(row, elem(row.resource_health, 1))}
+                    >
+                      {rh_label(row.resource_health)}
+                    </span>
+                    <span :if={!row.resource_health || elem(row.resource_health, 0) == :unknown}>
+                      no data
+                    </span>
+                  </dd>
+                  <dt class="opacity-60">Reconciler</dt>
+                  <dd>
+                    <span class={"badge badge-xs " <> decision_class(row.decision)}>
+                      {row.decision || "none"}
+                    </span>
+                    <span :if={row.decision_reason} class="block opacity-70">{row.decision_reason}</span>
+                  </dd>
+                  <dt class="opacity-60">Placement</dt>
+                  <dd>{row[:placement_name] || "default"}</dd>
+                  <dt class="opacity-60">State</dt>
+                  <dd>{drift_label(row)}</dd>
+                </dl>
+              </details>
             </td>
-            <td>
-              {row.server_name}
-              <span
-                :if={(row[:placement_name] || "default") != "default"}
-                class="badge badge-ghost badge-sm font-mono ml-1"
-                title="placement"
-              >
-                {row.placement_name}
-              </span>
-            </td>
-            <td class="font-mono">{short(row.observed_version)}</td>
-            <td>
+            <td class="align-top">{row.server_name}</td>
+            <td class="font-mono align-top">{short(row.desired_version)}</td>
+            <td class="font-mono align-top">{short(row.observed_version)}</td>
+            <td class="align-top">
               <span class={"badge " <> health_class(row.health)}>{health_label(row.health)}</span>
               <span
                 :if={row.github_drift?}
-                class="badge badge-warning badge-sm ml-1 font-mono"
+                class="badge badge-warning badge-sm ml-1"
                 title={"GitHub head: #{row.github_sha && short(row.github_sha)}"}
               >
-                GITHUB AHEAD
+                GitHub ahead
               </span>
               <span
                 :if={row.github_error && !row.github_drift?}
                 class="badge badge-ghost badge-sm ml-1"
               >
-                GITHUB UNKNOWN
+                GitHub unknown
               </span>
-              <%!-- B-103 schema-migration lag is a HEALTH signal (code ahead of
-                    schema), not a resource one — lives in the Health column. --%>
               <span
                 :if={row.migrations_pending && row.migrations_pending > 0}
-                class="badge badge-error badge-sm ml-1 font-mono"
-                title={"#{row.migrations_pending} compiled-in DB migration(s) not applied — code is ahead of the schema (B-103). See runbook schema-migrations-lagging.md"}
+                class="badge badge-error badge-sm ml-1"
+                title="Compiled-in database migrations not applied: the code is ahead of the schema. See the schema-migrations-lagging runbook."
               >
-                ⚠ {row.migrations_pending} MIGRATIONS PENDING
+                {row.migrations_pending} migrations pending
               </span>
             </td>
-            <td>
-              <span
-                :if={row.resource_health && elem(row.resource_health, 0) != :unknown}
-                class={"badge text-xs " <> pressure_class(elem(row.resource_health, 0))}
-                title={rh_title(row, elem(row.resource_health, 1))}
-              >
-                {rh_label(row.resource_health)}
-              </span>
-              <span
-                :if={!row.resource_health || elem(row.resource_health, 0) == :unknown}
-                class="text-base-content/30 text-xs"
-              >
-                no data
-              </span>
-            </td>
-            <td>
-              <span
-                class={"badge " <> swap_phase_class(row.swap_phase)}
-                title={swap_phase_title(row)}
-              >
+            <td class="align-top">
+              <span class={"badge " <> swap_phase_class(row.swap_phase)} title={swap_phase_title(row)}>
                 {row.swap_phase || "idle"}
               </span>
               <span :if={row.last_swap_error} class="text-error text-xs block font-mono">
@@ -381,19 +348,13 @@ defmodule OpsCenterWeb.DriftLive do
               <span
                 :if={apply_config_in_flight?(row)}
                 class="badge badge-warning badge-outline badge-xs mt-1"
-                title={"target config=#{short(row.desired_config_hash)} attempted=#{format_time(row.last_apply_attempted_at)}"}
+                title={"target config #{short(row.desired_config_hash)}"}
               >
                 config apply
               </span>
             </td>
-            <td>{format_time(row.last_heartbeat_at)}</td>
-            <td>
-              <span class={"badge " <> decision_class(row.decision)} title={row.decision_reason}>
-                {row.decision || "—"}
-              </span>
-            </td>
-            <td>{drift_label(row)}</td>
-            <td :if={admin?(@current_user)}>
+            <td class="align-top"><.time at={row.last_heartbeat_at} format={:relative} /></td>
+            <td :if={admin?(@current_user)} class="align-top">
               <div class="dropdown dropdown-end">
                 <label tabindex="0" class="btn btn-xs btn-ghost">▾</label>
                 <ul
@@ -454,8 +415,13 @@ defmodule OpsCenterWeb.DriftLive do
 
     <.empty_state
       :if={@rows == []}
-      message="No project intents found // Run `mix ops_center.control_plane.backfill` to populate"
+      message="No mission has a desired version yet. Deploy a mission to see it here."
       icon_name="hero-arrow-path"
+    />
+    <.empty_state
+      :if={@rows != [] and @visible_rows == []}
+      message={empty_filter_message(@filter)}
+      icon_name="hero-check-circle"
     />
 
     <%!-- Operator dispatch confirmation (B-010). B-5396: a form, so the
@@ -534,169 +500,6 @@ defmodule OpsCenterWeb.DriftLive do
         </div>
       </.form>
       <div class="modal-backdrop" phx-click="cancel_dispatch"></div>
-    </div>
-
-    <%!-- B-21: edge deny rules for declared cron paths --%>
-    <div class="mt-8" id="cron-edge-rules">
-      <div class="flex items-center gap-2 mb-3">
-        <span class="text-primary/40 text-xs font-bold">//</span>
-        <h3 class="text-sm font-bold tracking-wider text-primary uppercase">
-          Edge: cron paths refused
-        </h3>
-        <span class="flex-1 h-px bg-primary/10"></span>
-        <span class="badge badge-sm font-mono">{length(@cron_edge_rules)}</span>
-      </div>
-      <p class="text-xs text-base-content/60 mb-2">
-        Non-public project cron paths. ft_https answers 404 for these host+path prefixes; the control plane's runner calls replicas directly.
-      </p>
-      <div
-        :if={@cron_edge_unreadable}
-        id="cron-edge-unreadable"
-        class="alert alert-error text-xs mb-2"
-      >
-        Crons could not be read: the edges keep their last deny map. Check the control plane log.
-      </div>
-      <div
-        :if={@cron_edge_undeniable != []}
-        id="cron-edge-undeniable"
-        class="alert alert-error text-xs mb-2"
-      >
-        <span>
-          <span class="badge badge-xs badge-error">not enforcing</span>
-          No edge deny key for {Enum.join(@cron_edge_undeniable, ", ")}: the public edge serves these cron paths. Fix the path, or set public: true if that is intended.
-        </span>
-      </div>
-      <div :if={@cron_edge_rules == []} class="text-xs text-base-content/40">
-        No non-public cron paths declared.
-      </div>
-      <table :if={@cron_edge_rules != []} class="table table-sm">
-        <thead>
-          <tr>
-            <th class="uppercase text-xs tracking-wider">Host + path prefix</th>
-            <th class="uppercase text-xs tracking-wider">Cron</th>
-          </tr>
-        </thead>
-        <tbody>
-          <tr :for={{key, cron} <- @cron_edge_rules}>
-            <td class="font-mono text-xs">{key}</td>
-            <td class="font-mono text-xs">{cron}</td>
-          </tr>
-        </tbody>
-      </table>
-      <div class="flex flex-wrap gap-2 mt-2 text-xs">
-        <span :if={@cron_edge_live == nil} class="text-base-content/40">reading edges…</span>
-        <span :for={{server, status} <- @cron_edge_live || []} class="flex items-center gap-1">
-          <span class="font-mono">{server}</span>
-          <span class={"badge badge-xs " <> elem(cron_edge_badge(status), 0)}>
-            {elem(cron_edge_badge(status), 1)}
-          </span>
-        </span>
-      </div>
-    </div>
-
-    <%!-- B-43: each app's .opscenter/cron.yml vs its file-managed crons --%>
-    <div class="mt-8" id="cron-file-drift">
-      <div class="flex items-center gap-2 mb-3">
-        <span class="text-primary/40 text-xs font-bold">//</span>
-        <h3 class="text-sm font-bold tracking-wider text-primary uppercase">
-          Crons: repository file vs DB
-        </h3>
-        <span class="flex-1 h-px bg-primary/10"></span>
-        <span :if={match?({:ok, _}, @cron_file_drift)} class="badge badge-sm font-mono">
-          {length(elem(@cron_file_drift, 1))}
-        </span>
-      </div>
-      <p class="text-xs text-base-content/60 mb-2">
-        Crons an app declares in .opscenter/cron.yml, as of its desired version, against the file-managed rows. Synced when the desired version changes; manual crons are not listed.
-      </p>
-      <div :if={@cron_file_drift == :error} class="alert alert-warning text-xs py-2">
-        The cron files could not be compared. Check the control plane log.
-      </div>
-      <div :if={@cron_file_drift == {:ok, []}} class="text-xs text-base-content/40">
-        Every cron file matches the DB.
-      </div>
-      <table :if={match?({:ok, [_ | _]}, @cron_file_drift)} class="table table-sm">
-        <thead>
-          <tr>
-            <th class="uppercase text-xs tracking-wider">Cron</th>
-            <th class="uppercase text-xs tracking-wider">Issue</th>
-            <th class="uppercase text-xs tracking-wider">Detail</th>
-          </tr>
-        </thead>
-        <tbody>
-          <tr :for={d <- elem(@cron_file_drift, 1)}>
-            <td class="font-mono text-xs">{d.project}/{d.cron}</td>
-            <td>
-              <span class={"badge badge-xs " <> if(d.issue == :refused, do: "badge-error", else: "badge-warning")}>
-                {d.issue}
-              </span>
-            </td>
-            <td class="text-xs">{d.detail}</td>
-          </tr>
-        </tbody>
-      </table>
-    </div>
-
-    <%!-- Databases panel --%>
-    <div :if={@databases != []} class="mt-8">
-      <div class="flex items-center gap-2 mb-3">
-        <span class="text-primary/40 text-xs font-bold">//</span>
-        <h3 class="text-sm font-bold tracking-wider text-primary uppercase">Databases</h3>
-        <span class="flex-1 h-px bg-primary/10"></span>
-        <span class="badge badge-sm font-mono">{length(@databases)}</span>
-      </div>
-      <div class="overflow-x-auto">
-        <table class="table table-sm">
-          <thead>
-            <tr>
-              <th class="uppercase text-xs tracking-wider">Name</th>
-              <th class="uppercase text-xs tracking-wider">Size</th>
-              <th class="uppercase text-xs tracking-wider">Connections</th>
-              <th class="uppercase text-xs tracking-wider">Utilisation</th>
-              <th class="uppercase text-xs tracking-wider">PgBouncer</th>
-            </tr>
-          </thead>
-          <tbody>
-            <tr :for={db <- @databases}>
-              <td class="font-mono text-xs">{db.name}</td>
-              <td class="font-mono text-xs">{db.size_mb || "—"} MB</td>
-              <td class="font-mono text-xs">{db.connection_count || 0}</td>
-              <td>
-                <span
-                  :if={db.max_connections}
-                  class={[
-                    "badge badge-xs font-mono",
-                    db.connection_count / db.max_connections >= 0.9 && "badge-error",
-                    db.connection_count / db.max_connections >= 0.7 &&
-                      db.connection_count / db.max_connections < 0.9 && "badge-warning",
-                    db.connection_count / db.max_connections < 0.7 && "badge-success"
-                  ]}
-                >
-                  {db.connection_count} / {db.max_connections} ({Float.round(
-                    db.connection_count / db.max_connections * 100,
-                    1
-                  )}%)
-                </span>
-                <span :if={!db.max_connections} class="text-base-content/40 text-xs">—</span>
-              </td>
-              <td>
-                <span
-                  :if={db.pgbouncer_cl_waiting && db.pgbouncer_cl_waiting > 0}
-                  class="badge badge-warning badge-xs font-mono"
-                >
-                  {db.pgbouncer_cl_waiting} waiting
-                </span>
-                <span
-                  :if={!db.pgbouncer_cl_waiting || db.pgbouncer_cl_waiting == 0}
-                  class="text-base-content/40 text-xs"
-                >
-                  {db.pgbouncer_cl_waiting || 0} waiting
-                </span>
-              </td>
-            </tr>
-          </tbody>
-        </table>
-      </div>
     </div>
     """
   end
@@ -898,6 +701,23 @@ defmodule OpsCenterWeb.DriftLive do
 
   defp load_rows(actor), do: OpsCenter.Drift.rows(actor)
 
+  defp assign_visible(socket) do
+    rows = socket.assigns.rows
+
+    visible =
+      case socket.assigns.filter do
+        "paused" -> Enum.filter(rows, & &1.paused)
+        "all" -> rows
+        _ -> Enum.filter(rows, &(not &1.paused and drift?(&1)))
+      end
+
+    assign(socket, visible_rows: visible)
+  end
+
+  defp empty_filter_message("paused"), do: "No mission is paused."
+
+  defp empty_filter_message(_), do: "Everything runs the version it should. Show all to see every row."
+
   defp row_class(%{paused: true}), do: "opacity-60"
 
   defp row_class(row) do
@@ -1044,194 +864,15 @@ defmodule OpsCenterWeb.DriftLive do
   defp decision_class(:no_intent), do: "badge-ghost"
   defp decision_class(_), do: "badge-ghost"
 
-  # B-094 §4: per-node search-index observed state + the latest snapshot
-  # artifact. Same SafeRead discipline as everything else on this page —
-  # /drift renders without the panel rather than 500ing.
-  defp load_search_index do
-    # authz: fleet-operator only page; dispatch events are require_admin-gated and audited
-    replicas =
-      case SafeRead.read(OpsCenter.Domain.IndexReplicaState, authorize?: false) do
-        {:ok, rows} -> Enum.sort_by(rows, & &1.server_name)
-        _ -> []
-      end
-
-    # authz: fleet-operator only page; dispatch events are require_admin-gated and audited
-    latest_snapshot =
-      case SafeRead.read(OpsCenter.Domain.IndexArtifact, authorize?: false) do
-        {:ok, rows} ->
-          rows |> Enum.sort_by(& &1.inserted_at, {:desc, NaiveDateTime}) |> List.first()
-
-        _ ->
-          nil
-      end
-
-    %{replicas: replicas, latest_snapshot: latest_snapshot, base_snapshots: load_base_snapshots()}
-  end
-
-  # Healthy keep-set ≈ confirmed bases (≤ #serving) + rollback_budget (default 3),
-  # so a build box hovering ≤ ~6 snapshots is normal; past this the base-aware GC
-  # is leaking (a confirmed base never advancing, or GC not running) — the B-205
-  # signal. Tunable; deliberately generous so it only fires on a real leak.
-  @base_snapshot_warn 8
-
-  defp base_snapshot_badge_class(%{error: true}), do: "badge-error"
-
-  defp base_snapshot_badge_class(%{snapshot_count: n}) when is_integer(n) and n > @base_snapshot_warn, do: "badge-warning"
-
-  defp base_snapshot_badge_class(_), do: "badge-outline"
-
-  defp format_gib(bytes) when is_integer(bytes), do: Float.round(bytes / 1_073_741_824, 2)
-  defp format_gib(_), do: 0.0
-
-  # B-279 acceptance #4: per-dataset meili base-snapshot usage (build box +
-  # serving recv-bases), so a leaking ZFS-incremental GC is visible before it
-  # bites (the B-205 invisibility). `snapshot_usage/0` RPCs the fusebox primitive
-  # best-effort and returns `[]` while the transport ships dark (no serving
-  # targets configured) — so this is a no-op until the cutover. Defensive like
-  # `peer_snapshot/0`: /drift renders without the panel rather than 500ing.
-  defp load_base_snapshots do
-    MeiliReplication.snapshot_usage()
-  rescue
-    _ -> []
-  catch
-    :exit, _ -> []
-  end
-
   # B-1011: what every Converger currently sees as diverged. Until now the
   # Runner's divergence telemetry had NO consumer, so five convergers sat in
   # :shadow with nothing an operator could read — and §1.6 requires the signal be
   # visible BEFORE anything acts on it.
   defp load_convergers(actor), do: DivergenceRecorder.current(actor)
 
-  # B-21: the edge's cron deny rules (desired, from the DB) and each edge's live
-  # map. The live read is RPC to every edge, so it runs async: /drift must
-  # render even when an edge does not answer.
-  defp load_cron_edge(socket) do
-    {rules, undeniable, unreadable} =
-      case HAProxyConfigSync.cron_deny_plan() do
-        {:ok, pairs, undeniable} -> {pairs, undeniable, false}
-        {:error, _} -> {[], [], true}
-      end
-
-    socket =
-      assign(socket,
-        cron_edge_rules: rules,
-        cron_edge_undeniable: undeniable,
-        cron_edge_unreadable: unreadable,
-        cron_edge_live: nil,
-        cron_file_drift: load_cron_file_drift()
-      )
-
-    if connected?(socket),
-      do: start_async(socket, :cron_edge_live, fn -> HAProxyConfigSync.cron_deny_edges() end),
-      else: socket
-  end
-
-  # B-43: where each project's .opscenter/cron.yml (desired version) and its
-  # file-managed crons disagree. A read failure is shown, never hidden.
-  defp load_cron_file_drift do
-    {:ok, OpsCenter.Crons.FileSync.drift()}
-  rescue
-    e ->
-      require Logger
-
-      Logger.warning("drift: cron file read failed: #{Exception.message(e)}")
-      :error
-  end
-
-  @impl true
-  def handle_async(:cron_edge_live, {:ok, edges}, socket), do: {:noreply, assign(socket, cron_edge_live: edges)}
-
-  def handle_async(:cron_edge_live, {:exit, _reason}, socket), do: {:noreply, assign(socket, cron_edge_live: [])}
-
-  defp cron_edge_badge(:in_sync), do: {"badge-success", "in sync"}
-
-  defp cron_edge_badge({:drift, m, x}), do: {"badge-warning", "drift: #{length(m)} missing, #{length(x)} extra"}
-
-  defp cron_edge_badge(_), do: {"badge-error", "not enforcing (unreachable or map not loaded)"}
-
-  defp load_databases do
-    # authz: fleet-operator only page; dispatch events are require_admin-gated and audited
-    case SafeRead.read(Database, authorize?: false) do
-      {:ok, dbs} -> dbs
-      _ -> []
-    end
-  end
-
-  defp peer_snapshot do
-    # Resilient against three failure modes that took down /drift on
-    # 2026-05-03:
-    #   1. PeerHealth process not started (Process.whereis returns nil)
-    #   2. GenServer.call exits with :timeout (PeerHealth blocked on its own
-    #      queue under DB pressure, all 5s wait elapsed → mount/3 crashed
-    #      → 500 page)
-    #   3. Any other exception during snapshot derivation
-    # Drift can render with `%{}` peers (the row just hides the peer pills);
-    # it cannot render at all if mount raises.
-    if Process.whereis(PeerHealth) do
-      try do
-        PeerHealth.snapshot()
-      catch
-        :exit, _ -> %{}
-      end
-    else
-      %{}
-    end
-  rescue
-    _ -> %{}
-  end
-
   defp any_peer_unreachable?(peers) do
     Enum.any?(peers, fn {_, s} -> s.status == :unreachable or s.status == :error end)
   end
-
-  # B-094 §4: a replica's badge reflects fleet-wide index divergence — the
-  # same thresholds MeilisearchSyncCheck alerts on (warn 5%, crit 10%), plus
-  # staleness (no stats read in >5 min means the check is not running).
-  defp index_replica_badge_class(replica, replicas) do
-    stale? =
-      DateTime.diff(DateTime.utc_now(), replica.observed_at, :second) > 300
-
-    div_pct = index_divergence_pct(replicas)
-
-    cond do
-      stale? -> "badge-ghost"
-      div_pct >= 10 -> "badge-error"
-      div_pct >= 5 -> "badge-warning"
-      true -> "badge-success"
-    end
-  end
-
-  defp index_divergence_pct([]), do: 0.0
-
-  defp index_divergence_pct(replicas) do
-    counts = Enum.map(replicas, & &1.doc_count)
-    max = Enum.max(counts)
-
-    if max == 0 do
-      0.0
-    else
-      Float.round((max - Enum.min(counts)) / max * 100, 3)
-    end
-  end
-
-  defp format_doc_count(n) when n >= 1_000_000, do: "#{Float.round(n / 1_000_000, 2)}M"
-  defp format_doc_count(n) when n >= 1_000, do: "#{Float.round(n / 1_000, 1)}k"
-  defp format_doc_count(n), do: to_string(n)
-
-  defp peer_badge_class(:ok), do: "badge-success"
-  defp peer_badge_class(:unreachable), do: "badge-error"
-  defp peer_badge_class(:error), do: "badge-error"
-  defp peer_badge_class(:unknown), do: "badge-ghost"
-  defp peer_badge_class(_), do: "badge-ghost"
-
-  defp peer_status_label(%{status: :ok, latency_ms: ms}) when is_integer(ms), do: "ok #{ms}ms"
-  defp peer_status_label(%{status: :ok}), do: "ok"
-  defp peer_status_label(%{status: :unreachable}), do: "unreachable"
-  defp peer_status_label(%{status: :error, error: e}) when is_binary(e), do: "error: #{e}"
-  defp peer_status_label(%{status: :error}), do: "error"
-  defp peer_status_label(%{status: :unknown}), do: "probing…"
-  defp peer_status_label(%{status: s}), do: to_string(s)
 
   defp short(nil), do: "—"
   defp short(s) when is_binary(s), do: String.slice(s, 0, 12)
@@ -1244,7 +885,8 @@ defmodule OpsCenterWeb.DriftLive do
     cond do
       seconds_ago < 60 -> "#{seconds_ago}s ago"
       seconds_ago < 3600 -> "#{div(seconds_ago, 60)}m ago"
-      true -> "#{div(seconds_ago, 3600)}h ago"
+      seconds_ago < 86_400 -> "#{div(seconds_ago, 3600)}h ago"
+      true -> "#{div(seconds_ago, 86_400)}d ago"
     end
   end
 
