@@ -33,6 +33,9 @@ defmodule OpsCenterWeb.VmLive do
              assign(socket,
                page_title: vm.name,
                vm: vm,
+               # B-5398: Start/Stop/Restart only for who may run them (an
+               # admin or a managing member of the VM's mission).
+               may_manage: Vm.can_restart_vm?(socket.assigns.current_user, vm.id),
                vm_metrics: vm_metrics,
                active_tab: :overview,
                console_lines: [],
@@ -208,7 +211,7 @@ defmodule OpsCenterWeb.VmLive do
         <.status_badge status={@vm.status} class="badge-lg" />
         <%!-- B-5399: only the actions that fit the status, and each asks first. --%>
         <.button
-          :if={@vm.status in [:stopped, :error]}
+          :if={@may_manage and @vm.status in [:stopped, :error]}
           id="vm-start"
           variant="primary"
           size="sm"
@@ -218,7 +221,7 @@ defmodule OpsCenterWeb.VmLive do
           Start
         </.button>
         <.button
-          :if={@vm.status in [:running, :starting]}
+          :if={@may_manage and @vm.status in [:running, :starting]}
           id="vm-stop"
           variant="danger"
           size="sm"
@@ -228,7 +231,7 @@ defmodule OpsCenterWeb.VmLive do
           Stop
         </.button>
         <.button
-          :if={@vm.status in [:running, :error]}
+          :if={@may_manage and @vm.status in [:running, :error]}
           id="vm-restart"
           variant="secondary"
           size="sm"

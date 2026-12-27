@@ -215,9 +215,6 @@ defmodule OpsCenterWeb.Router do
       live "/documents", DocumentsLive
       live "/documents/:id", DocumentLive
       live "/logs", LogsLive
-      live "/secrets", SecretsLive
-      live "/users", UsersLive
-      live "/settings", SettingsLive
       live "/security", SecurityLive
       live "/notifications", NotificationPreferencesLive
       live "/host-security", HostSecurityLive
@@ -235,6 +232,10 @@ defmodule OpsCenterWeb.Router do
       ],
       layout: {OpsCenterWeb.Layouts, :app} do
       live "/audit", DispatchAuditLive
+      # B-5398: admin-only pages, refused before they mount.
+      live "/secrets", SecretsLive
+      live "/users", UsersLive
+      live "/settings", SettingsLive
       # B-5057: core's approvals screen (proposals + Agents add-on cards).
       live "/approvals", ApprovalsLive
       # B-3042: reboot wave monitoring (read-only).

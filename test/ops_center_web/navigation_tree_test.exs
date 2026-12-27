@@ -49,7 +49,10 @@ defmodule OpsCenterWeb.NavigationTreeTest do
       refute "/approvals" in hrefs
       refute "/audit" in hrefs
       refute "/reboot-waves" in hrefs
-      assert {"Admin", ["/users", "/settings"]} in tree
+      # B-5398: Users and System settings are admin-only pages too.
+      refute "/users" in hrefs
+      refute "/settings" in hrefs
+      refute Enum.any?(tree, &(elem(&1, 0) == "Admin"))
     end
 
     test "a mission user sees personal entries only" do

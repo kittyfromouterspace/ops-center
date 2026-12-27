@@ -19,7 +19,7 @@ defmodule OpsCenterWeb.SecretsLive do
     else
       {:ok,
        socket
-       |> put_flash(:error, "INSUFFICIENT CLEARANCE // Admin access required")
+       |> put_flash(:error, "Only an admin can do that.")
        |> push_navigate(to: "/")}
     end
   end

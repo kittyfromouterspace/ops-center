@@ -33,12 +33,14 @@ defmodule OpsCenterWeb.DatabasesLive.BackupsTab do
   def handle_event("refresh-backups", _params, socket), do: load(socket)
 
   attr :backups, :list, required: true
+  attr :can_run, :boolean, default: false, doc: "an admin: may start a backup (B-5398)"
   attr :stats, :map, required: true
 
   def tab(assigns) do
     ~H"""
     <div class="flex justify-end gap-2 mb-4">
       <.button
+        :if={@can_run}
         id="backup-run"
         variant="primary"
         size="sm"
@@ -79,7 +81,7 @@ defmodule OpsCenterWeb.DatabasesLive.BackupsTab do
 
     <.empty_state
       :if={@backups == []}
-      message="No backups yet. Start one with Run backup."
+      message={if @can_run, do: "No backups yet. Start one with Run backup.", else: "No backups yet."}
       icon_name="hero-archive-box"
     />
 

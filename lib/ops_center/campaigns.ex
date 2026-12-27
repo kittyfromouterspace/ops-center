@@ -18,14 +18,32 @@ defmodule OpsCenter.Campaigns do
 
   @opts [authorize?: false]
 
-  @doc "List non-retired campaigns, optionally for one project."
+  @doc """
+  List non-retired campaigns, optionally for one project.
+
+  With `actor:` (B-5398), only campaigns of missions the actor may see
+  (`OpsCenter.Access.accessible_slugs/1`): every campaign for a fleet
+  operator, their own missions' for anyone else. Without it the list is
+  unscoped, for system callers that scope by `project_slug` themselves.
+  """
   def list_campaigns(opts \\ []) do
     query =
       Campaign
       |> Ash.Query.filter(is_nil(deleted_at))
       |> maybe_filter_project(opts[:project_slug])
 
-    Ash.read!(query, @opts)
+    query
+    |> Ash.read!(@opts)
+    |> scope_to(Keyword.fetch(opts, :actor))
+  end
+
+  defp scope_to(campaigns, :error), do: campaigns
+
+  defp scope_to(campaigns, {:ok, actor}) do
+    case OpsCenter.Access.accessible_slugs(actor) do
+      :all -> campaigns
+      slugs -> Enum.filter(campaigns, &MapSet.member?(slugs, &1.project_slug))
+    end
   end
 
   def get_campaign(id), do: Ash.get(Campaign, id, @opts)

@@ -80,6 +80,8 @@ defmodule OpsCenterWeb do
       import OpsCenter.Ui.CyberComponents
       import OpsCenter.Ui.LayoutComponents
       import OpsCenter.Ui.TimeComponents
+      # B-5398: show an action only to who may run it
+      import OpsCenterWeb.Can, only: [can?: 2]
       import OpsCenterWeb.OpsComponents, only: [deployment_progress: 1, step_tracker: 1]
       import OpsCenterWeb.PageTabs
 

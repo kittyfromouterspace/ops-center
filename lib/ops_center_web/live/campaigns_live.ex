@@ -27,7 +27,7 @@ defmodule OpsCenterWeb.CampaignsLive do
   def handle_info(_message, socket), do: {:noreply, load_campaigns(socket)}
 
   defp load_campaigns(socket) do
-    assign(socket, :campaigns, Campaigns.list_campaigns())
+    assign(socket, :campaigns, Campaigns.list_campaigns(actor: socket.assigns.current_user))
   end
 
   @impl true

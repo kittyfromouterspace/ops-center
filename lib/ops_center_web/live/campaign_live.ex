@@ -37,6 +37,10 @@ defmodule OpsCenterWeb.CampaignLive do
          |> assign(:campaign, campaign)
          |> assign(:page_title, campaign.name)
          |> assign(:form, to_form(%{"summary" => ""}))
+         |> assign(
+           :may_record_verdict,
+           may_record_verdict?(socket.assigns.current_user, campaign)
+         )
          |> assign(:lanes, @lanes)
          |> load_timeline()}
     end
@@ -96,9 +100,15 @@ defmodule OpsCenterWeb.CampaignLive do
   defp project_manager?(_, _), do: false
 
   defp find_campaign(slug, actor) do
+    # B-5398: a campaign of a mission the actor cannot see is "not found".
     case Campaign |> Ash.Query.filter(slug == ^slug) |> Ash.read_one(actor: actor) do
-      {:ok, campaign} -> campaign
-      {:error, _} -> nil
+      {:ok, %{project_slug: project_slug} = campaign} ->
+        if OpsCenter.Access.fleet_operator?(actor) or
+             OpsCenter.Access.project_access?(actor, project_slug),
+           do: campaign
+
+      _ ->
+        nil
     end
   end
 
@@ -132,7 +142,8 @@ defmodule OpsCenterWeb.CampaignLive do
         </button>
       </div>
 
-      <div class="cyber-card p-4">
+      <%!-- B-5398: only for who may record one (fleet operator or a mission manager) --%>
+      <div :if={@may_record_verdict} class="cyber-card p-4">
         <h2 class="text-xs font-bold tracking-wider uppercase text-primary mb-3">Verdict</h2>
         <p class="text-xs text-base-content/50 mb-3">
           Every irreversible action needs a human. A verdict cites the signals below.

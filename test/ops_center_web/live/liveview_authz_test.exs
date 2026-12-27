@@ -111,11 +111,17 @@ defmodule OpsCenterWeb.LiveViewAuthzTest do
       |> Enum.filter(&(&1.action == :verdict))
     end
 
-    test "a non-admin cannot record a human verdict", %{conn: conn, campaign: campaign} do
-      {:ok, view, _} =
-        conn |> log_in_user(Factory.create!(:user)) |> live(~p"/campaigns/#{campaign.slug}")
+    test "a member who does not manage the mission cannot record a human verdict", %{
+      conn: conn,
+      project: project,
+      campaign: campaign
+    } do
+      user = member!(project, :member, :user)
+      {:ok, view, _} = conn |> log_in_user(user) |> live(~p"/campaigns/#{campaign.slug}")
 
-      view |> form("#verdict-form", %{"summary" => "ship it"}) |> render_submit()
+      # B-5398: the form is hidden; the handler still refuses a forged event.
+      refute has_element?(view, "#verdict-form")
+      render_hook(view, "verdict", %{"summary" => "ship it"})
       assert verdicts(campaign) == []
     end
 

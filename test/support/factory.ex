@@ -142,10 +142,11 @@ defmodule OpsCenter.Factory do
         user
       end
 
-    # Set role if specified (defaults to :user from the resource)
+    # Set role if specified (defaults to :user from the resource). B-5398:
+    # :mission_user was silently ignored here, so such users were :user.
     user =
       case Map.get(attrs, :platform_role) do
-        role when role in [:admin, :user] ->
+        role when role in [:admin, :user, :mission_user] ->
           user
           |> Ash.Changeset.for_update(:set_role, %{platform_role: role}, authorize?: false)
           |> Ash.update!()

@@ -13,9 +13,9 @@ defmodule OpsCenterWeb.Live.AuthHelpers do
 
   require Ash.Query
 
-  @infrastructure_denied_message "INSUFFICIENT CLEARANCE // Mission operators cannot access infrastructure"
-  @admin_denied_message "INSUFFICIENT CLEARANCE // Admin access required"
-  @project_denied_message "INSUFFICIENT CLEARANCE // You do not have access to this mission"
+  @infrastructure_denied_message "You do not have access to that page."
+  @admin_denied_message "Only an admin can do that."
+  @project_denied_message "You do not have access to that mission."
 
   @doc """
   Returns true if the user is a platform admin.

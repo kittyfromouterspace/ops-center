@@ -281,7 +281,8 @@ defmodule OpsCenterWeb.IncidentLive do
         </div>
       </div>
 
-      <div :if={@incident.status == :draft} class="flex gap-3">
+      <%!-- B-5398: publishing and dismissing are admin actions --%>
+      <div :if={@incident.status == :draft and can?(@current_user, :admin)} class="flex gap-3">
         <button
           :if={!pending_dismissal?(@incident)}
           class="btn btn-sm btn-success"
@@ -298,7 +299,7 @@ defmodule OpsCenterWeb.IncidentLive do
         <span class="text-xs text-base-content/40">
           Discarded — {@incident.discarded_reason || "no reason recorded"}
         </span>
-        <button class="btn btn-xs btn-ghost" phx-click="undismiss">
+        <button :if={can?(@current_user, :admin)} class="btn btn-xs btn-ghost" phx-click="undismiss">
           Undismiss
         </button>
       </div>
@@ -323,7 +324,7 @@ defmodule OpsCenterWeb.IncidentLive do
           Published {format_dt(@incident.published_at)} ·
           reviewed by {author_kind(@incident.reviewed_by_kind)}
         </span>
-        <button class="btn btn-xs btn-ghost" phx-click="unpublish">
+        <button :if={can?(@current_user, :admin)} class="btn btn-xs btn-ghost" phx-click="unpublish">
           Unpublish
         </button>
       </div>
