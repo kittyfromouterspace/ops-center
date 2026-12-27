@@ -542,13 +542,13 @@ defmodule OpsCenterWeb.MissionLive do
           {:noreply,
            socket
            |> load_mission_data_async()
-           |> put_flash(:info, "RECONCILER PAUSED // Mission #{project.name}")}
+           |> put_flash(:info, "Deploys paused for #{project.name}.")}
 
         {:error, _} ->
           {:noreply, put_flash(socket, :error, "FAILED TO PAUSE — NO INTENT REGISTERED")}
       end
     else
-      {:noreply, put_flash(socket, :error, "INSUFFICIENT CLEARANCE // Deploy access required")}
+      {:noreply, put_flash(socket, :error, "You need deploy access to this mission for that.")}
     end
   end
 
@@ -556,7 +556,7 @@ defmodule OpsCenterWeb.MissionLive do
     if socket.assigns.can_deploy do
       pin_intent_to(socket, hash)
     else
-      {:noreply, put_flash(socket, :error, "INSUFFICIENT CLEARANCE // Deploy access required")}
+      {:noreply, put_flash(socket, :error, "You need deploy access to this mission for that.")}
     end
   end
 
@@ -572,7 +572,7 @@ defmodule OpsCenterWeb.MissionLive do
           pin_intent_to(socket, artifact.artifact_hash)
       end
     else
-      {:noreply, put_flash(socket, :error, "INSUFFICIENT CLEARANCE // Deploy access required")}
+      {:noreply, put_flash(socket, :error, "You need deploy access to this mission for that.")}
     end
   end
 
@@ -585,13 +585,13 @@ defmodule OpsCenterWeb.MissionLive do
           {:noreply,
            socket
            |> load_mission_data_async()
-           |> put_flash(:info, "RECONCILER RESUMED // Mission #{project.name}")}
+           |> put_flash(:info, "Deploys resumed for #{project.name}.")}
 
         {:error, error} ->
-          {:noreply, put_flash(socket, :error, "FAILED TO RESUME // #{config_error_message(error)}")}
+          {:noreply, put_flash(socket, :error, "Could not resume deploys: #{config_error_message(error)}")}
       end
     else
-      {:noreply, put_flash(socket, :error, "INSUFFICIENT CLEARANCE // Deploy access required")}
+      {:noreply, put_flash(socket, :error, "You need deploy access to this mission for that.")}
     end
   end
 
@@ -691,7 +691,7 @@ defmodule OpsCenterWeb.MissionLive do
        |> assign(show_add_member: false)
        |> put_flash(:info, flash)}
     else
-      {:noreply, put_flash(socket, :error, "INSUFFICIENT CLEARANCE // Manage access required")}
+      {:noreply, put_flash(socket, :error, "You need manage access to this mission for that.")}
     end
   end
 
@@ -707,7 +707,7 @@ defmodule OpsCenterWeb.MissionLive do
           {:noreply, load_settings_team_async(socket)}
       end
     else
-      {:noreply, put_flash(socket, :error, "INSUFFICIENT CLEARANCE // Manage access required")}
+      {:noreply, put_flash(socket, :error, "You need manage access to this mission for that.")}
     end
   end
 
@@ -728,7 +728,7 @@ defmodule OpsCenterWeb.MissionLive do
            |> put_flash(:info, "OPERATOR REMOVED FROM MISSION")}
       end
     else
-      {:noreply, put_flash(socket, :error, "INSUFFICIENT CLEARANCE // Manage access required")}
+      {:noreply, put_flash(socket, :error, "You need manage access to this mission for that.")}
     end
   end
 
@@ -801,10 +801,10 @@ defmodule OpsCenterWeb.MissionLive do
           update_config(project, params, socket)
 
         {:error, message} ->
-          {:noreply, put_flash(socket, :error, "FAILED TO UPDATE CONFIG // #{message}")}
+          {:noreply, put_flash(socket, :error, "Settings not saved: #{message}")}
       end
     else
-      {:noreply, put_flash(socket, :error, "INSUFFICIENT CLEARANCE // Manage access required")}
+      {:noreply, put_flash(socket, :error, "You need manage access to this mission for that.")}
     end
   end
 
@@ -816,14 +816,14 @@ defmodule OpsCenterWeb.MissionLive do
         :ok ->
           {:noreply,
            socket
-           |> put_flash(:info, "MISSION DECOMMISSIONED // #{project.name}")
+           |> put_flash(:info, "#{project.name} is decommissioned.")
            |> push_navigate(to: ~p"/")}
 
         {:error, _} ->
           {:noreply, put_flash(socket, :error, "FAILED TO DECOMMISSION MISSION")}
       end
     else
-      {:noreply, put_flash(socket, :error, "INSUFFICIENT CLEARANCE // Manage access required")}
+      {:noreply, put_flash(socket, :error, "You need manage access to this mission for that.")}
     end
   end
 
@@ -844,7 +844,7 @@ defmodule OpsCenterWeb.MissionLive do
          put_flash(
            socket,
            :error,
-           "INSUFFICIENT CLEARANCE // Infrastructure admin required for provisioning"
+           "Only an admin can provision a mission."
          )}
 
       not ProvisioningGate.active?() ->
@@ -857,7 +857,7 @@ defmodule OpsCenterWeb.MissionLive do
          put_flash(
            socket,
            :error,
-           "PROVISIONING CLOSED // Requires an open break-glass window (B-1448)"
+           "Provisioning is closed. An admin opens a time-limited window first (PROVISIONING_BREAK_GLASS_UNTIL on the control plane)."
          )}
 
       true ->
@@ -870,7 +870,7 @@ defmodule OpsCenterWeb.MissionLive do
         {:noreply,
          socket
          |> assign(provisioning: true, provision_log: [])
-         |> put_flash(:info, "PROVISIONING INITIATED // Mission #{project.name}")}
+         |> put_flash(:info, "Provisioning started for #{project.name}.")}
     end
   end
 
@@ -926,7 +926,7 @@ defmodule OpsCenterWeb.MissionLive do
     {:noreply,
      socket
      |> assign(provisioning: false)
-     |> put_flash(:error, "PROVISIONING FAILED // #{error}")}
+     |> put_flash(:error, "Provisioning failed: #{error}")}
   end
 
   def handle_info({:provisioning, %{event: :log_output, data: data}}, socket) do
@@ -1163,7 +1163,7 @@ defmodule OpsCenterWeb.MissionLive do
       {:error, error} ->
         # B-270: surface the actual changeset error instead of a generic flash —
         # silently swallowing it is how a domains edit appeared to "not persist".
-        {:noreply, put_flash(socket, :error, "FAILED TO UPDATE CONFIG // #{config_error_message(error)}")}
+        {:noreply, put_flash(socket, :error, "Settings not saved: #{config_error_message(error)}")}
     end
   end
 
@@ -1227,7 +1227,7 @@ defmodule OpsCenterWeb.MissionLive do
            |> load_mission_data_async()
            |> put_flash(
              :info,
-             "PINNED // Mission #{project.name} → #{String.slice(hash, 0, 12)}"
+             "#{project.name} is pinned to #{String.slice(hash, 0, 12)}."
            )}
 
         {:error, _} ->
@@ -1244,7 +1244,7 @@ defmodule OpsCenterWeb.MissionLive do
            |> load_mission_data_async()
            |> put_flash(
              :info,
-             "PINNED // Mission #{project.name} → #{String.slice(hash, 0, 12)}"
+             "#{project.name} is pinned to #{String.slice(hash, 0, 12)}."
            )}
 
         {:error, _} ->
@@ -2536,7 +2536,7 @@ defmodule OpsCenterWeb.MissionLive do
       </div>
       <.empty_state
         :if={@replica_rows == []}
-        message="No replicas declared // ProjectIntent missing"
+        message="This mission has no desired state yet. Deploy it once to create one."
         icon_name="hero-cpu-chip"
       />
     </div>
@@ -2810,7 +2810,7 @@ defmodule OpsCenterWeb.MissionLive do
 
     <.empty_state
       :if={@artifacts == []}
-      message="No artifacts // Push to git or wait for build pipeline"
+      message="No builds yet. Push to the mission's branch to start one."
       icon_name="hero-archive-box"
     />
 
@@ -3025,7 +3025,7 @@ defmodule OpsCenterWeb.MissionLive do
 
     <.empty_state
       :if={@replica_rows == []}
-      message="No replicas declared // ProjectIntent.replica_servers is empty"
+      message="No servers are chosen for this mission. Pick them under Settings."
       icon_name="hero-cpu-chip"
     />
     """
@@ -4389,7 +4389,7 @@ defmodule OpsCenterWeb.MissionLive do
 
     <.empty_state
       :if={!@sigint_loading and @sigint_logs == []}
-      message="No signal intercepts for this mission // Adjust filters or wait for data"
+      message="No log lines for this mission in this range. Widen the time range or change the filters."
       icon_name="hero-signal"
     />
 

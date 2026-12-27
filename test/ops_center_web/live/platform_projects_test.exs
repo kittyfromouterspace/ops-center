@@ -68,7 +68,7 @@ defmodule OpsCenterWeb.PlatformProjectsTest do
     assert has_element?(view, "#host-agents tr", "server1")
     refute has_element?(view, "#host-agents tr", "voter")
     assert html =~ "1.1.1"
-    refute html =~ "No replicas declared"
+    refute html =~ "No servers are chosen for this mission"
   end
 
   test "a system project's page has no delete button", %{conn: conn} do

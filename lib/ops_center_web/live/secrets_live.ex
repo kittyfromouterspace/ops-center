@@ -291,7 +291,7 @@ defmodule OpsCenterWeb.SecretsLive do
            binding_error: nil,
            resolve_result: nil
          )
-         |> put_flash(:info, "BINDING STORED // Reconciler will converge")}
+         |> put_flash(:info, "Binding saved. The missions using it restart with the new value.")}
 
       {:error, error} ->
         # B-5396: said in the form, which stays open with what was typed.
@@ -410,7 +410,7 @@ defmodule OpsCenterWeb.SecretsLive do
          socket
          |> reload_secrets()
          |> assign(show_secret_form: false, editing_secret: nil)
-         |> put_flash(:info, "CRYPTO KEY STORED // Reconciler will converge")}
+         |> put_flash(:info, "Secret saved. The missions using it restart with the new value.")}
 
       {:error, _} ->
         {:noreply, put_flash(socket, :error, "FAILED TO STORE CRYPTO KEY")}

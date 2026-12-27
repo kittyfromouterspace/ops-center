@@ -244,7 +244,7 @@ defmodule OpsCenterWeb.DatabaseLive do
     <div :if={@active_tab == :replication}>
       <div :if={@replication == nil || @replication == []}>
         <.empty_state
-          message="No replication streams active // This may be normal on replica nodes"
+          message="No replication streams. That is normal on a replica."
           icon_name="hero-arrows-right-left"
         />
       </div>

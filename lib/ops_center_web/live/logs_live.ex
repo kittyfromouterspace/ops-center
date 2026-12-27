@@ -319,7 +319,14 @@ defmodule OpsCenterWeb.LogsLive do
   @impl true
   def render(assigns) do
     ~H"""
-    <.page_header title={OpsCenterWeb.Nav.title(:logs)} subtitle="Logs from every mission and server.">
+    <.page_header
+      title={OpsCenterWeb.Nav.title(:logs)}
+      subtitle={
+        if can?(@current_user, :fleet),
+          do: "Logs from every mission and server.",
+          else: "Logs from your missions."
+      }
+    >
       <:actions>
         <div
           :for={{node_name, reason} <- @remote_errors}

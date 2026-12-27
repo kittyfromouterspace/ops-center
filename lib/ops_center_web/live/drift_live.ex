@@ -454,7 +454,7 @@ defmodule OpsCenterWeb.DriftLive do
 
     <.empty_state
       :if={@rows == []}
-      message="No project intents found // Run `mix ops_center.control_plane.backfill` to populate"
+      message="No mission has a desired version yet. Deploy a mission to see it here."
       icon_name="hero-arrow-path"
     />
 
