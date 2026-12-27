@@ -217,7 +217,13 @@ defmodule OpsCenter.Maintenance.PatroniSwitchoverTest do
 
       assert {:refuse, "raft_quorum_at_risk", _} = PatroniSwitchover.quorum_fence("server5")
 
-      configure(cluster_fun: fn -> {:ok, %{leader_view: false, divergent: false, members: []}} end)
+      # Keep the voters stubbed: without voters_fun the fence reads the servers
+      # table, and this test has no sandbox checkout (it then used whichever
+      # shared owner an earlier test left, and failed when that owner was gone).
+      configure(
+        voters_fun: fn -> ["server3", "server4", "server5"] end,
+        cluster_fun: fn -> {:ok, %{leader_view: false, divergent: false, members: []}} end
+      )
 
       assert {:refuse, "raft_quorum_at_risk", _} = PatroniSwitchover.quorum_fence("server5")
     end
