@@ -70,6 +70,23 @@ their version.
   regrouped: Approvals at the top, then Delivery, Infrastructure, Admin and
   Personal. Update bookmarks, runbook links and monitoring checks that point
   at the old addresses.
+- **Role-aware pages (B-5398). Check before upgrading:** operators whose API
+  keys relied on seeing every campaign, or non-admins who used Secrets or
+  System settings, will lose that access.
+  - The sidebar and the pages now follow one rule per role. Secrets, Users
+    and System settings are for admins only; servers, databases, Drift,
+    Cost, Audit, Backlog and Approvals need a fleet role. Anyone else who
+    opens such an address is sent to Missions with "You do not have access
+    to that page."
+  - Actions a role cannot run (run backup, drain a server, start or stop a
+    VM, publish an incident, verdicts) are hidden instead of failing on
+    click.
+  - A user with the plain User role who is a member of missions keeps
+    Deployments and Logs, limited to those missions.
+  - API change: `GET /api/v1/campaigns` and the Campaigns pages return only
+    the campaigns of missions the key's owner can access; before, every API
+    key saw all of them. `remove_github_app` now asks for a second-factor
+    code.
 - **Sign-in changes (B-5406, B-5405, B-5392, B-5393, B-5400).**
   - A password-reset request answers the same for every address (it no
     longer shows whether an account exists) and no longer crashes the
