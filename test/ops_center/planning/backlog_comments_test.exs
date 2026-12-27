@@ -49,10 +49,23 @@ defmodule OpsCenter.Planning.BacklogCommentsTest do
       assert to_string(row.actor_email) == "tobi@example.com"
     end
 
-    test "attribution survives a reader who may not read the User row", %{author: author} do
+    test "attribution survives a reader who may not read the User row", %{
+      author: author,
+      item: item
+    } do
       # A mission_user may read only ITSELF (User policy), so an authorized
       # aggregate would blank the author out based on who is asking. It must not.
-      reader = %{platform_role: :mission_user, id: Ash.UUID.generate()}
+      # B-5423: the reader is a member of the ticket's mission, or it would not
+      # read the trail at all.
+      project = OpsCenter.Factory.create!(:project, %{slug: "comments-mission"})
+      reader = OpsCenter.Factory.create!(:user, %{platform_role: :mission_user})
+
+      OpsCenter.Domain.ProjectMembership.add_member!(
+        %{project_id: project.id, user_id: reader.id, role: :member},
+        authorize?: false
+      )
+
+      {:ok, _} = BacklogItem.update(item, %{project_slugs: [project.slug]}, actor: author)
 
       {:ok, [row | _]} = BacklogActivity.for_number("B-799", actor: reader)
       assert to_string(row.actor_email) == to_string(author.email)

@@ -35,10 +35,11 @@ defmodule OpsCenter.Planning.BacklogItemProject do
       authorize_if actor_present()
     end
 
+    # B-5423: mirrors BacklogItem. A mission user reads only the links to
+    # missions they are a member of.
     policy action_type(:read) do
-      authorize_if actor_attribute_equals(:platform_role, :admin)
-      authorize_if actor_attribute_equals(:platform_role, :user)
-      authorize_if actor_attribute_equals(:platform_role, :mission_user)
+      authorize_if OpsCenter.Access.Checks.BacklogStaff
+      authorize_if expr(exists(project.memberships, user_id == ^actor(:id)))
     end
 
     # Links are written only via the parent item's manage_relationship.

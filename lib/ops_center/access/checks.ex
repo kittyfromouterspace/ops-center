@@ -34,6 +34,17 @@ defmodule OpsCenter.Access.Checks do
     def match?(actor, _, _), do: OpsCenter.Access.fleet_operator?(actor)
   end
 
+  defmodule BacklogStaff do
+    @moduledoc "B-5423: admin, platform user or agent key. See `OpsCenter.Access.backlog_staff?/1`."
+    use SimpleCheck
+
+    @impl true
+    def describe(_), do: "actor may read the whole backlog"
+
+    @impl true
+    def match?(actor, _, _), do: OpsCenter.Access.backlog_staff?(actor)
+  end
+
   defmodule ProjectArgAccess do
     @moduledoc "The action names a `project` the actor may access (an omitted project means every project)."
     use SimpleCheck

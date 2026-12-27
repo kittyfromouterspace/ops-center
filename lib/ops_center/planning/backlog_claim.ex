@@ -286,12 +286,12 @@ defmodule OpsCenter.Planning.BacklogClaim do
       authorize_if actor_present()
     end
 
-    # Reads mirror BacklogItem: admin + user + mission_user. Seeing who is on a
-    # ticket is exactly as sensitive as seeing the ticket.
+    # Reads mirror BacklogItem (B-5423). Seeing who is on a ticket is exactly as
+    # sensitive as seeing the ticket: staff read every claim, a mission user
+    # only the claims on a ticket of their missions.
     policy action_type(:read) do
-      authorize_if actor_attribute_equals(:platform_role, :admin)
-      authorize_if actor_attribute_equals(:platform_role, :user)
-      authorize_if actor_attribute_equals(:platform_role, :mission_user)
+      authorize_if OpsCenter.Access.Checks.BacklogStaff
+      authorize_if expr(exists(backlog_item.projects.memberships, user_id == ^actor(:id)))
     end
 
     # Claiming is neither an infra mutation nor a ticket edit — it is a report
@@ -429,7 +429,7 @@ defmodule OpsCenter.Planning.BacklogClaim do
   # --- claim ------------------------------------------------------------------
 
   defp do_claim(args, actor) do
-    with {:ok, item} <- fetch_item(args.number),
+    with {:ok, item} <- fetch_item(args.number, actor),
          :ok <- refuse_if_shipped(item, "claim") do
       claimant = claimant_label(args.agent, args.host)
       existing = existing_claim(item.id, args.agent, args.host)
@@ -510,7 +510,7 @@ defmodule OpsCenter.Planning.BacklogClaim do
   # --- release ----------------------------------------------------------------
 
   defp do_release(args, actor) do
-    with {:ok, item} <- fetch_item(args.number),
+    with {:ok, item} <- fetch_item(args.number, actor),
          {:ok, claim} <- fetch_claim(item, args.agent, args.host) do
       case Ash.update(Ash.Changeset.for_update(claim, :close, %{}, authorize?: false)) do
         {:ok, released} ->
@@ -535,7 +535,7 @@ defmodule OpsCenter.Planning.BacklogClaim do
   # --- mark_implemented -------------------------------------------------------
 
   defp do_mark_implemented(args, actor) do
-    with {:ok, item} <- fetch_item(args.number),
+    with {:ok, item} <- fetch_item(args.number, actor),
          :ok <- refuse_if_shipped(item, "mark implemented"),
          {:ok, claim} <- fetch_or_open_claim(item, args, actor) do
       attrs = %{branch: args[:branch] || claim.branch, commit_sha: args[:commit]}
@@ -585,14 +585,19 @@ defmodule OpsCenter.Planning.BacklogClaim do
 
   # --- shared helpers ---------------------------------------------------------
 
-  # Privileged: a non-admin agent key cannot itself read the admin-gated ticket,
-  # but it must be able to claim one. The generic action's actor_present policy
-  # is the gate.
-  defp fetch_item(number) do
+  # Staff (admin, user, agent key) fetch privileged: claims by them are never
+  # refused. B-5423: for anyone else the BacklogItem read policy decides, so a
+  # mission user reaches only tickets of their missions. A ticket they may not
+  # read answers exactly like a number that does not exist; the response of a
+  # claim carries the title, the status and the other claimants.
+  defp fetch_item(number, actor) do
+    opts =
+      if OpsCenter.Access.backlog_staff?(actor), do: [authorize?: false], else: [actor: actor]
+
     BacklogItem
     |> Ash.Query.filter(number == ^number)
     |> Ash.Query.limit(1)
-    |> Ash.read(authorize?: false)
+    |> Ash.read(opts)
     |> case do
       {:ok, [item | _]} -> {:ok, item}
       {:ok, []} -> {:error, tool_error("no backlog item #{number}")}
