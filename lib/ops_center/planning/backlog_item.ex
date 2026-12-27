@@ -64,6 +64,7 @@ defmodule OpsCenter.Planning.BacklogItem do
   alias OpsCenter.Planning.Changes.LogBacklogActivity
   alias OpsCenter.Planning.Changes.ManageProjectMembership
   alias OpsCenter.Planning.Changes.StampCodeReality
+  alias OpsCenter.Planning.Changes.SubmitTicket
   alias OpsCenter.Planning.Changes.WritePageComment
   alias OpsCenter.Planning.SummaryPage
   alias OpsCenter.Planning.Validations.AskablePerson
@@ -177,6 +178,10 @@ defmodule OpsCenter.Planning.BacklogItem do
     define :accept_assignment
     define :decline_assignment, args: [:reason]
     define :inbox
+    define :submit
+    define :assign_to_user
+    define :triage
+    define :withdraw
     define :sent
     define :soak
     define :soaking
@@ -431,6 +436,34 @@ defmodule OpsCenter.Planning.BacklogItem do
       end
     end
 
+    # B-5423: a member of a mission sends a ticket to it. The caller gives a
+    # title, a body, one mission and optionally an assignee; the server sets
+    # the rest (SubmitTicket). Scores, status, family, repo and number are not
+    # inputs.
+    create :submit do
+      accept [:title, :body]
+
+      argument :project, :string do
+        allow_nil? false
+
+        description "The mission the ticket is for (its slug). You must be a member of it, more than a viewer."
+      end
+
+      argument :to, :string do
+        description ~s(Optional assignee: an e-mail address or "me". Default: the mission's ticket owner.)
+      end
+
+      argument :to_agent, :string do
+        constraints max_length: 100
+        description "Optional agent name when the ticket is for one agent of the assignee."
+      end
+
+      validate NoSecrets
+      change AllocateNumber
+      change {LogBacklogActivity, action: :filed}
+      change SubmitTicket
+    end
+
     update :update do
       primary? true
       require_atomic? false
@@ -580,6 +613,40 @@ defmodule OpsCenter.Planning.BacklogItem do
       change {AssignmentStep, step: :unassign}
     end
 
+    # Internal: assign by user id. Called by SubmitTicket (the named assignee
+    # or the mission's ticket owner); never an MCP tool.
+    update :assign_to_user do
+      require_atomic? false
+      argument :user_id, :uuid, public?: false
+      argument :agent, :string, public?: false
+      argument :via, :string, public?: false
+      change {AssignmentStep, step: :assign, by: :id}
+    end
+
+    # B-5423: an admin triages a ticket nobody accepted.
+    update :triage do
+      require_atomic? false
+      argument :impact, :integer, constraints: [min: 1, max: 5]
+      argument :complexity, :integer, constraints: [min: 1, max: 5]
+      change set_attribute(:needs_triage, false)
+      change set_attribute(:impact, arg(:impact)), where: [present(:impact)]
+      change set_attribute(:complexity, arg(:complexity)), where: [present(:complexity)]
+      change {LogBacklogActivity, action: :updated}
+    end
+
+    # B-5423: the requester takes a ticket back while nobody has triaged it.
+    # No new status: it becomes `deferred`, and the trail says who withdrew.
+    update :withdraw do
+      require_atomic? false
+      argument :reason, :string, constraints: [max_length: 10_000]
+      validate {NoSecrets, arguments: [:reason]}
+
+      validate attribute_equals(:needs_triage, true),
+        message: "This ticket has been triaged and can no longer be withdrawn. Ask the assignee or an admin."
+
+      change {AssignmentStep, step: :withdraw}
+    end
+
     # Accepting is also triage: it clears `needs_triage`, and the scores can
     # be set in the same call.
     update :accept_assignment do
@@ -685,19 +752,53 @@ defmodule OpsCenter.Planning.BacklogItem do
       authorize_if OpsCenter.Access.Checks.BacklogStaff
       authorize_if expr(not exists(projects, true))
       authorize_if expr(exists(projects.memberships, user_id == ^actor(:id)))
+      # ...and what they asked for or are asked to do, even after a
+      # membership ends.
+      authorize_if expr(requester_id == ^actor(:id))
+      authorize_if expr(assignee_id == ^actor(:id))
     end
 
     # Decision #3/#4: only admins write. Enforced on the action, so a
     # user/mission_user MCP key (B-291) is rejected here, not merely unlisted.
-    policy action_type([:create, :destroy]) do
+    policy action_type(:destroy) do
       authorize_if actor_attribute_equals(:platform_role, :admin)
+    end
+
+    policy action_type(:create) do
+      authorize_if actor_attribute_equals(:platform_role, :admin)
+      authorize_if action(:submit)
+    end
+
+    # B-5423: sending a ticket to a mission is for its members (not viewers)
+    # and for fleet operators.
+    policy action(:submit) do
+      authorize_if OpsCenter.Access.Checks.MissionContributor
     end
 
     # Every applicable policy must pass: the assignment actions get through
     # here and are decided by their own policies below.
     policy action_type(:update) do
       authorize_if actor_attribute_equals(:platform_role, :admin)
-      authorize_if action([:assign, :unassign, :accept_assignment, :decline_assignment])
+
+      authorize_if action([
+                     :assign,
+                     :unassign,
+                     :accept_assignment,
+                     :decline_assignment,
+                     :comment,
+                     :withdraw
+                   ])
+    end
+
+    # B-5423: the requester may add to their own ticket.
+    policy action(:comment) do
+      authorize_if actor_attribute_equals(:platform_role, :admin)
+      authorize_if expr(requester_id == ^actor(:id))
+    end
+
+    # Only the requester withdraws; an admin defers or supersedes instead.
+    policy action(:withdraw) do
+      authorize_if expr(requester_id == ^actor(:id))
     end
 
     # B-5422: an admin, the requester (their own ticket) or the current

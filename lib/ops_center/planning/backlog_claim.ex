@@ -293,6 +293,8 @@ defmodule OpsCenter.Planning.BacklogClaim do
       authorize_if OpsCenter.Access.Checks.BacklogStaff
       authorize_if expr(not exists(backlog_item.projects, true))
       authorize_if expr(exists(backlog_item.projects.memberships, user_id == ^actor(:id)))
+      authorize_if expr(backlog_item.requester_id == ^actor(:id))
+      authorize_if expr(backlog_item.assignee_id == ^actor(:id))
     end
 
     # Claiming is neither an infra mutation nor a ticket edit — it is a report

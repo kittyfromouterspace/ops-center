@@ -53,6 +53,21 @@ defmodule OpsCenter.Planning.Assignment do
 
   def resolve(_to, _actor, _item), do: :error
 
+  @doc "The same check for a known user id (the mission's ticket owner)."
+  @spec resolve_id(String.t() | nil, BacklogItem.t()) :: {:ok, String.t()} | :error
+  def resolve_id(user_id, item) when is_binary(user_id) do
+    # authz: as in resolve/3.
+    with {:ok, %User{} = user} <-
+           query() |> Ash.Query.filter(id == ^user_id) |> Ash.read_one(authorize?: false),
+         true <- can_read?(user, item) do
+      {:ok, user.id}
+    else
+      _ -> :error
+    end
+  end
+
+  def resolve_id(_user_id, _item), do: :error
+
   @doc "May `user` read `item`? The BacklogItem read policy decides (B-5423)."
   @spec can_read?(term(), BacklogItem.t()) :: boolean()
   def can_read?(user, %{id: item_id}) do

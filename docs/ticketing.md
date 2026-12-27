@@ -89,7 +89,7 @@ also carry `ticket_provider`, `external_key`, `external_url`,
 |---|---|
 | Platform `admin`, platform `user` | Every ticket. |
 | Key flagged `agent_principal` | Every ticket (the ops agent files and claims tickets with no mission). |
-| `mission_user` | Tickets with no mission, and tickets linked to a mission the caller is a member of (any membership role; one of several missions is enough). A ticket linked only to other missions is not readable. |
+| `mission_user` | Tickets with no mission, tickets linked to a mission the caller is a member of (any membership role; one of several missions is enough), and tickets the caller requested or is assigned. Any other ticket is not readable. |
 
 The rule is a read policy on the ticket, its activity trail, its claims and
 its mission links (B-5423), so it holds for every tool: `list_backlog`,
@@ -163,6 +163,44 @@ in any open status.
 
 A question asked on a comment (B-78, "waiting for me" on the Backlog page)
 is a different thing from an assignment and is stored separately.
+
+## Sending a ticket
+
+A member of a mission can send a ticket to it (B-5423, action `submit`).
+
+| Caller | May send to |
+|---|---|
+| Fleet operator (admin; a `user` when `USER_ROLE_SCOPE=fleet`) | any mission |
+| Anyone else | a mission they are owner, admin or member of. A viewer cannot send. |
+
+The caller gives a title, a body, one mission and optionally an assignee
+(`to`, `to_agent`). The server sets the rest: the number, the requester,
+status `open`, impact 3 and complexity 3, and `needs_triage`. Scores,
+status, family, repo and number cannot be given.
+
+Who the ticket goes to:
+
+1. the assignee named in `to`, who must be assignable (see above), or the
+   ticket is not filed;
+2. else the mission's **ticket owner**, if one is set, still active and able
+   to read the ticket;
+3. else nobody: the ticket is unassigned and needs triage.
+
+The ticket owner is `Project.ticket_owner_id`, a user id, set by a platform
+admin to an active admin or platform user
+(`OpsCenter.Planning.TicketOwner.set/3`). It is a column and not a `config`
+key on purpose: config keys are exported to the mission's VM and change its
+config hash.
+
+Triage clears `needs_triage`: the assignee by accepting, or an admin with
+`triage` (optional `impact`, `complexity`).
+
+The requester may comment on their own ticket, and may withdraw it while it
+still needs triage. A withdrawn ticket becomes `deferred` with a `withdrawn`
+row on the trail; there is no separate status.
+
+Sending is limited to 30 tickets per user per hour
+(`config :ops_center, :ticket_submit_limit`).
 
 ## Adding a provider
 
