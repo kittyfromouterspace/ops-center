@@ -174,8 +174,9 @@ defmodule OpsCenter.Jobs.FindingJanitorTest do
     test "shadow (the default) reports the close and keeps the ticket; the alert close is not gated" do
       # B-2561 flip: prod config now sets :authoritative — pin the mode the
       # behaviour under test needs instead of relying on the default.
+      configured = Application.fetch_env!(:ops_center, :finding_janitor_mode)
       Application.put_env(:ops_center, :finding_janitor_mode, :shadow)
-      on_exit(fn -> Application.delete_env(:ops_center, :finding_janitor_mode) end)
+      on_exit(fn -> Application.put_env(:ops_center, :finding_janitor_mode, configured) end)
 
       assert {:would_close, _} =
                FindingJanitor.decide(item("ops-agent:metric:disk", 30), f(%{mode: :shadow}), @now)

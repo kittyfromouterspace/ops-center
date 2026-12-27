@@ -73,6 +73,11 @@ defmodule OpsCenter.Jobs.FindingJanitorDbTest do
   end
 
   test "B-2561 facts from real rows: log finding status, last activity; shadow ships nothing" do
+    # The configured mode is authoritative; this test is about shadow.
+    configured = Application.fetch_env!(:ops_center, :finding_janitor_mode)
+    Application.put_env(:ops_center, :finding_janitor_mode, :shadow)
+    on_exit(fn -> Application.put_env(:ops_center, :finding_janitor_mode, configured) end)
+
     {:ok, resolved} =
       OpsCenter.Domain.LogFinding.create(
         %{
