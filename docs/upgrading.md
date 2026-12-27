@@ -46,6 +46,105 @@ No database migrations. The Elixir libraries stay at v1.1.0.
 
 ## v1.1.44
 
+Upgrade core, ops-center-host and ops-center-builder together (the release
+channel does this). No database migrations. Host and builder change only
+their version.
+
+- **Pages moved; old addresses redirect (B-5397).** The Dashboard, Atlas,
+  VMs, Build and Backups pages are gone; their content is now in tabs on
+  Servers, Deployments, Databases and Logs, and the old dashboard is the new
+  Alerts page. These addresses answer with a permanent redirect (301) that
+  keeps the query string:
+
+  | Old | New |
+  |---|---|
+  | `/dashboard` | `/alerts` |
+  | `/atlas` | `/servers?tab=services` |
+  | `/vms` | `/servers?tab=vms` |
+  | `/build` | `/deployments?tab=builds` |
+  | `/backups` | `/databases?tab=backups` |
+  | `/log-analysis` | `/logs?tab=findings` |
+  | `/dispatch-audit` | `/audit` |
+
+  `/log-analysis?id=X` redirects to `/log-analysis/X`. The sidebar is
+  regrouped: Approvals at the top, then Delivery, Infrastructure, Admin and
+  Personal. Update bookmarks, runbook links and monitoring checks that point
+  at the old addresses.
+- **Role-aware pages (B-5398). Check before upgrading:** operators whose API
+  keys relied on seeing every campaign, or non-admins who used Secrets or
+  System settings, will lose that access.
+  - The sidebar and the pages now follow one rule per role. Secrets, Users
+    and System settings are for admins only; servers, databases, Drift,
+    Cost, Audit, Backlog and Approvals need a fleet role. Anyone else who
+    opens such an address is sent to Missions with "You do not have access
+    to that page."
+  - Actions a role cannot run (run backup, drain a server, start or stop a
+    VM, publish an incident, verdicts) are hidden instead of failing on
+    click.
+  - A user with the platform role User who is a member of missions keeps
+    Deployments and Logs, limited to those missions; Alerts needs a fleet
+    role.
+  - A user with the role Mission user sees only Missions (their own),
+    Notifications and Account. Deployments, Logs, Alerts and Backlog are
+    refused for them, also when opened by address.
+  - Log search for these users is confined to their missions on the server
+    (before, a crafted query could read other missions' logs), and LogsQL
+    pipes are for fleet roles only.
+  - API change: `GET /api/v1/campaigns` and the Campaigns pages return only
+    the campaigns of missions the key's owner can access; before, every API
+    key saw all of them. `remove_github_app` now asks for a second-factor
+    code.
+- **Sign-in changes (B-5406, B-5405, B-5392, B-5393, B-5400).**
+  - A password-reset request answers the same for every address (it no
+    longer shows whether an account exists) and no longer crashes the
+    sign-in page.
+  - Adding an operator sends one invitation mail with a single-use link to
+    choose a password.
+  - The second-factor page `/totp-verify` is now an ordinary page with a
+    normal form, so password managers can fill the code; the previous code
+    window is accepted too. `/totp-callback` no longer exists.
+  - Step-up asks for the code on the same page and then carries out the
+    action, instead of sending you to another page.
+  - Secrets shown once can be copied (backup codes can also be
+    downloaded), and you must confirm you have saved them before the page
+    lets you go on.
+- **Deactivate a user (B-5399).** Admins can deactivate a user (new status
+  `deactivated`; not yourself and not the last active admin). It ends the
+  user's sessions and API sockets and revokes their API keys, stored tokens
+  and OAuth refresh tokens; sign-in is refused, and a deactivated user who
+  signs in with the right password is told the account is deactivated. Reactivating
+  (`approve_user`) does not bring revoked keys back. `reject_user` now
+  revokes the same way, and `set_role` refuses to take Admin from the last
+  active admin. Destructive actions (drain, VM stop, backup, deleting a
+  secret, superseding a ticket and others) now ask for a confirmation that
+  names the target. On the server, VM, ticket, secrets and logs pages, error
+  messages are now sentences instead of raw reasons.
+- **First run and empty pages (B-5395).** Admins can add a mission from the
+  Missions page (`/missions?new=1`; asks for a second-factor code). A blank
+  install shows admins a "Getting started" checklist, and empty list pages
+  suggest a next step. Databases shows only mission databases by default,
+  with "Show other databases (N)". Cost opens on the current month.
+- **Wording and components (B-5402, B-5403).** Sidebar labels, page titles
+  and browser tab titles (`<label> · OpsCenter`) now match, and a glossary
+  explains the terms. Renamed in the sidebar: Nodes → Servers, Datastores →
+  Databases, Signal Intel → Logs, Data Vaults → Backups (now a tab), Crypto
+  Keys → Secrets, Threat Detection → Host security, Operators → Users, Sys
+  Config → System settings, Security → Account, Dispatch Audit → Audit. New
+  in the sidebar: Incidents (with a count of unreviewed ones), Deployments
+  and SLOs. Core uses ops-center-ui 1.2.0: headings are no longer
+  upper-case, and pages are being moved to a shared time display (local
+  time, UTC on hover; so far the Crons tab of a mission).
+- **System settings has three tabs instead of six (B-5401).** Integrations
+  holds GitHub, the fleet webhook and add-ons; Access lists every API key on
+  the installation, with revoke; About shows the running version and the MCP
+  endpoint. The tab is part of the address (`/settings?tab=access`) and old
+  tab links still open the right place. The Display card and the Ansible
+  path are gone: both only showed constants.
+- **For contributors: new `ui_lint` gate step (B-5403).** It counts raw
+  `<table>`, `class="btn"`, `class="badge"`, `Calendar.strftime` and text
+  below 12px in templates, and fails if a count goes up. Today's counts are
+  in `.ui-lint-allow`; lower them when you clean a page up, never raise
+  them.
 - **Memory search no longer crashes on keyword results (B-59).** Core now
   uses Recollect 1.0.4. With 1.0.3, on Postgres, a search whose results
   included keyword entries crashed when its context pack was formatted. When
@@ -63,11 +162,18 @@ No database migrations. The Elixir libraries stay at v1.1.0.
   `email-confirmation`). All four sign-in mails, the invitation included, now
   come from one template in this repository, through every provider. A
   deployment on Postmark sends the new mails after the upgrade; its stored
-  templates are no longer used and can be deleted.
+  templates are no longer used and can be deleted. An install that
+  customised those Postmark templates loses the customisation.
 - **The pages before the app are OpsCenter's own (B-5407).** `/sign-in`,
   `/reset`, `/password-reset/<token>`, `/confirm_new_user/<token>`,
   `/magic_link/<token>` and `/sign-out` keep their paths. Asking for a sign-in
-  link moved from `/sign-in` to its own page, `/sign-in/link`. No migration.
+  link moved from `/sign-in` to its own page, `/sign-in/link`. The sign-in
+  and two-factor forms are plain pages on the shared layout, not LiveViews,
+  which stops password managers filling the wrong form. An expired or used
+  link shows "This link no longer works" with a way to ask for a new one.
+  `GET /sign-out` is now a confirmation page; signing out is
+  `DELETE /sign-out` (the sidebar's Sign out does this directly). No
+  migration.
 
 ## v1.1.43
 
