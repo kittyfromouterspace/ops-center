@@ -18,7 +18,6 @@ defmodule OpsCenterWeb.DispatchAuditLive do
   alias OpsCenter.Domain.AgentActionProposal
   alias OpsCenter.Domain.OperatorAction
 
-  require Ash.Query
 
   @impl true
   def mount(_params, _session, socket) do
