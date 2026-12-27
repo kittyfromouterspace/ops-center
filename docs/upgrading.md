@@ -51,6 +51,25 @@ No database migrations. The Elixir libraries stay at v1.1.0.
   in Needs you on Mission Control until they reply on the ticket page. No
   migration, nothing to set. API: `needs_you` gains `questions`.
 
+## v1.1.45
+
+Upgrade core, ops-center-host and ops-center-builder together (the release
+channel does this). No database migrations. Host and builder change only
+their version and test fixtures.
+
+- **The VMs tab lists the running VMs again (B-73).** Servers > VMs, the VMs
+  tab of a server and the ops agent's context read a table that nothing has
+  written since Consul was retired, so they always said there are no VMs.
+  They now show the VMs from the heartbeats, like the MCP tool `list_vms`. A
+  card opens the VM's mission, and a failed read says so. Only admins see the
+  VMs of system missions.
+- **Shorter Mission Control (B-5404, step 1).** The start page keeps the
+  status strip, the counts that need a person, the top situations, the fleet
+  and a running release. Traffic, automation and recent changes moved to the
+  new Activity page (`/activity`), and all open situations, with their
+  labelling form, to Alerts > Situations. Some "Needs you" links open their
+  page without the matching filter until step 2.
+
 ## v1.1.44
 
 Upgrade core, ops-center-host and ops-center-builder together (the release
