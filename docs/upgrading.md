@@ -81,8 +81,15 @@ their version.
   - Actions a role cannot run (run backup, drain a server, start or stop a
     VM, publish an incident, verdicts) are hidden instead of failing on
     click.
-  - A user with the plain User role who is a member of missions keeps
-    Deployments and Logs, limited to those missions.
+  - A user with the platform role User who is a member of missions keeps
+    Deployments and Logs, limited to those missions; Alerts needs a fleet
+    role.
+  - A user with the role Mission user sees only Missions (their own),
+    Notifications and Account. Deployments, Logs, Alerts and Backlog are
+    refused for them, also when opened by address.
+  - Log search for these users is confined to their missions on the server
+    (before, a crafted query could read other missions' logs), and LogsQL
+    pipes are for fleet roles only.
   - API change: `GET /api/v1/campaigns` and the Campaigns pages return only
     the campaigns of missions the key's owner can access; before, every API
     key saw all of them. `remove_github_app` now asks for a second-factor
@@ -112,6 +119,11 @@ their version.
   secret, superseding a ticket and others) now ask for a confirmation that
   names the target. On the server, VM, ticket, secrets and logs pages, error
   messages are now sentences instead of raw reasons.
+- **First run and empty pages (B-5395).** Admins can add a mission from the
+  Missions page (`/missions?new=1`; asks for a second-factor code). A blank
+  install shows admins a "Getting started" checklist, and empty list pages
+  suggest a next step. Databases shows only mission databases by default,
+  with "Show other databases (N)". Cost opens on the current month.
 - **Wording and components (B-5402, B-5403).** Sidebar labels, page titles
   and browser tab titles (`<label> · OpsCenter`) now match, and a glossary
   explains the terms. Renamed in the sidebar: Nodes → Servers, Datastores →
