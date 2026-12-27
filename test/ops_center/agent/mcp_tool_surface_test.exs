@@ -103,7 +103,16 @@ defmodule OpsCenter.Agent.McpToolSurfaceTest do
     # B-2829: no cert-list read tool exists — the observation path is the
     # SshCertSigner audit log (VictoriaLogs, service ops_center), which the
     # tool description names plainly per manifest §3.9's unobservable escape.
-    mint_host_ssh_cert: "SshCertSigner"
+    mint_host_ssh_cert: "SshCertSigner",
+    # B-5424: the inbox writes and where each one shows.
+    send_ticket: "my_sent",
+    assign_backlog_item: "my_inbox",
+    unassign_backlog_item: "backlog_activity",
+    accept_assignment: "my_inbox",
+    decline_assignment: "my_sent",
+    withdraw_ticket: "backlog_activity",
+    triage_backlog_item: "get_backlog_item",
+    set_ticket_owner: "list_assignees"
   }
 
   defp all_tools do
@@ -164,6 +173,7 @@ defmodule OpsCenter.Agent.McpToolSurfaceTest do
            Policy.operator_write_mcp_tools() ++
            Policy.memory_write_mcp_tools() ++
            Policy.claim_mcp_tools() ++
+           Policy.inbox_mcp_tools() ++
            Policy.dispatch_mcp_tools() ++
            Policy.propose_mcp_tools() ++
            Policy.finding_mcp_tools() ++

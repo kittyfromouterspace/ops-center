@@ -182,7 +182,12 @@ defmodule OpsCenterWeb.McpInboxE2ETest do
     {:ok, before} = BacklogItem.list(authorize?: false)
 
     call(conn, member_key, "send_ticket", %{
-      "input" => %{"title" => "sneaky", "project" => "inbox-mine", "impact" => 5, "status" => "shipped"}
+      "input" => %{
+        "title" => "sneaky",
+        "project" => "inbox-mine",
+        "impact" => 5,
+        "status" => "shipped"
+      }
     })
 
     {:ok, items} = BacklogItem.list(authorize?: false)
@@ -332,10 +337,8 @@ defmodule OpsCenterWeb.McpInboxE2ETest do
     %{conn: conn, admin: admin, member_key: member_key, stranger_key: stranger_key} = ctx
     {:ok, _} = TicketOwner.set("inbox-mine", "staff@example.org", admin)
 
-    people =
-      conn
-      |> call(member_key, "list_assignees", %{"input" => %{"project" => "inbox-mine"}})
-      |> ok()
+    answer = call(conn, member_key, "list_assignees", %{"input" => %{"project" => "inbox-mine"}})
+    people = ok(answer)
 
     labels = Enum.map(people["people"], & &1["label"])
 
@@ -355,7 +358,7 @@ defmodule OpsCenterWeb.McpInboxE2ETest do
     assert Enum.find(people["people"], &(&1["label"] == "owner@example.org"))["role"] ==
              "platform admin"
 
-    refute conn.resp_body =~ "stranger@example.org"
+    refute answer.resp_body =~ "stranger@example.org"
 
     # Another mission, and one that does not exist, read the same.
     a =
@@ -513,6 +516,8 @@ defmodule OpsCenterWeb.McpInboxE2ETest do
 
     inbox = conn |> call(member_key, "my_inbox", %{"input" => %{}}) |> ok()
     assert inbox["rows"] == []
-    assert conn |> call(member_key, "my_sent", %{"input" => %{}}) |> ok() |> Access.get("rows") == []
+
+    assert conn |> call(member_key, "my_sent", %{"input" => %{}}) |> ok() |> Access.get("rows") ==
+             []
   end
 end

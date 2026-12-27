@@ -110,7 +110,7 @@ defmodule OpsCenter.Planning.Changes.SubmitTicket do
     BacklogItem.assign_to_user(item, %{},
       actor: actor,
       authorize?: false,
-      private_arguments: %{user_id: user_id, agent: agent, via: via}
+      private_arguments: %{user_id: user_id, to_agent: agent, via: via}
     )
   end
 

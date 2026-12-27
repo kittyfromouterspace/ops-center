@@ -134,7 +134,7 @@ refused.
 
 | Action | Who | What |
 |---|---|---|
-| `assign` | admin, the requester, the current assignee | `to` (an e-mail address or `me`), optional `agent`, optional `note`. State `pending`; assigning to yourself is `accepted`. |
+| `assign` | admin, the requester, the current assignee | `to` (an e-mail address or `me`), optional `to_agent`, optional `note`. State `pending`; assigning to yourself is `accepted`. |
 | `unassign` | admin, the requester, the current assignee | Clears the assignment. Optional `note`. |
 | `accept_assignment` | the assignee only | State `accepted`, clears `needs_triage`. Optional `impact` and `complexity` to triage in the same call. |
 | `decline_assignment` | the assignee only | `reason` is required. State `declined`. |
@@ -201,6 +201,45 @@ row on the trail; there is no separate status.
 
 Sending is limited to 30 tickets per user per hour
 (`config :ops_center, :ticket_submit_limit`).
+
+## Inbox tools (MCP)
+
+One module answers "what is waiting for this person":
+`OpsCenter.Planning.Inbox` (B-5424). `waiting/2` returns two lists that stay
+separate in the data model: the questions asked of the person on a comment
+(B-78) and the tickets assigned to them. A ticket that is assigned to the
+person and also carries a question for them is listed once, under assigned,
+with `question_waiting`. `counts/1` gives `questions`, `pending` and `total`
+for badges, `sent/1` the person's own requests. The `my_inbox` tool and the
+web pages read this module, so their numbers agree.
+
+| Tool | Who | Returns |
+|---|---|---|
+| `my_inbox` | any key | assigned tickets (the `list_backlog` envelope), plus `questions` and `counts`. Optional `agent`, `state`, `project`. |
+| `my_sent` | any key | open tickets the caller requested, with assignee and state |
+| `list_assignees` | any key that can see the mission | the mission's active members and the platform admins: label, role, recent agent names, `ticket_owner` |
+| `send_ticket` | a member of the mission (not a viewer), a fleet operator | the new ticket's compact row |
+| `assign_backlog_item` | admin, the requester, the current assignee | compact row |
+| `unassign_backlog_item` | admin, the requester, the current assignee | compact row |
+| `accept_assignment` | the assignee only | compact row |
+| `decline_assignment` | the assignee only | compact row |
+| `withdraw_ticket` | the requester, while the ticket needs triage | compact row |
+| `list_unowned_backlog` | admin | open tickets that were declined, or are unassigned and need triage, oldest first |
+| `triage_backlog_item` | admin | the ticket |
+| `set_ticket_owner` | admin | `{project, ticket_owner}` |
+
+Compact rows of every listing carry `requester`, `assignee` (e-mail labels,
+resolved at read time), `assignee_agent`, `assignment_state` and
+`needs_triage`. `list_backlog` and `search_backlog` take an `assignee` facet:
+`me`, an e-mail address, or `none`.
+
+Every tool reads the ticket as the caller first, so a ticket the caller may
+not read answers "no backlog item" whether or not it exists. In
+`OpsCenter.Agent.Policy` the six tools that send or answer are their own
+class (`:inbox`): any key may call them and the ticket's policy decides.
+
+An agent calls `my_inbox` with its agent name at session start, then
+`claim_backlog_item` on what it takes; the claim accepts.
 
 ## Adding a provider
 

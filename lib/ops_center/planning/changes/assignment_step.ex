@@ -44,7 +44,7 @@ defmodule OpsCenter.Planning.Changes.AssignmentStep do
 
       case resolved do
         {:ok, assignee_id} ->
-          agent = blank_to_nil(Changeset.get_argument(changeset, :agent))
+          agent = blank_to_nil(Changeset.get_argument(changeset, :to_agent))
 
           changeset
           |> Changeset.force_change_attributes(%{

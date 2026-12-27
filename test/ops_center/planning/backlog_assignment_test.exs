@@ -134,7 +134,7 @@ defmodule OpsCenter.Planning.BacklogAssignmentTest do
 
     test "can name an agent of that user", %{item: item, admin: admin, staff: staff} do
       assert {:ok, assigned} =
-               BacklogItem.assign(item, email(staff), %{agent: "ops_agent"}, actor: admin)
+               BacklogItem.assign(item, email(staff), %{to_agent: "ops_agent"}, actor: admin)
 
       assert assigned.assignee_agent == "ops_agent"
       assert last_activity(item).metadata["assignee_agent"] == "ops_agent"
@@ -274,7 +274,7 @@ defmodule OpsCenter.Planning.BacklogAssignmentTest do
       admin: admin,
       staff: staff
     } do
-      {:ok, item} = BacklogItem.assign(item, email(staff), %{agent: "codex"}, actor: admin)
+      {:ok, item} = BacklogItem.assign(item, email(staff), %{to_agent: "codex"}, actor: admin)
       assert {:ok, cleared} = BacklogItem.unassign(item, %{note: "not needed"}, actor: admin)
 
       assert cleared.assignee_id == nil
@@ -401,10 +401,10 @@ defmodule OpsCenter.Planning.BacklogAssignmentTest do
       {:ok, plain} = BacklogItem.assign(plain, email(staff), %{}, actor: admin)
 
       {:ok, for_ops} =
-        BacklogItem.assign(for_ops, email(staff), %{agent: "ops_agent"}, actor: admin)
+        BacklogItem.assign(for_ops, email(staff), %{to_agent: "ops_agent"}, actor: admin)
 
       {:ok, for_codex} =
-        BacklogItem.assign(for_codex, email(staff), %{agent: "codex"}, actor: admin)
+        BacklogItem.assign(for_codex, email(staff), %{to_agent: "codex"}, actor: admin)
 
       {:ok, declined} = BacklogItem.assign(declined, email(staff), %{}, actor: admin)
       {:ok, _} = BacklogItem.decline_assignment(declined, "no", %{}, actor: staff)
@@ -520,7 +520,7 @@ defmodule OpsCenter.Planning.BacklogAssignmentTest do
       admin: admin,
       staff: staff
     } do
-      {:ok, item} = BacklogItem.assign(item, email(staff), %{agent: "ops_agent"}, actor: admin)
+      {:ok, item} = BacklogItem.assign(item, email(staff), %{to_agent: "ops_agent"}, actor: admin)
 
       assert {:ok, result} = claim(item.number, "codex", staff)
       refute Map.has_key?(result, "assignment_accepted")
