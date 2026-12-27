@@ -20,9 +20,10 @@ defmodule OpsCenter.Planning.BacklogWriteGateTest do
       assert {:error, %Forbidden{}} =
                BacklogItem.create(%{number: "B-412", title: "t"}, actor: @mission)
 
-      # …but both non-admins may read it.
+      # …but a platform user may read it. B-5423: a mission user may not, the
+      # ticket is not linked to a mission of theirs (backlog_read_scope_test).
       assert {:ok, _} = BacklogItem.by_number("B-410", actor: @user)
-      assert {:ok, _} = BacklogItem.by_number("B-410", actor: @mission)
+      assert {:error, _} = BacklogItem.by_number("B-410", actor: @mission)
     end
 
     test "user may not update or ship an existing item" do

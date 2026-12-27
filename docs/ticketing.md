@@ -82,6 +82,26 @@ Unchanged: agents keep speaking `B-NNN`. `get_backlog_item` rows now
 also carry `ticket_provider`, `external_key`, `external_url`,
 `provider_status` and `sync_state` when a provider is configured.
 
+## Who can read a ticket
+
+| Caller | Reads |
+|---|---|
+| Platform `admin`, platform `user` | Every ticket. |
+| Key flagged `agent_principal` | Every ticket (the ops agent files and claims tickets with no mission). |
+| `mission_user` | Tickets linked to a mission the caller is a member of, any membership role. A ticket with no mission is not readable. |
+
+The rule is a read policy on the ticket, its activity trail, its claims and
+its mission links (B-5423), so it holds for every tool: `list_backlog`,
+`backlog_history`, `get_backlog_item`, `search_backlog`, `backlog_activity`,
+`list_backlog_claims`, `list_forked_backlog`, `list_soaking` and
+`list_graduation_ready`. Totals in the listing envelope count only what the
+caller can read.
+
+`claim_backlog_item`, `release_backlog_item` and `mark_backlog_implemented`
+answer "no backlog item B-NNN" for a ticket the caller cannot read, the same
+as for a number that does not exist. For everyone who can read the ticket a
+claim is never refused, as before.
+
 ## Adding a provider
 
 Implement `OpsCenter.Ticketing.Provider` (create/update/comment/fetch/

@@ -570,11 +570,13 @@ defmodule OpsCenter.Planning.BacklogItem do
       authorize_if actor_present()
     end
 
-    # Decision #3: admin + user + mission_user may read.
+    # B-5423: staff (admin, user, agent key) read every ticket. A mission user
+    # reads a ticket only when it is linked to a mission they are a member of;
+    # a ticket with no mission is not theirs to read. The same rule is on
+    # BacklogActivity, BacklogClaim and BacklogItemProject.
     policy action_type(:read) do
-      authorize_if actor_attribute_equals(:platform_role, :admin)
-      authorize_if actor_attribute_equals(:platform_role, :user)
-      authorize_if actor_attribute_equals(:platform_role, :mission_user)
+      authorize_if OpsCenter.Access.Checks.BacklogStaff
+      authorize_if expr(exists(projects.memberships, user_id == ^actor(:id)))
     end
 
     # Decision #3/#4: only admins write. Enforced on the action, so a

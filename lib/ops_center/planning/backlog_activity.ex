@@ -116,13 +116,13 @@ defmodule OpsCenter.Planning.BacklogActivity do
       authorize_if actor_present()
     end
 
-    # Read mirrors BacklogItem (admin + user + mission_user). Writes happen only
+    # Read mirrors BacklogItem (B-5423): staff read every trail, a mission user
+    # only the trail of a ticket of their missions. Writes happen only
     # through the parent item's lifecycle actions (system-internal), never an
     # MCP tool, so no public create policy beyond actor presence is needed.
     policy action_type(:read) do
-      authorize_if actor_attribute_equals(:platform_role, :admin)
-      authorize_if actor_attribute_equals(:platform_role, :user)
-      authorize_if actor_attribute_equals(:platform_role, :mission_user)
+      authorize_if OpsCenter.Access.Checks.BacklogStaff
+      authorize_if expr(exists(backlog_item.projects.memberships, user_id == ^actor(:id)))
     end
 
     policy action_type(:create) do
