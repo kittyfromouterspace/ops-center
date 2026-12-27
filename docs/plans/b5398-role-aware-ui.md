@@ -154,3 +154,25 @@ pages is theirs.
 - Test support: `Factory.create!(:user, %{platform_role: :mission_user})`
   used to return a plain `:user`, so tests meant for mission users covered
   `:user`. It now sets the role; the 330 tests that use it still pass.
+
+## Parity follow-up (fix/b5398-parity)
+
+Browser test after the merge found pages that open by direct address
+although they are not in the user's sidebar, and a scope gap in Logs.
+
+- `/deployments` and `/logs` require `:staff`; `/alerts` (opened from
+  Mission Control) requires `:fleet`. The rule is one `on_mount` hook,
+  `{OpsCenterWeb.LiveUserAuth, {:require, ability}}`, with the same `Can`
+  predicate as the sidebar. A refused user goes to `/missions` with "You do
+  not have access to that page." (Alerts redirected mission users silently.)
+- The Logs query for a scoped user is built by `OpsCenterWeb.LogsLive.Query`:
+  `(their services) AND (what they asked for)`. The service must be one of
+  theirs, the host a plain name, the level a known one, and the free search
+  must have balanced brackets and quotes, no `|` outside quotes and no
+  backslash. Before, a forged service or host value, or a search such as
+  `x OR service:other`, read other missions' logs. Fleet operators keep the
+  full LogsQL, pipes included.
+- Test: every static page in the general live session, for admin, fleet
+  user, member-scoped user and mission user, opens exactly when the sidebar
+  shows it (or, for a linked page, when its rule allows), and otherwise
+  refuses with the message.

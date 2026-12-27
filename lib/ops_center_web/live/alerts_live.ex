@@ -21,28 +21,27 @@ defmodule OpsCenterWeb.AlertsLive do
 
   require Ash.Query
 
+  # B-5398: same rule as the sidebar entry.
+  on_mount {OpsCenterWeb.LiveUserAuth, {:require, :fleet}}
+
   @refresh_interval 5_000
   @tabs [alerts: "Alerts", checks: "Health checks"]
 
   @impl true
   def mount(_params, _session, socket) do
-    if socket.assigns.current_user.platform_role == :mission_user do
-      {:ok, Phoenix.LiveView.push_navigate(socket, to: "/missions")}
-    else
-      if connected?(socket) do
-        Broadcaster.subscribe(:health)
-        Broadcaster.subscribe(:alerts)
-        schedule_refresh()
-      end
-
-      {:ok,
-       socket
-       |> assign(page_title: OpsCenterWeb.Nav.title(:alerts))
-       |> assign(:filters, %{project: nil, category: nil})
-       |> assign(:tab, :alerts)
-       |> assign(:filter_projects, filter_projects(socket.assigns.current_user))
-       |> assign(:categories, Category.all())}
+    if connected?(socket) do
+      Broadcaster.subscribe(:health)
+      Broadcaster.subscribe(:alerts)
+      schedule_refresh()
     end
+
+    {:ok,
+     socket
+     |> assign(page_title: OpsCenterWeb.Nav.title(:alerts))
+     |> assign(:filters, %{project: nil, category: nil})
+     |> assign(:tab, :alerts)
+     |> assign(:filter_projects, filter_projects(socket.assigns.current_user))
+     |> assign(:categories, Category.all())}
   end
 
   # The board's filters live in the URL, so a filtered board can be linked
