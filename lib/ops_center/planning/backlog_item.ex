@@ -63,7 +63,9 @@ defmodule OpsCenter.Planning.BacklogItem do
   alias OpsCenter.Planning.Changes.LogBacklogActivity
   alias OpsCenter.Planning.Changes.ManageProjectMembership
   alias OpsCenter.Planning.Changes.StampCodeReality
+  alias OpsCenter.Planning.Changes.WritePageComment
   alias OpsCenter.Planning.SummaryPage
+  alias OpsCenter.Planning.Validations.AskablePerson
   alias OpsCenter.Planning.Validations.NoSecrets
 
   # B-835: `:soak` is DEPLOYED AND OBSERVING, NOT YET TRUSTED — a live status,
@@ -161,6 +163,7 @@ defmodule OpsCenter.Planning.BacklogItem do
     define :defer
     define :reopen
     define :comment
+    define :comment_from_page
     define :mark_implemented_local
     define :apply_ticket_sync
     define :apply_inbound
@@ -475,6 +478,19 @@ defmodule OpsCenter.Planning.BacklogItem do
       require_atomic? false
       argument :summary, :string, allow_nil?: false
       change {LogBacklogActivity, action: :commented}
+    end
+
+    # B-78: a comment a signed-in person writes on the ticket page, optionally
+    # asking another person for an answer. Never expose this as an MCP tool: an
+    # agent works with its owner's key, and a comment written here is what
+    # answers a question to the owner (`BacklogActivity :waiting_for_me`).
+    update :comment_from_page do
+      require_atomic? false
+      argument :comment, :string, allow_nil?: false, constraints: [max_length: 10_000]
+      argument :ask_user_id, :uuid
+      validate {NoSecrets, arguments: [:comment]}
+      validate AskablePerson
+      change WritePageComment
     end
 
     # B-4730: internal stamp written by TicketSyncWorker after a provider

@@ -54,6 +54,8 @@ TICKET_GITHUB_REPOS='{"my-app":"your-org/my-app"}'
   strips OpsCenter's own `OpsCenter B-NNN` footer from the body and does
   not enqueue an outbound push, so a refresh can't echo or grow the
   footer (B-32).
+- **Comments are copied without their author**, and replies written in the
+  tracker do not come back. Who a comment asks (B-78) stays local too.
 - **Claims stay local.** Advisory leases are OpsCenter-internal;
   optionally mirror assignee later (not v1).
 

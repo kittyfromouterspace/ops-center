@@ -60,6 +60,7 @@ defmodule OpsCenter.Planning.BacklogActivity do
     define :for_item, args: [:backlog_item_id]
     define :for_number, args: [:number]
     define :recent
+    define :waiting_for_me
   end
 
   actions do
@@ -94,6 +95,18 @@ defmodule OpsCenter.Planning.BacklogActivity do
 
     read :recent do
       prepare build(sort: [inserted_at: :desc], limit: 100)
+    end
+
+    # B-78: questions to the actor that the actor has not answered. Only a
+    # later comment they wrote on the page is an answer; one over MCP carries
+    # their name too, but an agent wrote it with their key.
+    read :waiting_for_me do
+      filter expr(
+               metadata["asked_user_id"] == type(^actor(:id), :string) and
+                 not exists(later_comments, actor_id == ^actor(:id) and metadata["via"] == "page")
+             )
+
+      prepare build(sort: [inserted_at: :asc], load: [:actor_email, :item_number, :item_title])
     end
   end
 
@@ -168,6 +181,13 @@ defmodule OpsCenter.Planning.BacklogActivity do
       source_attribute :backlog_item_id
     end
 
+    # B-78: comments written on the same ticket after this row.
+    has_many :later_comments, __MODULE__ do
+      source_attribute :backlog_item_id
+      destination_attribute :backlog_item_id
+      filter expr(action == :commented and inserted_at > parent(inserted_at))
+    end
+
     # Who wrote the row. Nullable — system/importer writes have no actor.
     belongs_to :actor, OpsCenter.Accounts.User do
       define_attribute? false
@@ -176,6 +196,9 @@ defmodule OpsCenter.Planning.BacklogActivity do
   end
 
   aggregates do
+    first :item_number, :backlog_item, :number
+    first :item_title, :backlog_item, :title
+
     # The readable form of `actor_id`: a raw UUID answers "was there an actor",
     # never "whose note is this". `authorize? false` deliberately — the User
     # read policy lets a `mission_user` read only THEMSELVES, so an authorized

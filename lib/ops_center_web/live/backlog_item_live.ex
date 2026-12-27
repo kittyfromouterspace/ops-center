@@ -9,9 +9,14 @@ defmodule OpsCenterWeb.BacklogItemLive do
 
   import OpsCenterWeb.Live.AuthHelpers, only: [require_infrastructure_access: 1, admin?: 1]
 
+  alias OpsCenter.Accounts.User
+  alias OpsCenter.Ash.SafeRead
   alias OpsCenter.Planning.BacklogActivity
   alias OpsCenter.Planning.BacklogItem
+  alias OpsCenter.Planning.Validations.AskablePerson
   alias OpsCenterWeb.ErrorMessage
+
+  require Ash.Query
 
   @impl true
   def mount(%{"number" => number}, _session, socket) do
@@ -23,6 +28,11 @@ defmodule OpsCenterWeb.BacklogItemLive do
         {:ok,
          socket
          |> assign(page_title: number, number: number, editing: false, action_error: nil)
+         |> assign(
+           people: people(socket.assigns.current_user),
+           comment_error: nil,
+           comment_form: comment_form()
+         )
          |> load_item()}
     end
   end
@@ -84,6 +94,30 @@ defmodule OpsCenterWeb.BacklogItemLive do
         &BacklogItem.supersede(socket.assigns.item, %{superseded_by: target}, actor: &1),
         "#{socket.assigns.number} is superseded by #{target}."
       )
+    end)
+  end
+
+  # B-78: keeps the typed text on the server, so a refusal does not lose it
+  # and a save can empty the field.
+  def handle_event("comment_changed", %{"comment" => params}, socket) do
+    {:noreply, assign(socket, comment_error: nil, comment_form: comment_form(params))}
+  end
+
+  def handle_event("comment", %{"comment" => params}, socket) do
+    admin_guard(socket, fn ->
+      attrs = %{comment: params["text"], ask_user_id: blank_to_nil(params["ask_user_id"])}
+
+      case BacklogItem.comment_from_page(socket.assigns.item, attrs, actor: socket.assigns.current_user) do
+        {:ok, _} ->
+          {:noreply, socket |> assign(comment_error: nil, comment_form: comment_form()) |> load_item()}
+
+        {:error, error} ->
+          {:noreply,
+           assign(socket,
+             comment_error: ErrorMessage.message(error),
+             comment_form: comment_form(params)
+           )}
+      end
     end)
   end
 
@@ -230,14 +264,52 @@ defmodule OpsCenterWeb.BacklogItemLive do
         </div>
       </div>
 
-      <div :if={@activities != []} class="cyber-card p-4">
+      <%!-- B-78: comment, and optionally ask one person --%>
+      <div :if={admin?(@current_user) and !@editing} id="ticket-comment" class="cyber-card p-4 mb-4">
+        <h3 class="font-bold text-sm mb-2">Comment</h3>
+        <.form
+          for={@comment_form}
+          id="ticket-comment-form"
+          phx-change="comment_changed"
+          phx-submit="comment"
+        >
+          <.input
+            field={@comment_form[:text]}
+            type="textarea"
+            label="Your comment"
+            rows="4"
+            maxlength="10000"
+            phx-debounce="300"
+            required
+          />
+          <.input
+            :if={@people != []}
+            field={@comment_form[:ask_user_id]}
+            type="select"
+            label="Ask for an answer (optional)"
+            prompt="Nobody"
+            options={@people}
+          />
+          <p :if={@comment_error} id="ticket-comment-error" class="text-error text-sm mb-2">
+            {@comment_error}
+          </p>
+          <p class="text-xs text-base-content/70 mb-3">
+            Everyone who can see tickets can read this, agents included{if @item.external_key,
+              do: ", and it is copied to #{@item.external_key}"}. Don't write passwords or private matters here.
+          </p>
+          <.button type="submit" size="sm">Add comment</.button>
+        </.form>
+      </div>
+
+      <div :if={@activities != []} id="ticket-activity" class="cyber-card p-4">
         <h3 class="font-bold text-xs uppercase tracking-wider text-base-content/50 mb-3">Activity</h3>
         <ul class="flex flex-col gap-1">
           <li :for={a <- @activities} class="text-xs text-base-content/70 flex gap-2">
             <span class="badge badge-xs">{a.action}</span>
             <span class="text-base-content/40 font-mono">{format_dt(a.inserted_at)}</span>
             <span class="text-base-content/50">{actor_label(a)}</span>
-            <span>{a.summary}</span>
+            <span :if={asked = @asked[a.metadata["asked_user_id"]]} class="font-bold">asked {asked}</span>
+            <span class="whitespace-pre-wrap break-words min-w-0">{a.summary}</span>
           </li>
         </ul>
       </div>
@@ -253,10 +325,39 @@ defmodule OpsCenterWeb.BacklogItemLive do
     case BacklogItem.by_number(socket.assigns.number, actor: actor, load: [:projects]) do
       {:ok, item} ->
         activities = safe(BacklogActivity.for_item(item.id, actor: actor, load: [:actor_email]))
-        assign(socket, item: item, activities: activities)
+        assign(socket, item: item, activities: activities, asked: asked(activities, actor))
 
       _ ->
-        assign(socket, item: nil, activities: [])
+        assign(socket, item: nil, activities: [], asked: %{})
+    end
+  end
+
+  defp comment_form(params \\ %{}), do: to_form(params, as: :comment)
+
+  # Who this user can ask, as select options. Only admins get the form.
+  defp people(user) do
+    if admin?(user),
+      do:
+        user
+        |> AskablePerson.query()
+        |> SafeRead.read(actor: user)
+        |> safe()
+        |> Enum.map(&{to_string(&1.email), &1.id}),
+      else: []
+  end
+
+  # The email of everyone asked on this ticket, by user id.
+  defp asked(activities, actor) do
+    case for %{metadata: %{"asked_user_id" => id}} <- activities, uniq: true, do: id do
+      [] ->
+        %{}
+
+      ids ->
+        User
+        |> Ash.Query.filter(id in ^ids)
+        |> SafeRead.read(actor: actor)
+        |> safe()
+        |> Map.new(&{&1.id, &1.email})
     end
   end
 

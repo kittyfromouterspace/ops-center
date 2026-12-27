@@ -292,6 +292,12 @@ defmodule OpsCenterWeb.MissionControlLive do
 
     [
       %{
+        id: "questions",
+        label: "Questions for you",
+        count: c.questions,
+        href: "/backlog#waiting-for-you"
+      },
+      %{
         id: "approvals",
         label: "Approvals waiting",
         count: c.approvals,

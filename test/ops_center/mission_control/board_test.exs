@@ -140,7 +140,8 @@ defmodule OpsCenter.MissionControl.BoardTest do
              situations: 1,
              findings: 1,
              expiring_acks: 1,
-             incidents: 1
+             incidents: 1,
+             questions: 0
            }
 
     assert ny.count == 6
