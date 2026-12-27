@@ -133,6 +133,25 @@ UTC on hover.
   approval.
 - Relative time: 72 hours renders as "3 days ago".
 
+## Step 2 as built (2026-12-27)
+
+- Drift: 8 columns (Mission, Server, Desired, Running, Health, Swap, Last
+  seen, Actions); build, resources, reconciler decision, placement and state
+  in a `<details>` row detail; filters `drift` (default), `paused`, `all` as
+  `?filter=`; Last seen uses `<.time format={:relative}>` (day rollover).
+- Platform health at `/platform` (fleet operators, Infrastructure section):
+  Fusebox peers, search index, Meili base snapshots, cron edge rules, cron
+  file vs DB. The Databases panel is dropped. Drift keeps the converger
+  divergence and the overlay warning.
+- Audit lists operator actions (Drift dispatches, cron/process overrides,
+  renames: when, who, action, target, reason, result) above the approved
+  actions; `?filter=failed` shows only failures of either kind.
+- Incidents honours `?filter=unreviewed`.
+- Not in this step: `?filter=ack-expiring` on Alerts and the Agent findings
+  link. The findings count is ops-agent backlog tickets, not log findings, so
+  its link target needs its own small fix; both links open their page
+  unfiltered until then.
+
 ## Decisions for the owner
 
 1. Situation detail: anchors on Alerts › Situations (recommended) or a
