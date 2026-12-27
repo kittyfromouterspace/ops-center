@@ -120,20 +120,18 @@ defmodule OpsCenterWeb.AuthController do
   # before, every failure read "Incorrect email or password" on /sign-in.
   def failure(conn, {:password, :reset}, reason) do
     token = get_in(conn.params, ["user", "reset_token"])
+    log_auth_event(nil, "login_failed", conn)
 
-    if AuthPageController.link_valid?(token, :password_reset) do
-      log_auth_event(nil, "login_failed", conn)
+    {message, to} =
+      if AuthPageController.link_valid?(token, :password_reset) do
+        password_problem(reason, token)
+      else
+        {@dead_link, ~p"/reset"}
+      end
 
-      conn
-      |> put_flash(:error, password_problem(reason))
-      |> redirect(to: ~p"/password-reset/#{token}")
-    else
-      log_auth_event(nil, "login_failed", conn)
-
-      conn
-      |> put_flash(:error, @dead_link)
-      |> redirect(to: ~p"/reset")
-    end
+    conn
+    |> put_flash(:error, message)
+    |> redirect(to: to)
   end
 
   def failure(conn, {:magic_link, :sign_in}, _reason) do
@@ -178,17 +176,28 @@ defmodule OpsCenterWeb.AuthController do
     |> redirect(to: ~p"/sign-in")
   end
 
-  # Which of the two rules the chosen password broke. The fields come from the
-  # action's own errors, so this follows the rules in `User`.
-  defp password_problem(reason) do
+  # What a reset with a working link was refused for, and where the person
+  # can act on it: a password that breaks a rule goes back to the form. The
+  # fields come from the action's own errors, so this follows `User`.
+  defp password_problem(reason, token) do
     fields = error_fields(reason)
+    form = ~p"/password-reset/#{token}"
 
     cond do
+      # B-5399: a deactivated account gets no new password, whatever is typed.
+      :status in fields ->
+        {"This account is deactivated. Ask an admin to reactivate it.", ~p"/sign-in"}
+
       # A password the action refuses also fails the comparison, so ask
       # about the password itself first.
-      :password in fields -> "The password needs at least 8 characters."
-      :password_confirmation in fields -> "The two passwords are not the same."
-      true -> "The password could not be saved. Try again."
+      :password in fields ->
+        {"The password needs at least 8 characters.", form}
+
+      :password_confirmation in fields ->
+        {"The two passwords are not the same.", form}
+
+      true ->
+        {"The password could not be saved. Ask for a new link.", ~p"/reset"}
     end
   end
 
