@@ -53,7 +53,7 @@ defmodule OpsCenterWeb.PlatformHealthLive do
     />
 
     <div class="mb-4 flex items-center gap-2">
-      <button class="btn btn-sm btn-outline" phx-click="refresh">Refresh</button>
+      <.button phx-click="refresh" variant="secondary" size="sm">Refresh</.button>
       <.link navigate={~p"/drift"} class="link text-sm">Version drift is on Drift</.link>
     </div>
 

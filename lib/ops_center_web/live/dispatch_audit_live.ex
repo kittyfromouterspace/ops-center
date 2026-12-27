@@ -18,7 +18,6 @@ defmodule OpsCenterWeb.DispatchAuditLive do
   alias OpsCenter.Domain.AgentActionProposal
   alias OpsCenter.Domain.OperatorAction
 
-
   @impl true
   def mount(_params, _session, socket) do
     {:ok,
@@ -110,44 +109,34 @@ defmodule OpsCenterWeb.DispatchAuditLive do
         }
       />
       <div :if={@operator_actions != []} class="overflow-x-auto mb-8">
-        <table id="operator-actions-table" class="table table-zebra table-sm">
-          <thead>
-            <tr>
-              <th>When</th>
-              <th>Who</th>
-              <th>Action</th>
-              <th>Target</th>
-              <th>Reason</th>
-              <th>Result</th>
-            </tr>
-          </thead>
-          <tbody>
-            <tr :for={a <- @operator_actions} id={"operator-action-#{a.id}"}>
-              <td class="whitespace-nowrap"><.time at={a.executed_at} format={:relative} /></td>
-              <td class="text-xs">{a.actor_email || "—"}</td>
-              <td>{action_label(a.action_type)}</td>
-              <td class="text-xs font-mono">
-                {a.project && a.project.slug}{if a.server, do: " on #{a.server.name}"}
-                <span :if={a.target_version} class="opacity-60">({String.slice(
-                  a.target_version,
-                  0,
-                  12
-                )})</span>
-              </td>
-              <td class="text-xs max-w-xs">{a.reason || "—"}</td>
-              <td class="text-xs">
-                <.status_badge status={outcome_status(a.outcome)} label={outcome_label(a.outcome)} />
-                <span
-                  :if={a.outcome_reason}
-                  class="block opacity-70 max-w-xs truncate"
-                  title={a.outcome_reason}
-                >
-                  {a.outcome_reason}
-                </span>
-              </td>
-            </tr>
-          </tbody>
-        </table>
+        <.table
+          id="operator-actions"
+          rows={@operator_actions}
+          row_id={fn a -> "operator-action-#{a.id}" end}
+        >
+          <:col :let={a} label="When"><.time at={a.executed_at} format={:relative} /></:col>
+          <:col :let={a} label="Who">{a.actor_email || "—"}</:col>
+          <:col :let={a} label="Action">{action_label(a.action_type)}</:col>
+          <:col :let={a} label="Target">
+            <span class="font-mono">
+              {a.project && a.project.slug}{if a.server, do: " on #{a.server.name}"}
+            </span>
+            <span :if={a.target_version} class="opacity-60">
+              ({String.slice(a.target_version, 0, 12)})
+            </span>
+          </:col>
+          <:col :let={a} label="Reason">{a.reason || "—"}</:col>
+          <:col :let={a} label="Result">
+            <.status_badge status={outcome_status(a.outcome)} label={outcome_label(a.outcome)} />
+            <span
+              :if={a.outcome_reason}
+              class="block opacity-70 max-w-xs truncate"
+              title={a.outcome_reason}
+            >
+              {a.outcome_reason}
+            </span>
+          </:col>
+        </.table>
       </div>
 
       <h2 class="text-lg font-bold mb-2">Approved actions</h2>
