@@ -15,8 +15,11 @@ defmodule OpsCenter.Planning.BacklogClaimTest do
     id: "11111111-1111-1111-1111-111111111111",
     email: "admin@example.org"
   }
+  # B-5423: the ops agent's key is a mission user flagged agent_principal; that
+  # flag is what lets it reach tickets with no mission.
   @agent_key %{
     platform_role: :mission_user,
+    agent_principal: true,
     id: "22222222-2222-2222-2222-222222222222",
     email: "ops-agent@example.org"
   }
