@@ -69,7 +69,7 @@ defmodule OpsCenter.Domain.Project do
                            network_id release_cookie config composition mission_group
                            agent_query_enabled provisioned provisioned_at provisioning_error vm_ip release_module
                            release_name backend_release_name project_type port playbook stack
-                           repo branch)a
+                           repo branch ticket_owner_id)a
 
   # B-4846: `sensitive?` only affects inspect; these hide the values from
   # non-admin readers (internal reads run with authorize?: false).
@@ -267,6 +267,13 @@ defmodule OpsCenter.Domain.Project do
     # no SyncIntentAfterProject (no config hash recompute, no reconcile, no
     # restart) and none of :update's other after-actions. The :update
     # policies apply: a platform admin or an owner/admin member.
+    # B-5423: the default assignee of tickets sent to this mission. Admin only
+    # (`ticket_owner_id` is an operator-only field). Set it through
+    # `OpsCenter.Planning.TicketOwner.set/3`, which checks the user.
+    update :set_ticket_owner do
+      accept [:ticket_owner_id]
+    end
+
     update :rename do
       require_atomic? false
       accept [:name]
@@ -441,6 +448,15 @@ defmodule OpsCenter.Domain.Project do
       public? true
 
       description "On a test project: the APP_ENV name it runs as (default \"staging\"). Lowercase, max 32."
+    end
+
+    # B-5423: the user tickets sent to this mission go to by default. A column
+    # and not a `config` key: config is exported to the guest and hashed. A
+    # user id only, no foreign key; an owner who is gone or inactive is skipped.
+    attribute :ticket_owner_id, :uuid do
+      public? true
+
+      description "User id of the mission's ticket owner: the default assignee of tickets sent to it."
     end
 
     attribute :mission_group, :string do

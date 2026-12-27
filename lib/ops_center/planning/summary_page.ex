@@ -108,6 +108,13 @@ defmodule OpsCenter.Planning.SummaryPage do
       # rather than per-action: they are two small scalars, nil for non-soaking
       # tickets, and a description naming a field the payload omits is the B-799
       # shape the §3.9 tool contract exists to prevent.
+      # B-5424: who asked, who is asked to do it, and where that stands. The
+      # people are labels resolved at read time; only ids are stored.
+      "requester" => label(item.requester_email),
+      "assignee" => label(item.assignee_email),
+      "assignee_agent" => item.assignee_agent,
+      "assignment_state" => item.assignment_state && to_string(item.assignment_state),
+      "needs_triage" => item.needs_triage,
       "soak_until" => iso(item.soak_until),
       "soak_rule" => item.soak_rule,
       # How much prose a get_backlog_item would cost, so the caller can decide.
@@ -120,6 +127,10 @@ defmodule OpsCenter.Planning.SummaryPage do
   defp loaded(%Ash.NotLoaded{}, fallback), do: fallback
   defp loaded(nil, fallback), do: fallback
   defp loaded(value, _fallback), do: value
+
+  defp label(%Ash.NotLoaded{}), do: nil
+  defp label(nil), do: nil
+  defp label(email), do: to_string(email)
 
   defp iso(nil), do: nil
   defp iso(%DateTime{} = dt), do: DateTime.to_iso8601(dt)

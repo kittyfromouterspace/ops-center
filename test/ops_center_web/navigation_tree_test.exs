@@ -26,7 +26,7 @@ defmodule OpsCenterWeb.NavigationTreeTest do
   describe "the tree" do
     test "an admin sees every section in order" do
       assert tree(%{platform_role: :admin}) == [
-               {nil, ["/", "/activity", "/approvals", "/incidents", "/backlog", "/documents"]},
+               {nil, ["/", "/activity", "/approvals", "/inbox", "/incidents", "/backlog", "/documents"]},
                {"Delivery", ["/deployments", "/drift", "/slo-attainment"]},
                {"Infrastructure",
                 [
@@ -58,6 +58,7 @@ defmodule OpsCenterWeb.NavigationTreeTest do
 
     test "a mission user sees personal entries only" do
       assert tree(%{platform_role: :mission_user}) == [
+               {nil, ["/inbox"]},
                {"Personal", ["/notifications", "/security"]}
              ]
     end

@@ -4,15 +4,23 @@ defmodule OpsCenterWeb.BacklogItemLive do
   activity trail. Admins get an edit form (title/scores/family/body/projects)
   and the lifecycle actions (ship/defer/reopen/supersede) from B-288. Non-admins
   read only — the Ash policy enforces it; the UI hides the controls.
+
+  B-5425: the page opens for anyone who can read the ticket (the read policy
+  of B-5423 is the guard; a ticket the user may not read is "not found"), so
+  an Inbox row leads somewhere for a mission user too. It shows who asked and
+  who is on it; an admin, the requester and the assignee can change the
+  assignee, and the requester can comment.
   """
   use OpsCenterWeb, :live_view
 
-  import OpsCenterWeb.Live.AuthHelpers, only: [require_infrastructure_access: 1, admin?: 1]
+  import OpsCenterWeb.InboxComponents, only: [state_label: 1]
+  import OpsCenterWeb.Live.AuthHelpers, only: [admin?: 1]
 
   alias OpsCenter.Accounts.User
   alias OpsCenter.Ash.SafeRead
   alias OpsCenter.Planning.BacklogActivity
   alias OpsCenter.Planning.BacklogItem
+  alias OpsCenter.Planning.Inbox
   alias OpsCenter.Planning.Validations.AskablePerson
   alias OpsCenterWeb.ErrorMessage
 
@@ -20,21 +28,23 @@ defmodule OpsCenterWeb.BacklogItemLive do
 
   @impl true
   def mount(%{"number" => number}, _session, socket) do
-    case require_infrastructure_access(socket) do
-      {:error, socket} ->
-        {:ok, socket}
+    user = socket.assigns.current_user
 
-      :ok ->
-        {:ok,
-         socket
-         |> assign(page_title: number, number: number, editing: false, action_error: nil)
-         |> assign(
-           people: people(socket.assigns.current_user),
-           comment_error: nil,
-           comment_form: comment_form()
+    {:ok,
+     socket
+     |> assign(page_title: number, number: number, editing: false, action_error: nil)
+     |> assign(
+       people: people(user),
+       comment_error: nil,
+       comment_form: comment_form(),
+       # The Backlog list is for fleet operators; anyone else came from the Inbox.
+       back:
+         if(can?(user, :fleet),
+           do: {"/backlog", "Back to backlog"},
+           else: {"/inbox", "Back to inbox"}
          )
-         |> load_item()}
-    end
+     )
+     |> load_item()}
   end
 
   @impl true
@@ -103,9 +113,32 @@ defmodule OpsCenterWeb.BacklogItemLive do
     {:noreply, assign(socket, comment_error: nil, comment_form: comment_form(params))}
   end
 
+  # B-5425: an admin, the requester or the assignee changes the assignee.
+  def handle_event("assign", %{"assign" => %{"to" => to}}, socket) do
+    guard(socket, socket.assigns.can_assign, fn ->
+      run(
+        socket,
+        &BacklogItem.assign(socket.assigns.item, to, %{}, actor: &1),
+        "#{socket.assigns.number} is assigned to #{to}."
+      )
+    end)
+  end
+
+  def handle_event("unassign", _params, socket) do
+    guard(socket, socket.assigns.can_assign, fn ->
+      run(
+        socket,
+        &BacklogItem.unassign(socket.assigns.item, %{}, actor: &1),
+        "#{socket.assigns.number} is assigned to nobody."
+      )
+    end)
+  end
+
   def handle_event("comment", %{"comment" => params}, socket) do
-    admin_guard(socket, fn ->
-      attrs = %{comment: params["text"], ask_user_id: blank_to_nil(params["ask_user_id"])}
+    guard(socket, socket.assigns.can_comment, fn ->
+      # Asking a named person is for admins; the requester only comments.
+      ask = if admin?(socket.assigns.current_user), do: blank_to_nil(params["ask_user_id"])
+      attrs = %{comment: params["text"], ask_user_id: ask}
 
       case BacklogItem.comment_from_page(socket.assigns.item, attrs, actor: socket.assigns.current_user) do
         {:ok, _} ->
@@ -128,7 +161,7 @@ defmodule OpsCenterWeb.BacklogItemLive do
 
     <div :if={@item == nil} class="cyber-card p-8 text-center">
       <p class="text-base-content/40">{@number} not found</p>
-      <.link navigate={~p"/backlog"} class="btn btn-sm btn-outline mt-4">Back to backlog</.link>
+      <.link navigate={elem(@back, 0)} class="btn btn-sm btn-outline mt-4">{elem(@back, 1)}</.link>
     </div>
 
     <div :if={@item != nil}>
@@ -139,7 +172,7 @@ defmodule OpsCenterWeb.BacklogItemLive do
         </span>
         <span :if={@item.family} class="badge badge-sm badge-outline">{@item.family}</span>
         <span :for={p <- @item.projects} class="badge badge-sm badge-primary">{p.slug}</span>
-        <.link navigate={~p"/backlog"} class="btn btn-xs btn-ghost ml-auto">Back</.link>
+        <.link navigate={elem(@back, 0)} class="btn btn-xs btn-ghost ml-auto">Back</.link>
       </div>
 
       <h2 class="text-lg font-bold mb-1">{@item.title}</h2>
@@ -151,6 +184,45 @@ defmodule OpsCenterWeb.BacklogItemLive do
       </p>
 
       <p :if={@action_error} class="text-error text-xs mb-3">{@action_error}</p>
+
+      <%!-- B-5425: who asked, who is asked to do it --%>
+      <div id="ticket-people" class="cyber-card p-4 mb-4 text-sm">
+        <dl class="grid grid-cols-[auto_1fr] gap-x-4 gap-y-1">
+          <dt class="text-base-content/70">Requested by</dt>
+          <dd>{@item.requester_email || "—"}</dd>
+          <dt class="text-base-content/70">Assigned to</dt>
+          <dd>
+            {@item.assignee_email || "Nobody"}
+            <span :if={@item.assignee_agent}>/ {@item.assignee_agent}</span>
+          </dd>
+          <dt class="text-base-content/70">State</dt>
+          <dd>
+            {state_label(@item.assignment_state)}
+            <.status_badge :if={@item.needs_triage} status={:warning} label="Needs triage" />
+          </dd>
+        </dl>
+        <div :if={@can_assign} class="flex flex-wrap items-end gap-2 mt-3">
+          <form id="ticket-assign-form" phx-submit="assign" class="flex flex-wrap items-end gap-2">
+            <label class="text-xs">
+              Assign to
+              <select name="assign[to]" required class="select select-sm select-bordered">
+                <option value="">Choose a person</option>
+                <option :for={label <- @assign_people} value={label}>{label}</option>
+              </select>
+            </label>
+            <.button type="submit" size="sm">Assign</.button>
+          </form>
+          <.button
+            :if={@item.assignee_id}
+            id="ticket-unassign"
+            size="sm"
+            variant="ghost"
+            phx-click="unassign"
+          >
+            Clear the assignment
+          </.button>
+        </div>
+      </div>
 
       <%!-- Admin edit form --%>
       <div :if={@editing and admin?(@current_user)} class="cyber-card p-4 mb-4">
@@ -265,7 +337,7 @@ defmodule OpsCenterWeb.BacklogItemLive do
       </div>
 
       <%!-- B-78: comment, and optionally ask one person --%>
-      <div :if={admin?(@current_user) and !@editing} id="ticket-comment" class="cyber-card p-4 mb-4">
+      <div :if={@can_comment and !@editing} id="ticket-comment" class="cyber-card p-4 mb-4">
         <h3 class="font-bold text-sm mb-2">Comment</h3>
         <.form
           for={@comment_form}
@@ -325,12 +397,32 @@ defmodule OpsCenterWeb.BacklogItemLive do
     case BacklogItem.by_number(socket.assigns.number, actor: actor, load: [:projects]) do
       {:ok, item} ->
         activities = safe(BacklogActivity.for_item(item.id, actor: actor, load: [:actor_email]))
-        assign(socket, item: item, activities: activities, asked: asked(activities, actor))
+        can_assign = admin?(actor) or actor.id in [item.requester_id, item.assignee_id]
+
+        assign(socket,
+          item: item,
+          activities: activities,
+          asked: asked(activities, actor),
+          can_assign: can_assign,
+          can_comment: admin?(actor) or actor.id == item.requester_id,
+          assign_people: if(can_assign, do: Inbox.candidates(item, actor), else: [])
+        )
 
       _ ->
-        assign(socket, item: nil, activities: [], asked: %{})
+        assign(socket,
+          item: nil,
+          activities: [],
+          asked: %{},
+          can_assign: false,
+          can_comment: false,
+          assign_people: []
+        )
     end
   end
+
+  defp guard(_socket, true, fun) when is_function(fun, 0), do: fun.()
+
+  defp guard(socket, _allowed, _fun), do: {:noreply, put_flash(socket, :error, "You cannot change this ticket.")}
 
   defp comment_form(params \\ %{}), do: to_form(params, as: :comment)
 

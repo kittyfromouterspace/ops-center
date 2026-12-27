@@ -72,8 +72,8 @@ defmodule OpsCenter.MissionControl.Board do
   alias OpsCenter.Jobs.FindingJanitor
   alias OpsCenter.Maintenance.IncidentLink
   alias OpsCenter.MissionControl.FleetMap
-  alias OpsCenter.Planning.BacklogActivity
   alias OpsCenter.Planning.BacklogItem
+  alias OpsCenter.Planning.Inbox
 
   require Ash.Query
 
@@ -92,6 +92,7 @@ defmodule OpsCenter.MissionControl.Board do
 
     situations = read(Situation, actor, action: :open)
     ids = Enum.map(situations, & &1.id)
+    waiting = Inbox.waiting(actor)
 
     Map.merge(
       %{
@@ -129,7 +130,10 @@ defmodule OpsCenter.MissionControl.Board do
           |> Ash.Query.filter(acknowledged_until <= ^expiring)
           |> read(actor),
         incidents: read(Incident, actor, action: :unreviewed),
-        questions: read(BacklogActivity, actor, action: :waiting_for_me),
+        # B-5425: both lists from the one module the Inbox page reads, so the
+        # counts here and there agree.
+        questions: waiting.questions,
+        assigned: Enum.filter(waiting.assigned, &(&1.assignment_state == :pending)),
         intents: read(ProjectIntent, actor),
         down_alerts:
           Alert
@@ -527,7 +531,12 @@ defmodule OpsCenter.MissionControl.Board do
       questions:
         raw
         |> Map.get(:questions, [])
-        |> Enum.map(&%{number: &1.item_number, title: &1.item_title, asked_at: &1.inserted_at})
+        |> Enum.map(&%{number: &1.item_number, title: &1.item_title, asked_at: &1.inserted_at}),
+      # B-5425: tickets assigned to the viewer and not answered yet.
+      assigned:
+        raw
+        |> Map.get(:assigned, [])
+        |> Enum.map(&%{number: &1.number, title: &1.title, assigned_at: &1.assigned_at})
     }
 
     count = sections |> Map.values() |> Enum.map(&length/1) |> Enum.sum()

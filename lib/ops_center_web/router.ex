@@ -213,6 +213,8 @@ defmodule OpsCenterWeb.Router do
       live "/slo-attainment", SloAttainmentLive
       live "/incidents", IncidentsLive
       live "/incidents/:id", IncidentLive
+      # B-5425: what is waiting for the signed-in person; every role.
+      live "/inbox", InboxLive
       live "/backlog", BacklogLive
       live "/backlog/:number", BacklogItemLive
       live "/documents", DocumentsLive

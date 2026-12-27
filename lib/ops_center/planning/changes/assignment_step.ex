@@ -23,21 +23,28 @@ defmodule OpsCenter.Planning.Changes.AssignmentStep do
     actor_id = actor_id(context.actor)
 
     case Keyword.fetch!(opts, :step) do
-      :assign -> assign(changeset, context.actor, actor_id)
+      :assign -> assign(changeset, context.actor, actor_id, opts[:by] || :address)
+      :withdraw -> withdraw(changeset, actor_id)
       :unassign -> unassign(changeset, actor_id)
       :accept -> accept(changeset, actor_id)
       :decline -> decline(changeset, actor_id)
     end
   end
 
-  defp assign(changeset, actor, actor_id) do
+  defp assign(changeset, actor, actor_id, by) do
     changeset
     |> Changeset.before_action(fn changeset ->
       item = changeset.data
 
-      case Assignment.resolve(Changeset.get_argument(changeset, :to), actor, item) do
+      resolved =
+        case by do
+          :id -> Assignment.resolve_id(Changeset.get_argument(changeset, :user_id), item)
+          :address -> Assignment.resolve(Changeset.get_argument(changeset, :to), actor, item)
+        end
+
+      case resolved do
         {:ok, assignee_id} ->
-          agent = blank_to_nil(Changeset.get_argument(changeset, :agent))
+          agent = blank_to_nil(Changeset.get_argument(changeset, :to_agent))
 
           changeset
           |> Changeset.force_change_attributes(%{
@@ -80,6 +87,28 @@ defmodule OpsCenter.Planning.Changes.AssignmentStep do
       })
     end)
     |> log(:unassigned, actor_id, :note)
+  end
+
+  # B-5423: the requester takes the ticket back. It leaves the triage list and
+  # anyone's inbox, and is kept as `deferred`.
+  defp withdraw(changeset, actor_id) do
+    changeset
+    |> Changeset.before_action(fn changeset ->
+      item = changeset.data
+
+      changeset
+      |> Changeset.force_change_attributes(%{
+        status: :deferred,
+        needs_triage: false,
+        assignee_id: nil,
+        assignee_agent: nil,
+        assignment_state: nil,
+        assigned_at: nil,
+        assigned_by_id: nil
+      })
+      |> Changeset.put_context(:assignment_metadata, %{"previous_assignee_id" => item.assignee_id})
+    end)
+    |> log(:withdrawn, actor_id, :reason)
   end
 
   defp accept(changeset, actor_id) do
@@ -129,7 +158,7 @@ defmodule OpsCenter.Planning.Changes.AssignmentStep do
       metadata =
         (changeset.context[:assignment_metadata] || %{})
         |> Map.reject(fn {_key, value} -> is_nil(value) end)
-        |> Map.put("via", "action")
+        |> Map.put("via", via(changeset))
 
       attrs = %{
         backlog_item_id: item.id,
@@ -141,6 +170,14 @@ defmodule OpsCenter.Planning.Changes.AssignmentStep do
 
       with {:ok, _activity} <- BacklogActivity.create(attrs, authorize?: false), do: {:ok, item}
     end)
+  end
+
+  # "action" unless the internal assign says otherwise ("ticket_owner").
+  defp via(changeset) do
+    case changeset.arguments do
+      %{via: via} when is_binary(via) -> via
+      _ -> "action"
+    end
   end
 
   defp blank_to_nil(nil), do: nil

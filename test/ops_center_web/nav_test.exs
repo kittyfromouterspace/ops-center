@@ -44,7 +44,7 @@ defmodule OpsCenterWeb.NavTest do
       project = %{id: "p1", slug: "alpha", name: "Alpha"}
       sections = Nav.sections(%{platform_role: :mission_user}, data(%{projects: [project]}))
 
-      assert hrefs(sections) == ["/missions/alpha", "/notifications", "/security"]
+      assert hrefs(sections) == ["/inbox", "/missions/alpha", "/notifications", "/security"]
     end
 
     test "a plain user sees no admin-only entries" do

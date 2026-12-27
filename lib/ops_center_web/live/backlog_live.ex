@@ -8,14 +8,20 @@ defmodule OpsCenterWeb.BacklogLive do
   """
   use OpsCenterWeb, :live_view
 
+  import OpsCenterWeb.InboxComponents, only: [waiting_for_you: 1]
   import OpsCenterWeb.Live.AuthHelpers, only: [require_infrastructure_access: 1, admin?: 1]
 
   alias OpsCenter.Ash.SafeRead
-  alias OpsCenter.Planning.BacklogActivity
+  alias OpsCenter.Planning.Assignment
   alias OpsCenter.Planning.BacklogItem
   alias OpsCenter.Planning.SeedWorker
+  alias OpsCenterWeb.Live.InboxActions
 
   require Ash.Query
+
+  # B-5425: rows of each kind shown in the "Waiting for you" section here;
+  # the Inbox page shows all of them.
+  @waiting_rows 5
 
   @impl true
   def mount(_params, _session, socket) do
@@ -28,16 +34,9 @@ defmodule OpsCenterWeb.BacklogLive do
          socket
          |> assign(page_title: OpsCenterWeb.Nav.title(:backlog))
          |> assign(filter: "active", query: "", project: "", mission_group: "", show_new: false)
-         |> assign(form_error: nil)
-         |> assign(
-           :waiting,
-           safe(
-             SafeRead.read(BacklogActivity,
-               action: :waiting_for_me,
-               actor: socket.assigns.current_user
-             )
-           )
-         )
+         |> assign(form_error: nil, assignee: "", people: people(), waiting_rows: @waiting_rows)
+         # B-78, B-5425: questions and assignments, from the module the Inbox reads.
+         |> InboxActions.assign_inbox()
          |> load_items()}
     end
   end
@@ -59,8 +58,16 @@ defmodule OpsCenterWeb.BacklogLive do
 
   def handle_event("search", %{"query" => q, "project" => project} = params, socket) do
     mission_group = Map.get(params, "mission_group", socket.assigns.mission_group)
+    assignee = Map.get(params, "assignee", socket.assigns.assignee)
 
-    {:noreply, socket |> assign(query: q, project: project, mission_group: mission_group) |> load_items()}
+    {:noreply,
+     socket
+     |> assign(query: q, project: project, mission_group: mission_group, assignee: assignee)
+     |> load_items()}
+  end
+
+  def handle_event("inbox_" <> _ = event, params, socket) do
+    {:noreply, InboxActions.handle(event, params, socket)}
   end
 
   def handle_event("toggle_new", _params, socket) do
@@ -132,25 +139,14 @@ defmodule OpsCenterWeb.BacklogLive do
       </:actions>
     </.page_header>
 
-    <%!-- B-78: questions to this user, until they reply on the ticket page --%>
-    <section :if={@waiting != []} id="waiting-for-you" class="cyber-card p-4 mb-4">
-      <h2 class="font-bold text-sm mb-2">Waiting for you</h2>
-      <ul class="space-y-2">
-        <li :for={q <- @waiting} id={"question-#{q.id}"}>
-          <.link
-            navigate={"/backlog/#{q.item_number}#ticket-comment"}
-            class="block text-sm hover:text-primary"
-          >
-            <span class="font-mono text-primary">{q.item_number}</span>
-            {q.item_title}
-            <span class="block line-clamp-2 text-base-content/80">{q.summary}</span>
-            <span class="block text-xs text-base-content/70">
-              Asked by {q.actor_email} · <.time at={q.inserted_at} />
-            </span>
-          </.link>
-        </li>
-      </ul>
-    </section>
+    <%!-- B-78, B-5425: questions and assignments; the Inbox page shows all of them --%>
+    <.waiting_for_you
+      waiting={@inbox}
+      limit={@waiting_rows}
+      open={@inbox_open}
+      people={@inbox_people}
+      error={@inbox_error}
+    />
 
     <div class="flex flex-wrap items-center gap-2 mb-4">
       <button
@@ -194,6 +190,18 @@ defmodule OpsCenterWeb.BacklogLive do
           phx-debounce="300"
           class="input input-sm input-bordered w-36"
         />
+        <select
+          name="assignee"
+          aria-label="Assigned to"
+          class="select select-sm select-bordered w-44"
+        >
+          <option value="" selected={@assignee == ""}>Assigned to: anyone</option>
+          <option value="me" selected={@assignee == "me"}>Assigned to: me</option>
+          <option value="none" selected={@assignee == "none"}>Assigned to: nobody</option>
+          <option :for={{label, id} <- @people} value={id} selected={@assignee == id}>
+            {label}
+          </option>
+        </select>
       </form>
 
       <button :if={admin?(@current_user)} class="btn btn-sm btn-primary" phx-click="toggle_new">
@@ -269,11 +277,12 @@ defmodule OpsCenterWeb.BacklogLive do
             <th>Status</th>
             <th>Family</th>
             <th>Projects</th>
+            <th>Assignee</th>
             <th>Title</th>
           </tr>
         </thead>
         <tbody>
-          <tr :for={item <- @items} class="hover">
+          <tr :for={item <- @items} id={"backlog-row-#{item.number}"} class="hover">
             <td>
               <.link navigate={~p"/backlog/#{item.number}"} class="font-mono text-xs text-primary">
                 {item.number}
@@ -284,6 +293,7 @@ defmodule OpsCenterWeb.BacklogLive do
             <td><span class={status_class(item.status)}>{item.status}</span></td>
             <td class="text-xs text-base-content/60">{item.family || "—"}</td>
             <td class="text-xs">{project_slugs(item)}</td>
+            <td class="text-xs">{assignee_label(item)}</td>
             <td class="text-xs">{item.title}</td>
           </tr>
         </tbody>
@@ -305,9 +315,10 @@ defmodule OpsCenterWeb.BacklogLive do
       |> text_filter(q)
       |> project_filter(project)
       |> mission_group_filter(mission_group)
+      |> assignee_filter(socket.assigns.assignee, actor)
       |> Ash.Query.sort(impact: :desc, complexity: :asc, number: :asc)
       |> Ash.Query.limit(300)
-      |> Ash.Query.load(:projects)
+      |> Ash.Query.load([:projects, :assignee_email])
 
     assign(socket, :items, safe(SafeRead.read(query, actor: actor)))
   end
@@ -340,6 +351,35 @@ defmodule OpsCenterWeb.BacklogLive do
   defp mission_group_filter(query, group) do
     Ash.Query.filter(query, exists(projects, mission_group == ^group))
   end
+
+  # B-5425: "me", "none", or a user id from the list of people.
+  defp assignee_filter(query, "me", actor), do: Ash.Query.filter(query, assignee_id == ^actor.id)
+  defp assignee_filter(query, "none", _actor), do: Ash.Query.filter(query, is_nil(assignee_id))
+
+  defp assignee_filter(query, value, _actor) do
+    case Ecto.UUID.cast(value) do
+      {:ok, id} -> Ash.Query.filter(query, assignee_id == ^id)
+      :error -> query
+    end
+  end
+
+  # Everyone a ticket can be assigned to. The page is for fleet operators,
+  # who read every ticket and so every assignee.
+  defp people do
+    # authz: labels for a filter on a staff-only page.
+    Assignment.query()
+    |> SafeRead.read(authorize?: false)
+    |> safe()
+    |> Enum.map(&{to_string(&1.email), &1.id})
+    |> Enum.sort()
+  end
+
+  defp assignee_label(%{assignee_email: nil}), do: "—"
+
+  defp assignee_label(%{assignee_email: email, assignee_agent: agent}) when is_binary(agent) and agent != "",
+    do: "#{email} / #{agent}"
+
+  defp assignee_label(%{assignee_email: email}), do: to_string(email)
 
   defp safe({:ok, rows}), do: rows
   defp safe(_), do: []
