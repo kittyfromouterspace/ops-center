@@ -98,6 +98,25 @@ removes the columns and the indexes.
   upgrading:** a static project that relied on having no start script of its
   own switches from Python's server to nginx on its next build. A
   repository's own `bin/<slug>` is kept as it is.
+- **Mission users read tickets with no mission (B-5423).** This widens the
+  v1.1.46 rule: a mission user now reads a ticket that is linked to none of
+  the missions, as well as tickets of their own missions; tickets linked
+  only to other missions stay hidden. They can claim and release a ticket
+  with no mission, but not mark it implemented, edit, comment on or ship
+  it. Owner decision 2026-12-27.
+- **Drift shows only version drift (B-5404, step 2).** Eight columns, with
+  build, resources, reconciler decision and placement in a row detail, and
+  `?filter=drift` (default), `paused` or `all`. Fusebox peers, the search
+  index, Meilisearch base snapshots and the cron checks moved to the new
+  Platform health page (`/platform`, Infrastructure section); the Databases
+  panel is gone. Audit now lists operator actions (Drift dispatches, cron
+  and process overrides, renames) with who, why and the result, and
+  `?filter=failed` shows only failures. Incidents opens filtered with
+  `?filter=unreviewed`. The Alerts and Agent findings links from Needs you
+  still open their page unfiltered.
+- **Plain messages (B-5402).** The remaining all-caps messages are
+  sentences, and Deployments and Logs say "your missions" to users who see
+  only their own.
 - The Ansible role tests get 180 seconds (B-5410); test suites only.
 
 ## v1.1.46
