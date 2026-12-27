@@ -275,7 +275,7 @@ defmodule OpsCenterWeb.ApprovalsLiveTest do
 
   test "the sidebar links to approvals with a count", %{conn: conn, admin: admin} do
     propose!()
-    {:ok, _view, html} = conn |> log_in_user(admin) |> live(~p"/dispatch-audit")
+    {:ok, _view, html} = conn |> log_in_user(admin) |> live(~p"/audit")
     assert html =~ ~s(href="/approvals")
     assert html =~ ~r/id="nav-approvals-count"[^>]*>\s*1\s*</
   end

@@ -1,6 +1,6 @@
-defmodule OpsCenterWeb.DashboardAlertFiltersTest do
+defmodule OpsCenterWeb.AlertsFiltersTest do
   @moduledoc """
-  B-2316: the /dashboard alert board filters by project and category from the
+  B-2316: the /alerts alert board (was /dashboard) filters by project and category from the
   URL, and every row shows its category and owning project.
   """
   use OpsCenterWeb.ConnCase
@@ -47,24 +47,24 @@ defmodule OpsCenterWeb.DashboardAlertFiltersTest do
     conn: conn,
     project: project
   } do
-    {:ok, _view, html} = live(conn, ~p"/dashboard")
+    {:ok, _view, html} = live(conn, ~p"/alerts")
     assert html =~ "#{project.slug}/quill@2.0.3"
     assert html =~ "server4"
     assert html =~ "dependencies"
   end
 
   test "category from the URL narrows the board", %{conn: conn, project: project} do
-    {:ok, _view, html} = live(conn, ~p"/dashboard?category=capacity")
+    {:ok, _view, html} = live(conn, ~p"/alerts?category=capacity")
     assert html =~ "server4"
     refute html =~ "#{project.slug}/quill@2.0.3"
   end
 
   test "changing the filter form patches the URL", %{conn: conn, project: project} do
-    {:ok, view, _html} = live(conn, ~p"/dashboard")
+    {:ok, view, _html} = live(conn, ~p"/alerts")
 
     view |> form("#alert-filters", %{project: project.slug}) |> render_change()
-    assert_patch(view, "/dashboard?project=#{project.slug}")
+    assert_patch(view, "/alerts?project=#{project.slug}")
     refute render(view) =~ "Active Alerts (2)"
-    assert render(view) =~ "Active Alerts (1)"
+    assert render(view) =~ "Alert board (1)"
   end
 end

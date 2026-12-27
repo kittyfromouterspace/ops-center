@@ -18,7 +18,7 @@ defmodule OpsCenterWeb.IncidentsLive do
       :ok ->
         {:ok,
          socket
-         |> assign(page_title: "Incidents")
+         |> assign(page_title: OpsCenterWeb.Nav.title(:incidents))
          |> assign(:filter, "all")
          |> load_incidents()}
     end
@@ -32,7 +32,10 @@ defmodule OpsCenterWeb.IncidentsLive do
   @impl true
   def render(assigns) do
     ~H"""
-    <.page_header title="Incidents" subtitle="Post-incident reviews // Auto-generated drafts" />
+    <.page_header
+      title={OpsCenterWeb.Nav.title(:incidents)}
+      subtitle="Reviews of past incidents, drafted automatically for you to complete."
+    />
 
     <div class="flex gap-2 mb-4">
       <button

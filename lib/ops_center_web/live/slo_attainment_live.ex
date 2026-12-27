@@ -21,7 +21,11 @@ defmodule OpsCenterWeb.SloAttainmentLive do
         {:ok, socket}
 
       :ok ->
-        {:ok, assign(socket, page_title: "SLO Attainment", sli_data: compute_sli_data())}
+        {:ok,
+         assign(socket,
+           page_title: OpsCenterWeb.Nav.title(:slo_attainment),
+           sli_data: compute_sli_data()
+         )}
     end
   end
 
@@ -33,7 +37,10 @@ defmodule OpsCenterWeb.SloAttainmentLive do
   @impl true
   def render(assigns) do
     ~H"""
-    <.page_header title="SLO Attainment" subtitle="SLI/SLO dashboard // 30-day rolling windows">
+    <.page_header
+      title={OpsCenterWeb.Nav.title(:slo_attainment)}
+      subtitle="How well each service met its targets over the last 30 days."
+    >
       <:actions>
         <button class="btn btn-sm btn-outline" phx-click="refresh">Refresh</button>
       </:actions>

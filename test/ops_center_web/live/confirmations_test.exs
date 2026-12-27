@@ -103,7 +103,7 @@ defmodule OpsCenterWeb.ConfirmationsTest do
   describe "backups" do
     test "running a backup asks first", %{conn: conn} do
       {conn, _} = admin_conn(conn)
-      {:ok, view, _} = live(conn, ~p"/backups")
+      {:ok, view, _} = live(conn, ~p"/databases?tab=backups")
 
       assert confirm_text(view, "#backup-run") =~ "backup"
     end

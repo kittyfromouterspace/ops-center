@@ -132,6 +132,9 @@ defmodule OpsCenterWeb.MissionControlLive do
     >
       <:actions>
         <span class="text-xs font-mono text-base-content/40">// {@total_replicas} replicas</span>
+        <.button id="open-alerts" navigate="/alerts" variant="ghost" size="sm">
+          <.icon name="hero-bell-alert" class="size-4" /> Alerts
+        </.button>
         <button class="btn btn-sm btn-outline tracking-wider" phx-click="refresh">
           REFRESH
         </button>

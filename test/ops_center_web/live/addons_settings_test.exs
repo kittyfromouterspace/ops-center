@@ -139,7 +139,7 @@ defmodule OpsCenterWeb.AddonsSettingsTest do
 
     :ok = Addons.refresh()
 
-    {:ok, view, _} = conn |> log_in_user(admin) |> live(~p"/dispatch-audit")
+    {:ok, view, _} = conn |> log_in_user(admin) |> live(~p"/audit")
     assert has_element?(view, "#nav-addon-agents", "Agents")
     assert has_element?(view, ~s(#nav-addon-agents a[href="/agents/runs"]), "Executions")
   end

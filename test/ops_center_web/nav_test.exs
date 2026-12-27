@@ -52,7 +52,7 @@ defmodule OpsCenterWeb.NavTest do
 
       assert "/settings" in hrefs
       refute "/approvals" in hrefs
-      refute "/dispatch-audit" in hrefs
+      refute "/audit" in hrefs
     end
   end
 

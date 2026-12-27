@@ -16,7 +16,7 @@ defmodule OpsCenterWeb.DispatchAuditLive do
   def mount(_params, _session, socket) do
     {:ok,
      socket
-     |> assign(:page_title, OpsCenterWeb.Nav.title(:dispatch_audit))
+     |> assign(:page_title, OpsCenterWeb.Nav.title(:audit))
      |> assign(:active_tab, :dispatch_audit)
      |> load_dispatches()}
   end
@@ -42,7 +42,7 @@ defmodule OpsCenterWeb.DispatchAuditLive do
     <div class="p-6 max-w-6xl mx-auto">
       <div class="flex items-center justify-between mb-6">
         <div>
-          <h1 class="text-2xl font-bold">{OpsCenterWeb.Nav.title(:dispatch_audit)}</h1>
+          <h1 class="text-2xl font-bold">{OpsCenterWeb.Nav.title(:audit)}</h1>
           <p class="text-sm opacity-70">
             Every approved action that was carried out: what it was, which approval allowed it, who started it and how it ended.
           </p>
