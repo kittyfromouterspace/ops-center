@@ -1,7 +1,13 @@
 # B-5394: mission page, 15 tabs to 5, one Settings
 
-Status: **proposal, waiting for owner review.** Nothing is implemented until
-the tab and section lists below are approved or amended.
+Status: **approved 2026-12-26.** The owner accepted all four recommendations:
+the Overview Work block shows counts with links; environment variables are
+edited in place in Settings; the go-live and add-test forms stay a sub-page;
+the header keeps only the environment badge, status and Pause/Resume.
+
+Sequencing: step (a), the whole-file split, waits until B-5396 (which edits
+`mission_live.ex`) is on main. The failing tests for the five tabs and the
+old `?tab=` redirects come first.
 
 Part of the UI review family (ui-review-2026-12). The owner asked for this
 consolidation (one Settings, no Config/Settings split). Words follow the
