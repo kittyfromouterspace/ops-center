@@ -9,6 +9,7 @@ defmodule OpsCenterWeb.MergedPagesTest do
 
   alias OpsCenter.Domain.LogFinding
   alias OpsCenter.Factory
+  alias OpsCenter.PubSub.Broadcaster
 
   setup %{conn: conn}, do: %{conn: log_in_user(conn, Factory.create!(:admin))}
 
@@ -25,22 +26,59 @@ defmodule OpsCenterWeb.MergedPagesTest do
       assert tab_links(html) == ["/servers", "/servers?tab=vms", "/servers?tab=services"]
     end
 
-    test "the VMs tab lists VMs", %{conn: conn} do
+    test "the VMs tab lists the VMs that send heartbeats", %{conn: conn} do
+      project = Factory.create!(:project, %{name: "Web shop", slug: "web-shop"})
+      server = Factory.create!(:server, %{name: "vm-host-7"})
+      Factory.heartbeat!(project, server, %{vm_name: "web-shop-7", observed_ip: "172.20.1.7"})
+
+      {:ok, view, html} = live(conn, "/servers?tab=vms")
+      assert html =~ "web-shop-7"
+      assert html =~ "vm-host-7"
+      assert html =~ "172.20.1.7"
+      refute has_element?(view, "#vms-empty")
+      assert has_element?(view, ~s(#vms a[href="/missions/web-shop"]))
+    end
+
+    test "the VMs tab does not list the retired vms table", %{conn: conn} do
+      OpsCenter.Domain.Vm
+      |> Ash.Changeset.for_create(:create, %{name: "legacy-vm-7", vm_id: "vm-7", status: :running})
+      |> Ash.create!(authorize?: false)
+
+      {:ok, view, html} = live(conn, "/servers?tab=vms")
+      refute html =~ "legacy-vm-7"
+      assert has_element?(view, "#vms-empty")
+    end
+
+    test "the VMs tab follows heartbeats", %{conn: conn} do
+      {:ok, view, _html} = live(conn, "/servers?tab=vms")
+      assert has_element?(view, "#vms-empty")
+
+      project = Factory.create!(:project)
+      Factory.heartbeat!(project, Factory.create!(:server), %{vm_name: "late-vm-1"})
+      Broadcaster.broadcast(:replicas, %{event: :heartbeat, project_id: project.id})
+      assert render(view) =~ "late-vm-1"
+
+      # Within the pause the next heartbeat waits for the scheduled read.
+      Factory.heartbeat!(project, Factory.create!(:server), %{vm_name: "late-vm-2"})
+      Broadcaster.broadcast(:replicas, %{event: :heartbeat, project_id: project.id})
+      refute render(view) =~ "late-vm-2"
+
+      send(view.pid, :reload_vms)
+      assert render(view) =~ "late-vm-2"
+    end
+
+    test "the server page shows and counts the VMs of that server only", %{conn: conn} do
+      project = Factory.create!(:project)
       server = Factory.create!(:server)
+      Factory.heartbeat!(project, server, %{vm_name: "mine-1"})
+      Factory.heartbeat!(project, Factory.create!(:server), %{vm_name: "theirs-1"})
 
-      {:ok, _vm} =
-        OpsCenter.Domain.Vm
-        |> Ash.Changeset.for_create(:create, %{
-          name: "web-vm-7",
-          vm_id: "vm-7",
-          status: :running,
-          server_id: server.id
-        })
-        |> Ash.create(authorize?: false)
+      {:ok, view, _html} = live(conn, "/servers/#{server.id}")
+      assert view |> element("#server-vm-count") |> render() =~ "1"
 
-      {:ok, _view, html} = live(conn, "/servers?tab=vms")
-      assert html =~ "web-vm-7"
-      assert html =~ ~s(href="/vms/)
+      html = render_click(view, "change_tab", %{"tab" => "vms"})
+      assert html =~ "mine-1"
+      refute html =~ "theirs-1"
     end
 
     test "the Services tab shows the cluster mesh and capacity per server", %{conn: conn} do
