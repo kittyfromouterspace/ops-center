@@ -37,7 +37,7 @@ the slugs given, or that default.
 |---|---|
 | `file_agent_finding` | new optional `project_slugs`; default the platform mission |
 | `propose_optimization_mission` | new optional `project_slugs`; default the platform mission |
-| incident review follow-ups | the follow-up's `repo` when it names a mission, else the platform mission |
+| incident review follow-ups | the platform mission (a follow-up carries incident detail; its `repo` field stays what names the code to change) |
 | weekly scorer calibration | the platform mission |
 
 On an install with no `ops_center` project and no slug given, the filing is
