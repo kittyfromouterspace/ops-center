@@ -46,6 +46,12 @@ defmodule OpsCenterWeb.IncidentLive do
     {:noreply, assign(socket, :draft, draft)}
   end
 
+  # B-5396: "Done editing" keeps the text on this page for Publish. Nothing
+  # is stored here: Publish is what checks the text and records who wrote it.
+  def handle_event("keep_draft", %{"draft" => draft}, socket) do
+    {:noreply, socket |> assign(:draft, draft) |> assign(:editing, false)}
+  end
+
   def handle_event("publish", _params, socket) do
     case require_admin(socket) do
       {:error, socket} ->
@@ -185,6 +191,8 @@ defmodule OpsCenterWeb.IncidentLive do
 
   defp pending_dismissal?(_incident), do: false
 
+  defp draft_changed?(incident, draft), do: (incident.draft_markdown || "") != (draft || "")
+
   defp undismissable?(%Incident{status: :discarded, discarded_reason: reason}),
     do: reason not in Incidents.anchor_excluded_reasons()
 
@@ -253,6 +261,8 @@ defmodule OpsCenterWeb.IncidentLive do
           <div :if={@incident.status == :draft} class="flex gap-2">
             <button
               :if={!@editing}
+              id="draft-edit"
+              type="button"
               class="btn btn-sm btn-outline"
               phx-click="edit"
             >
@@ -260,6 +270,8 @@ defmodule OpsCenterWeb.IncidentLive do
             </button>
             <button
               :if={@editing}
+              id="draft-cancel"
+              type="button"
               class="btn btn-sm btn-ghost"
               phx-click="cancel_edit"
             >
@@ -268,23 +280,49 @@ defmodule OpsCenterWeb.IncidentLive do
           </div>
         </div>
 
-        <div :if={@editing}>
+        <%!-- B-5396: a form with a named field, so the edits reach the page. --%>
+        <.form
+          :if={@editing}
+          for={%{}}
+          id="draft-form"
+          phx-change="update_draft"
+          phx-submit="keep_draft"
+        >
+          <label for="draft-field" class="sr-only">Draft text</label>
           <textarea
+            id="draft-field"
+            name="draft"
             class="textarea textarea-bordered w-full font-mono text-xs h-96 bg-base-200"
-            phx-change="update_draft"
             phx-debounce="300"
-          ><%= @draft %></textarea>
-        </div>
+          >{@draft}</textarea>
+          <div class="flex flex-wrap items-center justify-between gap-3 mt-2">
+            <p class="text-xs text-base-content/60">
+              Your changes stay on this page until you publish. Nothing is stored before that.
+            </p>
+            <.button type="submit" variant="primary" size="sm">Done editing</.button>
+          </div>
+        </.form>
 
         <div :if={!@editing} class="prose prose-sm max-w-none">
-          <pre class="whitespace-pre-wrap text-xs bg-base-200 p-4 rounded-lg overflow-auto max-h-[500px] font-mono text-base-content/80">{@draft || "No draft content"}</pre>
+          <pre
+            id="draft-text"
+            class="whitespace-pre-wrap text-xs bg-base-200 p-4 rounded-lg overflow-auto max-h-[500px] font-mono text-base-content/80"
+          >{if @draft in [nil, ""], do: "No draft content", else: @draft}</pre>
         </div>
+        <p
+          :if={@incident.status == :draft and draft_changed?(@incident, @draft)}
+          id="draft-unpublished"
+          class="text-xs text-warning mt-2"
+        >
+          You changed this draft. Publish to store your changes; leaving the page drops them.
+        </p>
       </div>
 
       <%!-- B-5398: publishing and dismissing are admin actions --%>
       <div :if={@incident.status == :draft and can?(@current_user, :admin)} class="flex gap-3">
         <button
           :if={!pending_dismissal?(@incident)}
+          id="draft-publish"
           class="btn btn-sm btn-success"
           phx-click="publish"
         >

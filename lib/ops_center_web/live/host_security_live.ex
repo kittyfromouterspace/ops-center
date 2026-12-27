@@ -48,14 +48,9 @@ defmodule OpsCenterWeb.HostSecurityLive do
   def handle_params(params, _url, socket) do
     host = params["host"]
 
-    socket =
-      if host do
-        assign(socket, selected_host: host)
-      else
-        assign(socket, selected_host: nil)
-      end
-
-    {:noreply, socket}
+    # B-5396: read the events again, so the list is this server's at once
+    # (it used to wait for the next refresh).
+    {:noreply, socket |> assign(selected_host: host) |> load_events()}
   end
 
   @impl true
@@ -75,15 +70,15 @@ defmodule OpsCenterWeb.HostSecurityLive do
   end
 
   def handle_event("filter_severity", %{"severity" => severity}, socket) do
-    {:noreply, assign(socket, filter_severity: severity)}
+    {:noreply, socket |> assign(filter_severity: severity) |> load_events()}
   end
 
   def handle_event("filter_source", %{"source" => source}, socket) do
-    {:noreply, assign(socket, filter_source: source)}
+    {:noreply, socket |> assign(filter_source: source) |> load_events()}
   end
 
   def handle_event("clear_filters", _params, socket) do
-    {:noreply, assign(socket, filter_severity: "all", filter_source: "all")}
+    {:noreply, socket |> assign(filter_severity: "all", filter_source: "all") |> load_events()}
   end
 
   defp load_events(socket) do
@@ -192,16 +187,8 @@ defmodule OpsCenterWeb.HostSecurityLive do
 
     <div :if={!@selected_host} class="space-y-4">
       <div class="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
-        <.security_section_card
-          title="File Integrity"
-          icon="hero-shield-check"
-          description="FIM baseline status for critical files"
-        />
-        <.security_section_card
-          title="Process Whitelist"
-          icon="hero-list-bullet"
-          description="Allowed binaries and running processes"
-        />
+        <%!-- B-5396: "File Integrity" and "Process Whitelist" cards stood
+             here as fixed text with no data behind them. --%>
         <.security_section_card
           title="Falco Status"
           icon="hero-signal"

@@ -106,6 +106,16 @@ defmodule OpsCenter.Domain.ContainerBinding do
     end
   end
 
+  # B-5396: the name is written into the env file a VM boots from. Hyphens
+  # are allowed because OpsCenter's own names carry a mission's slug
+  # (DEPLOY_KEY_<SLUG>, AGENT_DEPLOY_KEY_<SLUG>).
+  validations do
+    validate match(:env_var_name, ~r/\A[A-Za-z_][A-Za-z0-9_-]*\z/),
+      on: [:create, :update],
+      where: [changing(:env_var_name)],
+      message: "must contain only letters, digits, underscores and hyphens, and start with a letter or an underscore"
+  end
+
   attributes do
     uuid_primary_key :id
 

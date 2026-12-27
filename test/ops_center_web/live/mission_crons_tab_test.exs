@@ -183,7 +183,11 @@ defmodule OpsCenterWeb.MissionCronsTabTest do
         |> form("#cron-form", cron: %{name: "bad", schedule: "often", path: "/api/cron/x"})
         |> render_submit()
 
-      assert html =~ "set_cron refused"
+      # B-5396: one plain line, not Ash's error dump or the MCP tool's name.
+      assert has_element?(view, "#cron-form-error", ~s(Not saved: invalid schedule "often"))
+      refute html =~ "set_cron refused"
+      refute html =~ "Bread Crumbs"
+      refute html =~ "Invalid Error"
       assert has_element?(view, "#cron-form")
       assert cron_named(p, "bad") == nil
     end

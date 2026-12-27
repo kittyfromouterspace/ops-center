@@ -8,6 +8,10 @@ defmodule OpsCenter.Infrastructure.VictoriaLogsDeleteRoleTest do
   """
   use ExUnit.Case, async: true
 
+  # B-5410: ansible-playbook starts slowly on a loaded machine; the default
+  # 60 s made the gate fail on unrelated changes.
+  @moduletag timeout: 180_000
+
   @infra Path.expand("../../infrastructure", __DIR__)
 
   @tag :tmp_dir

@@ -38,6 +38,7 @@ defmodule OpsCenterWeb.ApprovalsLive do
      socket
      |> assign(:page_title, OpsCenterWeb.Nav.title(:approvals))
      |> assign(:active_tab, :approvals)
+     |> assign(:decide_error, nil)
      |> load()}
   end
 
@@ -49,17 +50,23 @@ defmodule OpsCenterWeb.ApprovalsLive do
   @impl true
   def handle_event("decide", %{"proposal_id" => id, "decision" => decision} = params, socket) do
     user = socket.assigns.current_user
-    reason = params["reason"]
+    reason = String.trim(params["reason"] || "")
 
-    result =
-      case decision do
-        "approve" -> Approvals.approve(id, reason, user)
-        "reject" -> Approvals.reject(id, reason, user)
-        "approve_dispatch" -> Approvals.approve_and_dispatch(id, reason, user)
-        _ -> {:error, "unknown decision"}
-      end
+    if reason == "" do
+      # B-5396: said next to the form it belongs to; a flash was easy to miss.
+      error = {id, "Give a reason. It is recorded with the decision."}
+      {:noreply, assign(socket, :decide_error, error)}
+    else
+      result =
+        case decision do
+          "approve" -> Approvals.approve(id, reason, user)
+          "reject" -> Approvals.reject(id, reason, user)
+          "approve_dispatch" -> Approvals.approve_and_dispatch(id, reason, user)
+          _ -> {:error, "unknown decision"}
+        end
 
-    {:noreply, socket |> report(result, done_text(decision)) |> load()}
+      {:noreply, socket |> assign(:decide_error, nil) |> report(result, done_text(decision)) |> load()}
+    end
   end
 
   def handle_event("dispatch", %{"id" => id}, socket) do
@@ -197,8 +204,10 @@ defmodule OpsCenterWeb.ApprovalsLive do
                 type="text"
                 name="reason"
                 placeholder="Reason (required)"
+                aria-label="Reason"
                 class="input input-sm input-bordered flex-1 min-w-48"
                 autocomplete="off"
+                required
               />
               <button type="submit" name="decision" value="approve" class="btn btn-sm btn-success">
                 Approve
@@ -221,6 +230,14 @@ defmodule OpsCenterWeb.ApprovalsLive do
                 Reject
               </button>
             </form>
+            <p
+              :if={match?({id, _} when id == p.id, @decide_error)}
+              id={"proposal-#{p.id}-error"}
+              role="alert"
+              class="text-sm text-error"
+            >
+              {elem(@decide_error, 1)}
+            </p>
           </div>
         </div>
       </section>

@@ -10,6 +10,7 @@ defmodule OpsCenterWeb.MissionConfigEditTest do
   alias OpsCenter.Agent.ProjectWebhook
   alias OpsCenter.Domain.Project
   alias OpsCenter.Factory
+  alias OpsCenter.Infrastructure.FirecrackerManager
 
   test "editing additional domains in Settings persists to the project", %{conn: conn} do
     admin = Factory.create!(:admin)
@@ -145,6 +146,70 @@ defmodule OpsCenterWeb.MissionConfigEditTest do
 
       assert ProjectWebhook.url(project.slug) == nil
     end
+  end
+
+  # B-5396: memory -5, port 99999 and a health path without a slash were
+  # saved. The resource refuses them and the page says which and why.
+  test "impossible sizes, port and health path are refused with the reason", %{conn: conn} do
+    admin = Factory.create!(:admin)
+    project = Factory.create!(:project, %{memory_mb: 512, port: 4000, health_path: "/health"})
+
+    {:ok, view, _html} =
+      conn
+      |> log_in_user(admin)
+      |> live(~p"/missions/#{project.slug}?tab=settings")
+
+    OpsCenterWeb.LiveAwait.await_tab(view, :settings_team)
+    view |> element("button[phx-click=show_edit_config]") |> render_click()
+
+    html =
+      view
+      |> form(~s(form[phx-submit="update_config"]),
+        config: %{
+          "domain" => project.domain,
+          "memory_mb" => "-5",
+          "port" => "99999",
+          "health_path" => "health"
+        }
+      )
+      |> render_submit()
+
+    assert html =~ "Memory must be 1 or more"
+    assert html =~ "Port must be between 1 and 65535"
+    assert html =~ "Health path must start with / and contain no spaces"
+    # The form stays open with nothing saved.
+    assert has_element?(view, ~s(form[phx-submit="update_config"]))
+
+    unchanged = Project.get!(project.id, authorize?: false)
+    assert {unchanged.memory_mb, unchanged.port, unchanged.health_path} == {512, 4000, "/health"}
+  end
+
+  # B-5396 (ticket comment): with no server configured the field was an
+  # empty gap with no explanation.
+  test "the target servers field says so when there is nothing to choose", %{conn: conn} do
+    saved = Application.get_env(:ops_center, FirecrackerManager, [])
+
+    Application.put_env(
+      :ops_center,
+      FirecrackerManager,
+      Keyword.put(saved, :hosts, %{})
+    )
+
+    on_exit(fn ->
+      Application.put_env(:ops_center, FirecrackerManager, saved)
+    end)
+
+    project = Factory.create!(:project)
+
+    {:ok, view, _html} =
+      conn
+      |> log_in_user(Factory.create!(:admin))
+      |> live(~p"/missions/#{project.slug}?tab=settings")
+
+    OpsCenterWeb.LiveAwait.await_tab(view, :settings_team)
+    view |> element("button[phx-click=show_edit_config]") |> render_click()
+
+    assert has_element?(view, "#target-servers-none")
   end
 
   test "config_error_message/1 renders a real Ash error field-qualified (not swallowed)" do

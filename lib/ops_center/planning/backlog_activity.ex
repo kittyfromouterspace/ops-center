@@ -33,7 +33,13 @@ defmodule OpsCenter.Planning.BacklogActivity do
     # B-835: deployed and observing, not yet trusted. Distinct from
     # `:implemented_local` (code on a checkout, owed a DEPLOY) — a soak has
     # already deployed and is waiting on evidence, not on a rollout.
-    :soaking
+    :soaking,
+    # B-5422: assignment. Each row names the other party by user id in
+    # `metadata`; the note or the decline reason is the summary.
+    :assigned,
+    :unassigned,
+    :accepted,
+    :declined
   ]
 
   @doc "The set of recordable activity verbs."

@@ -185,6 +185,8 @@ defmodule OpsCenterWeb.Router do
       on_mount: [
         {OpsCenterWeb.LiveUserAuth, :live_user_required},
         {OpsCenterWeb.LiveUserAuth, :assign_nav_path},
+        # B-5396: the next action removes the previous flash.
+        OpsCenterWeb.FlashReset,
         # B-5106: fresh TOTP before sensitive events.
         OpsCenterWeb.StepUp
       ],
@@ -228,6 +230,7 @@ defmodule OpsCenterWeb.Router do
         {OpsCenterWeb.LiveUserAuth, :live_user_required},
         {OpsCenterWeb.LiveUserAuth, :assign_nav_path},
         {OpsCenterWeb.LiveUserAuth, :live_admin_required},
+        OpsCenterWeb.FlashReset,
         OpsCenterWeb.StepUp
       ],
       layout: {OpsCenterWeb.Layouts, :app} do
