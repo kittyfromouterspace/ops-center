@@ -131,6 +131,7 @@ defmodule OpsCenterWeb.LiveUserAuth do
     |> Phoenix.Component.assign(:sidebar_project_statuses, nav.statuses)
     |> Phoenix.Component.assign(:sidebar_approvals_count, nav.approvals_count)
     |> Phoenix.Component.assign(:sidebar_incidents_count, nav.incidents_count)
+    |> Phoenix.Component.assign(:sidebar_inbox_count, nav.inbox_count)
     |> Phoenix.Component.assign(:sidebar_addons, nav.addons)
   end
 end

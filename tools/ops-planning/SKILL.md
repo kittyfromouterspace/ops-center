@@ -39,6 +39,26 @@ Read (any valid key):
   match count, so you can tell a narrow hit from a truncated flood
 - `list_incidents`, `unreviewed_incidents` — post-incident reviews
 
+Inbox (any valid key; the ticket decides who may do what):
+- `my_inbox` — what is waiting for you: tickets assigned to you (same
+  envelope as `list_backlog`), plus `questions` asked of you on a ticket and
+  `counts`. **Call it at session start with your `agent` name**, then
+  `claim_backlog_item` on what you take: a claim by the assignee accepts
+- `my_sent` — open tickets you requested, with assignee and state. A declined
+  ticket shows here
+- `send_ticket` — send a ticket to a mission you are a member of: `title`,
+  `project` (mission slug), optional `body`, `to` (e-mail or `me`),
+  `to_agent`. The server sets number, scores and status. Without `to` it goes
+  to the mission's ticket owner, or waits for an admin
+- `list_assignees` — who a ticket of a mission can be assigned to
+- `assign_backlog_item` / `unassign_backlog_item` — admin, the requester or
+  the current assignee. Advisory: it never blocks a claim
+- `accept_assignment` / `decline_assignment` — the assignee only; decline
+  needs a `reason`
+- `withdraw_ticket` — the requester, while the ticket still needs triage
+- admin only: `list_unowned_backlog` (declined, or unassigned and needing
+  triage), `triage_backlog_item`, `set_ticket_owner`
+
 Write (admin key only — a `user`/`mission_user` key gets a permission error).
 **All of these take the ticket's `number` (B-NNN), not its UUID:**
 - `create_backlog_item` — file a ticket. **Omit `number`** and the server
@@ -46,7 +66,8 @@ Write (admin key only — a `user`/`mission_user` key gets a permission error).
 - `update_backlog_item` — edit fields
 - `ship_backlog_item` — mark shipped (requires a narrative `summary`)
 - `supersede_backlog_item` — supersede by another (`superseded_by` = B-NNN)
-- `comment_backlog` — append an audit note (read notes back with
+- `comment_backlog` — append an audit note; the requester may also comment
+  on their own ticket (read notes back with
   `get_backlog_item` or `backlog_activity`; a comment nobody can read is worse
   than no comment)
 

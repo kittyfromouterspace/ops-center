@@ -45,6 +45,33 @@ defmodule OpsCenter.Access.Checks do
     def match?(actor, _, _), do: OpsCenter.Access.backlog_staff?(actor)
   end
 
+  defmodule MissionContributor do
+    @moduledoc """
+    B-5423: the actor may send a ticket to the mission the action names. See
+    `OpsCenter.Access.mission_contributor?/2`.
+
+    With no mission named it is true: the action requires one and refuses the
+    call itself, and AshAi builds the tool list with an empty input, so a
+    false here would hide `send_ticket` from the members it is for.
+    """
+    use SimpleCheck
+
+    @impl true
+    def describe(_), do: "actor may send a ticket to the named mission"
+
+    @impl true
+    def match?(actor, %{subject: %Ash.Changeset{} = changeset}, _), do: check(actor, changeset)
+    def match?(actor, %{changeset: %Ash.Changeset{} = changeset}, _), do: check(actor, changeset)
+    def match?(_, _, _), do: false
+
+    defp check(actor, changeset) do
+      case Ash.Changeset.get_argument(changeset, :project) do
+        nil -> true
+        slug -> OpsCenter.Access.mission_contributor?(actor, slug)
+      end
+    end
+  end
+
   defmodule ProjectArgAccess do
     @moduledoc "The action names a `project` the actor may access (an omitted project means every project)."
     use SimpleCheck

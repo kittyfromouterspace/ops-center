@@ -228,6 +228,7 @@ defmodule OpsCenterWeb.Layouts do
       statuses: assigns[:sidebar_project_statuses] || %{},
       approvals_count: assigns[:sidebar_approvals_count] || 0,
       incidents_count: assigns[:sidebar_incidents_count] || 0,
+      inbox_count: assigns[:sidebar_inbox_count] || 0,
       addons: assigns[:sidebar_addons] || []
     })
   end

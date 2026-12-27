@@ -53,6 +53,18 @@ defmodule OpsCenter.Access do
     role(actor) in [:admin, :user] or Map.get(actor || %{}, :agent_principal) == true
   end
 
+  @doc """
+  B-5423: may `actor` send a ticket to mission `slug`? A fleet operator may
+  send to any mission; anyone else needs a membership that is more than
+  viewer.
+  """
+  @spec mission_contributor?(term(), String.t() | nil) :: boolean()
+  def mission_contributor?(actor, slug) when is_binary(slug) do
+    fleet_operator?(actor) or member_of_slug?(actor, slug, [:owner, :admin, :member])
+  end
+
+  def mission_contributor?(_actor, _slug), do: false
+
   @doc "True when `actor` may see project `slug` (a fleet operator, or a member)."
   @spec project_access?(term(), String.t() | nil) :: boolean()
   def project_access?(actor, slug) when is_binary(slug) do
@@ -119,12 +131,12 @@ defmodule OpsCenter.Access do
 
   defp pool_writer?(actor), do: admin?(actor) or Map.get(actor || %{}, :agent_principal) == true
 
-  defp member_of_slug?(actor, slug) do
+  defp member_of_slug?(actor, slug, roles \\ [:owner, :admin, :member, :viewer]) do
     with id when is_binary(id) <- actor_id(actor),
          {:ok, %{id: project_id}} <-
            Project.by_slug(slug, authorize?: false, not_found_error?: false) do
       ProjectMembership
-      |> Ash.Query.filter(user_id == ^id and project_id == ^project_id)
+      |> Ash.Query.filter(user_id == ^id and project_id == ^project_id and role in ^roles)
       |> Ash.exists?(authorize?: false)
     else
       _ -> false

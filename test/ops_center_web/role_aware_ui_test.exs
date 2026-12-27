@@ -85,6 +85,7 @@ defmodule OpsCenterWeb.RoleAwareUiTest do
       user = member!(project, :user)
 
       assert sidebar_hrefs(user) == [
+               "/inbox",
                "/missions/#{project.slug}",
                "/deployments",
                "/logs",

@@ -39,7 +39,9 @@ defmodule OpsCenter.Planning.BacklogActivity do
     :assigned,
     :unassigned,
     :accepted,
-    :declined
+    :declined,
+    # B-5423: the requester took the ticket back before triage.
+    :withdrawn
   ]
 
   @doc "The set of recordable activity verbs."
@@ -130,6 +132,8 @@ defmodule OpsCenter.Planning.BacklogActivity do
       authorize_if OpsCenter.Access.Checks.BacklogStaff
       authorize_if expr(not exists(backlog_item.projects, true))
       authorize_if expr(exists(backlog_item.projects.memberships, user_id == ^actor(:id)))
+      authorize_if expr(backlog_item.requester_id == ^actor(:id))
+      authorize_if expr(backlog_item.assignee_id == ^actor(:id))
     end
 
     policy action_type(:create) do
