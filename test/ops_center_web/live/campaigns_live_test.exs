@@ -34,7 +34,7 @@ defmodule OpsCenterWeb.CampaignsLiveTest do
     project = project()
     campaign = campaign(project)
 
-    {:ok, view, _html} = conn |> log_in_user(Factory.create!(:user)) |> live(~p"/campaigns")
+    {:ok, view, _html} = conn |> log_in_user(Factory.create!(:admin)) |> live(~p"/campaigns")
 
     assert has_element?(view, "#campaigns-index")
     assert has_element?(view, "#campaign-card-#{campaign.slug}")
@@ -57,7 +57,7 @@ defmodule OpsCenterWeb.CampaignsLiveTest do
       })
 
     {:ok, view, _html} =
-      conn |> log_in_user(Factory.create!(:user)) |> live(~p"/campaigns/#{campaign.slug}")
+      conn |> log_in_user(Factory.create!(:admin)) |> live(~p"/campaigns/#{campaign.slug}")
 
     assert has_element?(view, "#campaign-detail")
     assert has_element?(view, "#campaign-timeline")
@@ -84,6 +84,6 @@ defmodule OpsCenterWeb.CampaignsLiveTest do
 
   test "an unknown campaign redirects to the index", %{conn: conn} do
     assert {:error, {:live_redirect, %{to: "/campaigns"}}} =
-             conn |> log_in_user(Factory.create!(:user)) |> live(~p"/campaigns/does-not-exist")
+             conn |> log_in_user(Factory.create!(:admin)) |> live(~p"/campaigns/does-not-exist")
   end
 end

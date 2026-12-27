@@ -130,3 +130,27 @@ pages is theirs.
 1. Actions a role can never run are hidden.
 2. A member-scoped `:user` keeps Deployments and Logs, filtered to their
    missions.
+
+## As built
+
+- `OpsCenterWeb.Can.can?/2` (`:admin`, `:fleet`, `:staff`) drives the
+  sidebar; templates import it. Infrastructure entries need `:fleet`;
+  Secrets, Users and System settings need `:admin`; Deployments and Logs
+  need `:staff`.
+- `/secrets`, `/users` and `/settings` are in `:admin_routes`. Settings
+  checks the role before its fleet API key query.
+- Hidden from those who cannot run them: Run backup; server Drain and Bring
+  online (admin-only in the Ash policy); VM Start, Stop and Restart (admin or
+  a managing member, `Vm.can_restart_vm?/2`); incident Publish, Discard,
+  Undismiss and Unpublish; Mission Control's verdict forms and Approvals
+  links; the campaign verdict form.
+- Campaigns: `Campaigns.list_campaigns(actor: user)` keeps the missions in
+  `Access.accessible_slugs/1`. The index, the campaign page and the
+  `/api/v1/campaigns` endpoints use it; another mission's campaign is not
+  found.
+- `remove_github_app` is step-up guarded.
+- The page-guard messages are plain sentences. The mission page's own
+  "INSUFFICIENT CLEARANCE" texts are left for B-5394 and the B-5402 sweep.
+- Test support: `Factory.create!(:user, %{platform_role: :mission_user})`
+  used to return a plain `:user`, so tests meant for mission users covered
+  `:user`. It now sets the role; the 330 tests that use it still pass.

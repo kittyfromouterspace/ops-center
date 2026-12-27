@@ -79,7 +79,7 @@ defmodule OpsCenterWeb.MissionTabSwitchTest do
     assert {:error, {:live_redirect, %{to: "/missions", flash: %{"error" => denial}}}} =
              conn |> log_in_user(user) |> live(~p"/missions/#{other.slug}")
 
-    assert denial =~ "INSUFFICIENT CLEARANCE"
+    assert denial =~ "You do not have access to that mission."
   end
 
   test "a mission user with membership still opens the workspace", %{conn: conn} do

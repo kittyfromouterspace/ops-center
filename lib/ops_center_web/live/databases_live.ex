@@ -99,7 +99,12 @@ defmodule OpsCenterWeb.DatabasesLive do
 
     <.page_tabs path="/databases" tabs={tabs()} active={@tab} />
 
-    <BackupsTab.tab :if={@tab == :backups} backups={@backups} stats={@backup_stats} />
+    <BackupsTab.tab
+      :if={@tab == :backups}
+      backups={@backups}
+      stats={@backup_stats}
+      can_run={can?(@current_user, :admin)}
+    />
 
     <div :if={@tab == :databases}>
       <div :if={@databases != []} class="flex flex-wrap gap-2 mb-4">

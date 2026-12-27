@@ -15,6 +15,7 @@ defmodule OpsCenterWeb.Nav do
   """
 
   alias OpsCenter.MissionControl
+  alias OpsCenterWeb.Can
   alias OpsCenterWeb.Live.AuthHelpers
 
   require Ash.Query
@@ -129,30 +130,32 @@ defmodule OpsCenterWeb.Nav do
   @doc "The sidebar sections for `user`, given `load/2`'s data."
   @spec sections(map() | nil, data()) :: [map()]
   def sections(user, data) do
-    role = user && Map.get(user, :platform_role)
-    staff? = role != nil and role != :mission_user
-    admin? = role == :admin
+    # B-5398: an entry shows only when its page opens for this user; the
+    # same predicate guards the page (OpsCenterWeb.Can).
+    admin? = Can.can?(user, :admin)
+    fleet? = Can.can?(user, :fleet)
+    staff? = Can.can?(user, :staff)
 
     # B-5397: the tree. "Needs you" work at the top, then missions, then
     # delivery, infrastructure, add-ons, admin and personal pages.
     Enum.reject(
       [
         section(:main, nil, [
-          staff? && item(:dashboard, "hero-command-line", "/"),
+          fleet? && item(:dashboard, "hero-command-line", "/"),
           admin? &&
             Map.put(
               item(:approvals, "hero-hand-raised", "/approvals"),
               :badge,
               data.approvals_count
             ),
-          staff? &&
+          fleet? &&
             Map.put(
               item(:incidents, "hero-fire", "/incidents"),
               :badge,
               Map.get(data, :incidents_count, 0)
             ),
-          staff? && item(:backlog, "hero-queue-list", "/backlog"),
-          staff? && item(:documents, "hero-document-text", "/documents")
+          fleet? && item(:backlog, "hero-queue-list", "/backlog"),
+          fleet? && item(:documents, "hero-document-text", "/documents")
         ]),
         %{
           id: :missions,
@@ -162,16 +165,16 @@ defmodule OpsCenterWeb.Nav do
         },
         section(:delivery, "Delivery", [
           staff? && item(:deployments, "hero-rocket-launch", "/deployments"),
-          staff? && item(:drift, "hero-arrows-right-left", "/drift"),
-          staff? && item(:slo_attainment, "hero-chart-bar", "/slo-attainment")
+          fleet? && item(:drift, "hero-arrows-right-left", "/drift"),
+          fleet? && item(:slo_attainment, "hero-chart-bar", "/slo-attainment")
         ]),
         section(:infrastructure, "Infrastructure", [
-          staff? && item(:servers, "hero-server", "/servers"),
-          staff? && item(:databases, "hero-circle-stack", "/databases"),
+          fleet? && item(:servers, "hero-server", "/servers"),
+          fleet? && item(:databases, "hero-circle-stack", "/databases"),
           staff? && item(:logs, "hero-signal", "/logs"),
-          staff? && item(:host_security, "hero-bug-ant", "/host-security"),
-          staff? && item(:secrets, "hero-key", "/secrets"),
-          staff? && item(:cost_allocation, "hero-banknotes", "/cost-allocation")
+          fleet? && item(:host_security, "hero-bug-ant", "/host-security"),
+          admin? && item(:secrets, "hero-key", "/secrets"),
+          fleet? && item(:cost_allocation, "hero-banknotes", "/cost-allocation")
         ])
       ] ++
         Enum.map(data.addons, &addon_section/1) ++
@@ -179,8 +182,8 @@ defmodule OpsCenterWeb.Nav do
           section(:admin, "Admin", [
             admin? && item(:audit, "hero-shield-check", "/audit"),
             admin? && item(:reboot_waves, "hero-arrow-path", "/reboot-waves"),
-            staff? && item(:users, "hero-user-group", "/users"),
-            staff? && item(:settings, "hero-adjustments-horizontal", "/settings")
+            admin? && item(:users, "hero-user-group", "/users"),
+            admin? && item(:settings, "hero-adjustments-horizontal", "/settings")
           ]),
           section(:personal, "Personal", [
             item(:notifications, "hero-bell", "/notifications"),

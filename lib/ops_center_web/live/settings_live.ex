@@ -46,6 +46,7 @@ defmodule OpsCenterWeb.SettingsLive do
   def mount(_params, _session, socket) do
     current_user = socket.assigns.current_user
 
+    # B-5398: the role check comes first; the fleet key query is admin data.
     if current_user.platform_role == :admin do
       {fleet_api_keys, last_login_by_user} = load_fleet_api_key_data(current_user)
 
@@ -72,7 +73,7 @@ defmodule OpsCenterWeb.SettingsLive do
     else
       {:ok,
        socket
-       |> put_flash(:error, "INSUFFICIENT CLEARANCE // Admin access required")
+       |> put_flash(:error, "Only an admin can do that.")
        |> push_navigate(to: "/")}
     end
   end

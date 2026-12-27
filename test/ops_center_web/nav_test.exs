@@ -50,7 +50,8 @@ defmodule OpsCenterWeb.NavTest do
     test "a plain user sees no admin-only entries" do
       hrefs = hrefs(Nav.sections(%{platform_role: :user}, data()))
 
-      assert "/settings" in hrefs
+      # B-5398: System settings is admin-only.
+      refute "/settings" in hrefs
       refute "/approvals" in hrefs
       refute "/audit" in hrefs
     end

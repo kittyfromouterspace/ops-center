@@ -12,11 +12,13 @@ defmodule OpsCenterWeb.Api.V1.CampaignsController do
   alias OpsCenter.Campaigns
 
   def index(conn, _params) do
-    json(conn, %{"campaigns" => Enum.map(Campaigns.list_campaigns(), &serialize/1)})
+    json(conn, %{
+      "campaigns" => Enum.map(Campaigns.list_campaigns(actor: conn.assigns.current_user), &serialize/1)
+    })
   end
 
   def show(conn, %{"slug" => slug}) do
-    case Enum.find(Campaigns.list_campaigns(), &(&1.slug == slug)) do
+    case Enum.find(Campaigns.list_campaigns(actor: conn.assigns.current_user), &(&1.slug == slug)) do
       nil ->
         conn
         |> put_status(:not_found)

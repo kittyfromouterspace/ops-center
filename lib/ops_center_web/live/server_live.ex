@@ -121,7 +121,7 @@ defmodule OpsCenterWeb.ServerLive do
         <.status_badge status={@server.status} class="badge-lg" />
         <%!-- B-5399: only the action that fits the status, and it asks first. --%>
         <.button
-          :if={@server.status == :online}
+          :if={@server.status == :online and can?(@current_user, :admin)}
           id="server-drain"
           variant="danger"
           size="sm"
@@ -131,7 +131,7 @@ defmodule OpsCenterWeb.ServerLive do
           Drain
         </.button>
         <.button
-          :if={@server.status != :online}
+          :if={@server.status != :online and can?(@current_user, :admin)}
           id="server-bring-online"
           variant="primary"
           size="sm"

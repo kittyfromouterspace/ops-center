@@ -146,7 +146,7 @@ defmodule OpsCenterWeb.MissionControlLive do
 
     <%!-- B-2495 phase (a): is anything broken, what needs me, who is on it --%>
     <.status_strip status={@status} />
-    <.release_strip :if={@release_line} release={@release_line} />
+    <.release_strip :if={@release_line} release={@release_line} admin={can?(@current_user, :admin)} />
 
     <.band
       title="Top situations"
@@ -174,6 +174,7 @@ defmodule OpsCenterWeb.MissionControlLive do
           </div>
           <%!-- B-2620: the owner's one-click live verdict --%>
           <form
+            :if={can?(@current_user, :admin)}
             phx-submit="label"
             class="flex flex-wrap items-center gap-1 text-xs"
             id={"label-#{s.id}"}
@@ -266,7 +267,12 @@ defmodule OpsCenterWeb.MissionControlLive do
           empty="Nothing awaiting approval"
         >
           <:row :if={@needs_you.counts.approvals > 0}>
-            <.link id="needs-you-approvals" navigate="/approvals" class="link link-primary text-xs">
+            <.link
+              :if={can?(@current_user, :admin)}
+              id="needs-you-approvals"
+              navigate="/approvals"
+              class="link link-primary text-xs"
+            >
               Open approvals →
             </.link>
           </:row>
@@ -550,6 +556,7 @@ defmodule OpsCenterWeb.MissionControlLive do
   end
 
   attr :release, :map, required: true
+  attr :admin, :boolean, default: false
 
   # B-5112: an open platform release, one step per project in rollout order.
   defp release_strip(assigns) do
@@ -561,7 +568,7 @@ defmodule OpsCenterWeb.MissionControlLive do
       <span class="badge badge-sm badge-info">RELEASE {@release.version}</span>
       <span class="text-base-content/60">{String.replace(to_string(@release.state), "_", " ")}</span>
       <span :for={step <- @release.steps}>{step.slug} {step.text}</span>
-      <.link navigate="/approvals" class="link link-primary ml-auto">approvals</.link>
+      <.link :if={@admin} navigate="/approvals" class="link link-primary ml-auto">approvals</.link>
     </div>
     """
   end
