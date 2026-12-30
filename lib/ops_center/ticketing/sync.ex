@@ -108,6 +108,11 @@ defmodule OpsCenter.Ticketing.Sync do
   Push one activity's narrative as an external comment. Retries are the
   caller's job (Oban): `:not_created` while the issue doesn't exist yet
   is an error so the job backs off until the create lands.
+
+  `activity` may carry `:from` and `:asked` (e-mail addresses). A Jira copy
+  starts with them, because Jira shows the account of the API token as the
+  author of every copy (B-83). Other providers get no names: a GitHub issue
+  can be public.
   """
   @spec perform_comment(BacklogItem.t(), map()) :: :ok | {:error, term()}
   def perform_comment(item, activity) do
@@ -119,10 +124,17 @@ defmodule OpsCenter.Ticketing.Sync do
       case provider_module(provider_name(item)) do
         nil -> :ok
         Local -> :ok
+        Jira -> Jira.comment_issue(item, names_line(activity) <> body)
         module -> module.comment_issue(item, body)
       end
     end
   end
+
+  defp names_line(%{from: from, asked: asked}) when not is_nil(from) and not is_nil(asked),
+    do: "#{from} asks #{asked}:\n\n"
+
+  defp names_line(%{from: from}) when not is_nil(from), do: "From #{from}:\n\n"
+  defp names_line(_activity), do: ""
 
   @doc """
   Pull the external state for an item with an external key and apply

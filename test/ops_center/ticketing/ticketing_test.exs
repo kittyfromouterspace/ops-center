@@ -8,6 +8,7 @@ defmodule OpsCenter.TicketingTest do
   use Oban.Testing, repo: OpsCenter.Repo
 
   alias OpsCenter.Factory
+  alias OpsCenter.Planning.BacklogActivity
   alias OpsCenter.Planning.BacklogItem
   alias OpsCenter.Planning.TicketSyncWorker
   alias OpsCenter.Ticketing.Footer
@@ -69,6 +70,7 @@ defmodule OpsCenter.TicketingTest do
 
         conn.method == "POST" and String.ends_with?(path, "/comments") ->
           Application.put_env(:ops_center, :test_last_comment, path)
+          Application.put_env(:ops_center, :test_last_comment_text, decoded["body"])
           Req.Test.json(conn, %{"id" => 7})
 
         conn.method == "GET" ->
@@ -193,7 +195,7 @@ defmodule OpsCenter.TicketingTest do
   end
 
   defp activity_list(item) do
-    {:ok, rows} = OpsCenter.Planning.BacklogActivity.for_item(item.id, authorize?: false)
+    {:ok, rows} = BacklogActivity.for_item(item.id, authorize?: false)
     rows
   end
 
@@ -345,6 +347,9 @@ defmodule OpsCenter.TicketingTest do
           conn |> Plug.Conn.put_status(204) |> Req.Test.json(%{})
 
         conn.method == "POST" and String.ends_with?(path, "/comment") ->
+          {:ok, body, conn} = Plug.Conn.read_body(conn)
+          text = body |> Jason.decode!() |> Map.fetch!("body") |> Jira.adf_to_text()
+          Application.put_env(:ops_center, :test_last_comment_text, text)
           Req.Test.json(conn, %{"id" => "55"})
 
         conn.method == "GET" ->
@@ -360,6 +365,99 @@ defmodule OpsCenter.TicketingTest do
           conn |> Plug.Conn.put_status(404) |> Req.Test.json(%{})
       end
     end)
+  end
+
+  # B-83: Jira shows the account of the API token as the author of every copy,
+  # so the copy itself has to say who wrote it and who is asked.
+  describe "names in a comment copy" do
+    setup do
+      Factory.create!(:project, %{slug: "demo"})
+      Application.delete_env(:ops_center, :test_last_comment_text)
+
+      %{
+        alice: Factory.create!(:admin, %{email: "alice@example.com"}),
+        bob: Factory.create!(:admin, %{email: "bob@example.com"})
+      }
+    end
+
+    defp pushed_item do
+      item = create_item()
+      assert :ok = perform(item)
+      Ash.get!(BacklogItem, item.id, authorize?: false)
+    end
+
+    # Pushes the item's only comment and returns the text the tracker got.
+    defp copied_text(item) do
+      [activity] = Enum.filter(activity_list(item), &(&1.action == :commented))
+      assert :ok = perform(item, %{"backlog_activity_id" => activity.id})
+      Application.get_env(:ops_center, :test_last_comment_text)
+    end
+
+    test "a question in Jira says who asks whom", %{alice: alice, bob: bob} do
+      stub_jira()
+      put_jira_env()
+      item = pushed_item()
+
+      {:ok, _} =
+        BacklogItem.comment_from_page(item, %{comment: "All right?", ask_user_id: bob.id}, actor: alice)
+
+      assert copied_text(item) ==
+               "#{item.number} via OpsCenter:\n\nalice@example.com asks bob@example.com:\n\nAll right?"
+    end
+
+    test "a plain comment in Jira says who it is from", %{alice: alice} do
+      stub_jira()
+      put_jira_env()
+      item = pushed_item()
+      {:ok, _} = BacklogItem.comment(item, %{summary: "Deployed."}, actor: alice)
+
+      assert copied_text(item) ==
+               "#{item.number} via OpsCenter:\n\nFrom alice@example.com:\n\nDeployed."
+    end
+
+    test "a question to an account that is gone still says who it is from", %{alice: alice} do
+      stub_jira()
+      put_jira_env()
+      item = pushed_item()
+
+      {:ok, _} =
+        BacklogActivity.create(
+          %{
+            backlog_item_id: item.id,
+            actor_id: alice.id,
+            action: :commented,
+            summary: "All right?",
+            metadata: %{"via" => "page", "asked_user_id" => Ash.UUID.generate()}
+          },
+          authorize?: false
+        )
+
+      assert copied_text(item) =~ "\n\nFrom alice@example.com:\n\nAll right?"
+    end
+
+    test "a comment without a known writer is copied as it is" do
+      stub_jira()
+      put_jira_env()
+      item = pushed_item()
+      {:ok, _} = BacklogItem.comment(item, %{summary: "Imported."}, authorize?: false)
+
+      assert copied_text(item) == "#{item.number} via OpsCenter:\n\nImported."
+    end
+
+    test "a GitHub copy carries no address, because the issue can be public", %{
+      alice: alice,
+      bob: bob
+    } do
+      Application.put_env(:ops_center, :ticket_provider, :github)
+      Application.put_env(:ops_center, :ticketing_github_token, "test-token")
+      Application.put_env(:ops_center, :ticketing_github_repos, %{"demo" => "acme/widgets"})
+      item = pushed_item()
+
+      {:ok, _} =
+        BacklogItem.comment_from_page(item, %{comment: "All right?", ask_user_id: bob.id}, actor: alice)
+
+      assert copied_text(item) == "#{item.number} via OpsCenter:\n\nAll right?"
+    end
   end
 
   describe "inbound (webhook/poll) apply" do
