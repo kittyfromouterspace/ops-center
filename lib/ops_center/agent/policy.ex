@@ -107,6 +107,12 @@ defmodule OpsCenter.Agent.Policy do
     # soak ends when a human reads what it observed and decides.
     :list_soaking,
     :list_graduation_ready,
+    # B-5424: the caller's own inbox and requests, who can be assigned in a
+    # mission, and the admin's list of tickets nobody owns. Pure reads.
+    :my_inbox,
+    :my_sent,
+    :list_assignees,
+    :list_unowned_backlog,
     # Planning documents (B-295) — read surface.
     :list_documents,
     :get_document,
@@ -242,6 +248,9 @@ defmodule OpsCenter.Agent.Policy do
     # B-835: flips a ticket to :soak (deployed, observing, not yet trusted) and
     # records its window — a status write, so admin-gated like the rest.
     :soak_backlog_item,
+    # B-5424: admin triage of a sent ticket, and a mission's ticket owner.
+    :triage_backlog_item,
+    :set_ticket_owner,
     :update_document
   ]
 
@@ -444,6 +453,20 @@ defmodule OpsCenter.Agent.Policy do
     :record_disposition
   ]
 
+  # B-5424: sending a ticket and answering an assignment. Their own class,
+  # like claims: any key may call them and the ticket's policy decides (a
+  # member of the mission, the requester, the assignee). They write no
+  # infrastructure and cannot edit a ticket's body, status or scope; accept
+  # may set the two scores, and withdraw defers the caller's own ticket.
+  @inbox_mcp_tools [
+    :send_ticket,
+    :assign_backlog_item,
+    :unassign_backlog_item,
+    :accept_assignment,
+    :decline_assignment,
+    :withdraw_ticket
+  ]
+
   @claim_mcp_tools [
     :claim_backlog_item,
     :release_backlog_item,
@@ -515,6 +538,9 @@ defmodule OpsCenter.Agent.Policy do
   @doc "Backlog claim tools (any authenticated key, enforced by the BacklogClaim resource policy)."
   def claim_mcp_tools, do: @claim_mcp_tools
 
+  @doc "Inbox tools (B-5424): send a ticket, assign, accept, decline, withdraw. Decided by the ticket's policies."
+  def inbox_mcp_tools, do: @inbox_mcp_tools
+
   @doc "Situation verdict tools (B-2482)."
   def verdict_mcp_tools, do: @verdict_mcp_tools
 
@@ -533,7 +559,8 @@ defmodule OpsCenter.Agent.Policy do
         @db_query_mcp_tools ++
         @review_mcp_tools ++
         @dispatch_mcp_tools ++
-        @propose_mcp_tools ++ @finding_mcp_tools ++ @mission_mcp_tools ++ @claim_mcp_tools ++ @verdict_mcp_tools
+        @propose_mcp_tools ++
+        @finding_mcp_tools ++ @mission_mcp_tools ++ @claim_mcp_tools ++ @inbox_mcp_tools ++ @verdict_mcp_tools
 
   @doc "Known mutating tools that must stay unavailable to the agent MCP endpoint."
   def mutating_mcp_tools, do: @mutating_mcp_tools
@@ -555,6 +582,7 @@ defmodule OpsCenter.Agent.Policy do
       tool_name in @finding_mcp_tools -> :finding
       tool_name in @mission_mcp_tools -> :mission
       tool_name in @claim_mcp_tools -> :claim
+      tool_name in @inbox_mcp_tools -> :inbox
       tool_name in @verdict_mcp_tools -> :verdict
       tool_name in @mutating_mcp_tools -> :forbidden
       true -> :unknown

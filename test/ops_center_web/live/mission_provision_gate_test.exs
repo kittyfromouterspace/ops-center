@@ -81,7 +81,7 @@ defmodule OpsCenterWeb.MissionProvisionGateTest do
 
     html = render_click(view, "provision")
 
-    assert html =~ "INSUFFICIENT CLEARANCE"
+    assert html =~ "Only an admin can provision a mission."
     refute_enqueued worker: ProvisionWorker
   end
 
@@ -99,7 +99,7 @@ defmodule OpsCenterWeb.MissionProvisionGateTest do
 
     html = render_click(view, "provision")
 
-    assert html =~ "PROVISIONING CLOSED"
+    assert html =~ "Provisioning is closed."
     refute_enqueued worker: ProvisionWorker
   end
 
@@ -117,7 +117,7 @@ defmodule OpsCenterWeb.MissionProvisionGateTest do
 
     html = render_click(view, "provision")
 
-    assert html =~ "PROVISIONING INITIATED"
+    assert html =~ "Provisioning started for"
     assert_enqueued worker: ProvisionWorker, args: %{"project_id" => project.id}
   end
 

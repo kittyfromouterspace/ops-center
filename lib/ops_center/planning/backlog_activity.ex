@@ -39,7 +39,9 @@ defmodule OpsCenter.Planning.BacklogActivity do
     :assigned,
     :unassigned,
     :accepted,
-    :declined
+    :declined,
+    # B-5423: the requester took the ticket back before triage.
+    :withdrawn
   ]
 
   @doc "The set of recordable activity verbs."
@@ -123,12 +125,15 @@ defmodule OpsCenter.Planning.BacklogActivity do
     end
 
     # Read mirrors BacklogItem (B-5423): staff read every trail, a mission user
-    # only the trail of a ticket of their missions. Writes happen only
+    # the trail of a ticket with no mission or of one of their missions. Writes happen only
     # through the parent item's lifecycle actions (system-internal), never an
     # MCP tool, so no public create policy beyond actor presence is needed.
     policy action_type(:read) do
       authorize_if OpsCenter.Access.Checks.BacklogStaff
+      authorize_if expr(not exists(backlog_item.projects, true))
       authorize_if expr(exists(backlog_item.projects.memberships, user_id == ^actor(:id)))
+      authorize_if expr(backlog_item.requester_id == ^actor(:id))
+      authorize_if expr(backlog_item.assignee_id == ^actor(:id))
     end
 
     policy action_type(:create) do

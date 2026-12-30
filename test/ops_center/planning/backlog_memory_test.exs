@@ -18,7 +18,7 @@ defmodule OpsCenter.Planning.BacklogMemoryTest do
 
   test "a create enqueues a memory sync (async, not inline)" do
     {:ok, item} =
-      BacklogItem.create(
+      OpsCenter.Factory.create_ticket(
         %{number: "B-310", title: "Reconciler convergence", body: "shadow mode details"},
         authorize?: false
       )
@@ -29,7 +29,7 @@ defmodule OpsCenter.Planning.BacklogMemoryTest do
 
   test "the worker ingests the item into the ops-center-docs collection" do
     {:ok, item} =
-      BacklogItem.create(%{number: "B-311", title: "Meili", body: "federated read"},
+      OpsCenter.Factory.create_ticket(%{number: "B-311", title: "Meili", body: "federated read"},
         authorize?: false
       )
 
@@ -41,7 +41,11 @@ defmodule OpsCenter.Planning.BacklogMemoryTest do
   end
 
   test "a lifecycle write keeps the item queued; the sync reflects the latest state" do
-    {:ok, item} = BacklogItem.create(%{number: "B-312", title: "T", body: "b"}, authorize?: false)
+    {:ok, item} =
+      OpsCenter.Factory.create_ticket(%{number: "B-312", title: "T", body: "b"},
+        authorize?: false
+      )
+
     {:ok, shipped} = BacklogItem.ship(item, %{summary: "shipped it"}, authorize?: false)
 
     # create + ship both pending → coalesced to one queued sync for this item.
@@ -53,7 +57,10 @@ defmodule OpsCenter.Planning.BacklogMemoryTest do
   end
 
   test "the worker is idempotent on the backlog:<number> source id" do
-    {:ok, item} = BacklogItem.create(%{number: "B-313", title: "T", body: "b"}, authorize?: false)
+    {:ok, item} =
+      OpsCenter.Factory.create_ticket(%{number: "B-313", title: "T", body: "b"},
+        authorize?: false
+      )
 
     assert :ok = sync(item)
     assert :ok = sync(item)

@@ -1,12 +1,14 @@
 defmodule OpsCenter.Planning.BacklogReadScopeTest do
   @moduledoc """
-  B-5423: a mission user reads a backlog ticket only when it is linked to a
-  mission they are a member of. The same rule covers the ticket, its activity
-  trail, its claims and its mission links, on every read path a non-admin key
-  can reach. Admins, platform users and agent keys are unchanged.
+  B-5423: a mission user reads a backlog ticket when it has no mission, or is
+  linked to a mission they are a member of (owner decision 2026-12-27). A
+  ticket linked only to other missions is hidden. The same rule covers the
+  ticket, its activity trail and its claims, on every read path a non-admin
+  key can reach. Admins, platform users and agent keys read everything.
   """
   use OpsCenter.DataCase, async: true
 
+  alias Ash.Error.Forbidden
   alias OpsCenter.Domain.ProjectMembership
   alias OpsCenter.Factory
   alias OpsCenter.Planning.BacklogActivity
@@ -49,7 +51,7 @@ defmodule OpsCenter.Planning.BacklogReadScopeTest do
         number = "B-#{n}#{:erlang.phash2({scope, kind}, 9000) + 1000}"
 
         {:ok, item} =
-          BacklogItem.create(
+          Factory.create_ticket(
             Map.merge(
               %{number: number, title: "#{scope} #{kind} needle#{n}", project_slugs: slugs},
               Map.delete(attrs, :soak_until)
@@ -126,7 +128,14 @@ defmodule OpsCenter.Planning.BacklogReadScopeTest do
       {:ok, rows} = BacklogItem.list(actor: member)
 
       assert ours(numbers(rows), t) ==
-               number_set(t, [{:mine, :live}, {:mine, :shipped}, {:mine, :soak}])
+               number_set(t, [
+                 {:mine, :live},
+                 {:none, :live},
+                 {:mine, :shipped},
+                 {:none, :shipped},
+                 {:mine, :soak},
+                 {:none, :soak}
+               ])
     end
 
     test "by_number finds an own ticket and not another mission's or an unlinked one", %{
@@ -137,30 +146,32 @@ defmodule OpsCenter.Planning.BacklogReadScopeTest do
       assert item.live_claim_count == 2
 
       assert {:error, _} = BacklogItem.by_number(t[{:other, :live}].number, actor: member)
-      assert {:error, _} = BacklogItem.by_number(t[{:none, :live}].number, actor: member)
+      assert {:ok, _} = BacklogItem.by_number(t[{:none, :live}].number, actor: member)
     end
 
     test "get by id is scoped the same way", %{member: member, tickets: t} do
       assert {:ok, _} = BacklogItem.get(t[{:mine, :live}].id, actor: member)
       assert {:error, _} = BacklogItem.get(t[{:other, :live}].id, actor: member)
-      assert {:error, _} = BacklogItem.get(t[{:none, :live}].id, actor: member)
+      assert {:ok, _} = BacklogItem.get(t[{:none, :live}].id, actor: member)
     end
 
     test "active, history, soaking, soak_due and forked are scoped", %{member: member, tickets: t} do
       {:ok, active} = BacklogItem.active(actor: member)
-      assert ours(numbers(active), t) == number_set(t, [{:mine, :live}, {:mine, :soak}])
+
+      assert ours(numbers(active), t) ==
+               number_set(t, [{:mine, :live}, {:none, :live}, {:mine, :soak}, {:none, :soak}])
 
       {:ok, history} = BacklogItem.history(actor: member)
-      assert ours(numbers(history), t) == number_set(t, [{:mine, :shipped}])
+      assert ours(numbers(history), t) == number_set(t, [{:mine, :shipped}, {:none, :shipped}])
 
       {:ok, soaking} = BacklogItem.soaking(actor: member)
-      assert ours(numbers(soaking), t) == number_set(t, [{:mine, :soak}])
+      assert ours(numbers(soaking), t) == number_set(t, [{:mine, :soak}, {:none, :soak}])
 
       {:ok, due} = BacklogItem.soak_due(actor: member)
-      assert ours(numbers(due), t) == number_set(t, [{:mine, :soak}])
+      assert ours(numbers(due), t) == number_set(t, [{:mine, :soak}, {:none, :soak}])
 
       {:ok, forked} = BacklogItem.forked(actor: member)
-      assert ours(numbers(forked), t) == number_set(t, [{:mine, :live}])
+      assert ours(numbers(forked), t) == number_set(t, [{:mine, :live}, {:none, :live}])
     end
 
     test "search does not match other missions' tickets, by text or by facet", %{
@@ -171,7 +182,15 @@ defmodule OpsCenter.Planning.BacklogReadScopeTest do
     } do
       {:ok, hits} = BacklogItem.search(%{query: needle}, actor: member)
 
-      assert numbers(hits) == number_set(t, [{:mine, :live}, {:mine, :shipped}, {:mine, :soak}])
+      assert numbers(hits) ==
+               number_set(t, [
+                 {:mine, :live},
+                 {:none, :live},
+                 {:mine, :shipped},
+                 {:none, :shipped},
+                 {:mine, :soak},
+                 {:none, :soak}
+               ])
 
       {:ok, hits} = BacklogItem.search(%{query: t[{:other, :live}].number}, actor: member)
       assert hits == []
@@ -187,17 +206,52 @@ defmodule OpsCenter.Planning.BacklogReadScopeTest do
       {:ok, rows} = BacklogItem.list(actor: viewer)
 
       assert ours(numbers(rows), t) ==
-               number_set(t, [{:mine, :live}, {:mine, :shipped}, {:mine, :soak}])
+               number_set(t, [
+                 {:mine, :live},
+                 {:none, :live},
+                 {:mine, :shipped},
+                 {:none, :shipped},
+                 {:mine, :soak},
+                 {:none, :soak}
+               ])
     end
 
-    test "a mission user with no membership reads nothing", %{outsider: outsider, tickets: t} do
+    test "a mission user with no membership reads only tickets with no mission", %{
+      outsider: outsider,
+      tickets: t
+    } do
       {:ok, rows} = BacklogItem.list(actor: outsider)
-      assert ours(numbers(rows), t) == MapSet.new()
+
+      assert ours(numbers(rows), t) ==
+               number_set(t, [{:none, :live}, {:none, :shipped}, {:none, :soak}])
     end
 
-    test "a mission user map with no id reads nothing", %{tickets: t} do
+    test "a mission user map with no id reads only tickets with no mission", %{tickets: t} do
       {:ok, rows} = BacklogItem.list(actor: %{platform_role: :mission_user})
-      assert ours(numbers(rows), t) == MapSet.new()
+
+      assert ours(numbers(rows), t) ==
+               number_set(t, [{:none, :live}, {:none, :shipped}, {:none, :soak}])
+    end
+
+    test "a ticket with two missions is readable by a member of one of them", %{
+      member: member,
+      outsider: outsider,
+      admin: admin,
+      mine: mine,
+      other: other,
+      tickets: t
+    } do
+      {:ok, shared} =
+        BacklogItem.update(t[{:other, :live}], %{project_slugs: [other.slug, mine.slug]}, actor: admin)
+
+      assert {:ok, item} = BacklogItem.by_number(shared.number, actor: member)
+      assert item.live_claim_count == 2
+      assert {:ok, [_ | _]} = BacklogActivity.for_number(shared.number, actor: member)
+      assert {:ok, [_, _]} = BacklogClaim.for_item(shared.id, actor: member)
+
+      # Still linked, though not to a mission of theirs: hidden.
+      assert {:error, _} = BacklogItem.by_number(shared.number, actor: outsider)
+      assert {:ok, []} = BacklogActivity.for_number(shared.number, actor: outsider)
     end
   end
 
@@ -207,19 +261,21 @@ defmodule OpsCenter.Planning.BacklogReadScopeTest do
       tickets: t
     } do
       page = run_listing(:queue, %{limit: 200}, member)
-      assert ours(row_numbers(page), t) == number_set(t, [{:mine, :live}, {:mine, :soak}])
+
+      assert ours(row_numbers(page), t) ==
+               number_set(t, [{:mine, :live}, {:none, :live}, {:mine, :soak}, {:none, :soak}])
 
       page = run_listing(:archive, %{limit: 200}, member)
-      assert ours(row_numbers(page), t) == number_set(t, [{:mine, :shipped}])
+      assert ours(row_numbers(page), t) == number_set(t, [{:mine, :shipped}, {:none, :shipped}])
 
       page = run_listing(:soak_queue, %{limit: 200}, member)
-      assert ours(row_numbers(page), t) == number_set(t, [{:mine, :soak}])
+      assert ours(row_numbers(page), t) == number_set(t, [{:mine, :soak}, {:none, :soak}])
 
       page = run_listing(:graduation_queue, %{limit: 200}, member)
-      assert ours(row_numbers(page), t) == number_set(t, [{:mine, :soak}])
+      assert ours(row_numbers(page), t) == number_set(t, [{:mine, :soak}, {:none, :soak}])
 
       page = run_listing(:forked_queue, %{limit: 200}, member)
-      assert ours(row_numbers(page), t) == number_set(t, [{:mine, :live}])
+      assert ours(row_numbers(page), t) == number_set(t, [{:mine, :live}, {:none, :live}])
     end
 
     test "find returns only own tickets and its total does not count the others", %{
@@ -230,10 +286,17 @@ defmodule OpsCenter.Planning.BacklogReadScopeTest do
       page = run_listing(:find, %{query: needle}, member)
 
       assert row_numbers(page) ==
-               number_set(t, [{:mine, :live}, {:mine, :shipped}, {:mine, :soak}])
+               number_set(t, [
+                 {:mine, :live},
+                 {:none, :live},
+                 {:mine, :shipped},
+                 {:none, :shipped},
+                 {:mine, :soak},
+                 {:none, :soak}
+               ])
 
       # The total is a count over the same scope: 9 tickets carry the needle.
-      assert page["total"] == 3
+      assert page["total"] == 6
     end
   end
 
@@ -246,15 +309,15 @@ defmodule OpsCenter.Planning.BacklogReadScopeTest do
       assert Enum.any?(rows, &(&1.summary == "note on mine live"))
 
       assert {:ok, []} = BacklogActivity.for_number(t[{:other, :live}].number, actor: member)
-      assert {:ok, []} = BacklogActivity.for_number(t[{:none, :live}].number, actor: member)
+      assert {:ok, [_ | _]} = BacklogActivity.for_number(t[{:none, :live}].number, actor: member)
     end
 
     test "for_item, recent and the primary read are scoped", %{member: member, tickets: t} do
       assert {:ok, [_ | _]} = BacklogActivity.for_item(t[{:mine, :live}].id, actor: member)
       assert {:ok, []} = BacklogActivity.for_item(t[{:other, :live}].id, actor: member)
-      assert {:ok, []} = BacklogActivity.for_item(t[{:none, :live}].id, actor: member)
+      assert {:ok, [_ | _]} = BacklogActivity.for_item(t[{:none, :live}].id, actor: member)
 
-      hidden = MapSet.new(ids(t, :other) ++ ids(t, :none))
+      hidden = MapSet.new(ids(t, :other))
 
       {:ok, recent} = BacklogActivity.recent(actor: member)
       refute Enum.any?(recent, &MapSet.member?(hidden, &1.backlog_item_id))
@@ -286,13 +349,13 @@ defmodule OpsCenter.Planning.BacklogReadScopeTest do
       end
 
       {:ok, waiting} = BacklogActivity.waiting_for_me(actor: member)
-      assert Enum.map(waiting, & &1.summary) == ["question on mine"]
+      assert Enum.map(waiting, & &1.summary) == ["question on mine", "question on none"]
     end
   end
 
   describe "claims as a mission member" do
     test "live, for_item and the primary read are scoped", %{member: member, tickets: t} do
-      hidden = MapSet.new(ids(t, :other) ++ ids(t, :none))
+      hidden = MapSet.new(ids(t, :other))
 
       {:ok, live} = BacklogClaim.live(actor: member)
       refute Enum.any?(live, &MapSet.member?(hidden, &1.backlog_item_id))
@@ -303,7 +366,7 @@ defmodule OpsCenter.Planning.BacklogReadScopeTest do
 
       assert {:ok, [_, _]} = BacklogClaim.for_item(t[{:mine, :live}].id, actor: member)
       assert {:ok, []} = BacklogClaim.for_item(t[{:other, :live}].id, actor: member)
-      assert {:ok, []} = BacklogClaim.for_item(t[{:none, :live}].id, actor: member)
+      assert {:ok, [_, _]} = BacklogClaim.for_item(t[{:none, :live}].id, actor: member)
 
       {:ok, all} = BacklogClaim.list(actor: member)
       refute Enum.any?(all, &MapSet.member?(hidden, &1.backlog_item_id))
@@ -313,7 +376,7 @@ defmodule OpsCenter.Planning.BacklogReadScopeTest do
       member: member,
       tickets: t
     } do
-      for scope <- [:other, :none] do
+      for scope <- [:other] do
         item = t[{scope, :live}]
 
         assert {:error, error} =
@@ -372,6 +435,70 @@ defmodule OpsCenter.Planning.BacklogReadScopeTest do
 
       assert result["forked"] == true
       assert length(result["other_claimants"]) == 2
+    end
+  end
+
+  describe "writes stay as they were" do
+    test "a mission user cannot edit, comment on or ship a ticket with no mission", %{
+      member: member,
+      tickets: t
+    } do
+      item = t[{:none, :live}]
+
+      assert {:error, %Forbidden{}} =
+               BacklogItem.update(item, %{title: "x"}, actor: member)
+
+      assert {:error, %Forbidden{}} =
+               BacklogItem.comment(item, %{summary: "x"}, actor: member)
+
+      assert {:error, %Forbidden{}} =
+               BacklogItem.ship(item, %{summary: "x"}, actor: member)
+    end
+
+    test "a mission user can claim and release a ticket with no mission", %{
+      member: member,
+      tickets: t
+    } do
+      number = t[{:none, :live}].number
+
+      assert {:ok, %{"status" => "ok", "forked" => true}} =
+               run_claim(:claim, %{number: number, agent: "codex", host: "laptop"}, member)
+
+      assert {:ok, %{"status" => "ok"}} =
+               run_claim(:release, %{number: number, agent: "codex", host: "laptop"}, member)
+    end
+
+    test "a mission user cannot mark a ticket with no mission implemented", %{
+      member: member,
+      tickets: t
+    } do
+      item = t[{:none, :live}]
+
+      assert {:error, error} =
+               run_claim(
+                 :mark_implemented,
+                 %{number: item.number, agent: "codex", host: "laptop"},
+                 member
+               )
+
+      assert Exception.message(error) =~ "member of one of its missions"
+
+      {:ok, reloaded} = BacklogItem.by_number(item.number, authorize?: false)
+      assert reloaded.status == :open
+    end
+
+    test "a mission member can mark a ticket of their mission implemented", %{
+      member: member,
+      tickets: t
+    } do
+      item = t[{:mine, :live}]
+
+      assert {:ok, %{"backlog_status" => "implemented_local"}} =
+               run_claim(
+                 :mark_implemented,
+                 %{number: item.number, agent: "codex", host: "laptop"},
+                 member
+               )
     end
   end
 

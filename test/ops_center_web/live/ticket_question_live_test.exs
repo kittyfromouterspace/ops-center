@@ -13,7 +13,9 @@ defmodule OpsCenterWeb.TicketQuestionLiveTest do
     asked = Factory.create!(:admin, %{email: "asked@example.com"})
 
     {:ok, item} =
-      BacklogItem.create(%{number: "B-900", title: "Second release key"}, actor: asker)
+      Factory.create_ticket(%{number: "B-900", title: "Second release key"},
+        actor: asker
+      )
 
     %{asker: asker, asked: asked, item: item}
   end
@@ -55,7 +57,7 @@ defmodule OpsCenterWeb.TicketQuestionLiveTest do
       BacklogItem.comment_from_page(item, %{comment: "All right?", ask_user_id: asked.id}, actor: asker)
 
     {:ok, home, _} = open(asked, ~p"/")
-    assert has_element?(home, "#needs-you-questions[href='/backlog#waiting-for-you']", "1")
+    assert has_element?(home, "#needs-you-questions[href='/inbox']", "1")
 
     {:ok, view, _} = open(asked, ~p"/backlog/B-900")
     view |> form("#ticket-comment-form", comment: %{text: "Yes"}) |> render_submit()

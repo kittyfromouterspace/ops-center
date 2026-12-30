@@ -32,7 +32,7 @@ defmodule OpsCenterWeb.McpBacklogReadScopeE2ETest do
           {"B-9006", "mine shipped scopeword", [mine.slug], :shipped}
         ] do
       {:ok, item} =
-        BacklogItem.create(
+        Factory.create_ticket(
           %{number: number, title: title, status: status, project_slugs: slugs},
           actor: admin
         )
@@ -98,7 +98,7 @@ defmodule OpsCenterWeb.McpBacklogReadScopeE2ETest do
 
   defp row_numbers(page), do: Enum.map(page["rows"], & &1["number"])
 
-  @hidden ["B-9002", "B-9003", "B-9004", "B-9005"]
+  @hidden ["B-9002", "B-9004", "B-9005"]
 
   defp refute_hidden(numbers) do
     for number <- @hidden do
@@ -108,9 +108,9 @@ defmodule OpsCenterWeb.McpBacklogReadScopeE2ETest do
 
   test "list_backlog and backlog_history show only the member's mission", %{conn: conn, key: key} do
     page = conn |> mcp_call(key, "list_backlog", %{"input" => %{"limit" => 200}}) |> result()
-    assert "B-9001" in row_numbers(page)
+    assert Enum.sort(row_numbers(page)) == ["B-9001", "B-9003"]
     refute_hidden(row_numbers(page))
-    assert page["total"] == 1
+    assert page["total"] == 2
 
     page = conn |> mcp_call(key, "backlog_history", %{"input" => %{"limit" => 200}}) |> result()
     assert row_numbers(page) == ["B-9006"]
@@ -120,8 +120,8 @@ defmodule OpsCenterWeb.McpBacklogReadScopeE2ETest do
     page =
       conn |> mcp_call(key, "search_backlog", %{"input" => %{"query" => "scopeword"}}) |> result()
 
-    assert Enum.sort(row_numbers(page)) == ["B-9001", "B-9006"]
-    assert page["total"] == 2
+    assert Enum.sort(row_numbers(page)) == ["B-9001", "B-9003", "B-9006"]
+    assert page["total"] == 3
 
     page =
       conn |> mcp_call(key, "search_backlog", %{"input" => %{"query" => "B-9002"}}) |> result()
@@ -172,7 +172,10 @@ defmodule OpsCenterWeb.McpBacklogReadScopeE2ETest do
     claims =
       conn |> mcp_call(key, "list_backlog_claims", %{"input" => %{}}) |> result() |> List.wrap()
 
-    assert claims |> Enum.map(& &1["item_number"]) |> Enum.uniq() == ["B-9001"]
+    assert claims |> Enum.map(& &1["item_number"]) |> Enum.uniq() |> Enum.sort() == [
+             "B-9001",
+             "B-9003"
+           ]
 
     claims =
       conn
@@ -183,7 +186,7 @@ defmodule OpsCenterWeb.McpBacklogReadScopeE2ETest do
     assert claims == []
 
     page = conn |> mcp_call(key, "list_forked_backlog", %{"input" => %{}}) |> result()
-    assert row_numbers(page) == ["B-9001"]
+    assert Enum.sort(row_numbers(page)) == ["B-9001", "B-9003"]
 
     page = conn |> mcp_call(key, "list_soaking", %{"input" => %{}}) |> result()
     assert page["rows"] == []
@@ -193,7 +196,7 @@ defmodule OpsCenterWeb.McpBacklogReadScopeE2ETest do
     conn: conn,
     key: key
   } do
-    for number <- ["B-9002", "B-9003"] do
+    for number <- ["B-9002"] do
       response =
         mcp_call(conn, key, "claim_backlog_item", %{
           "input" => %{"number" => number, "agent" => "codex", "host" => "laptop"}

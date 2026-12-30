@@ -106,7 +106,7 @@ Sign-in counts as a confirmation. Step-up guards against code acting as the user
 - **Project-bound records** (replicas, builds, artifacts, deployments, alerts, incidents, health checks, metrics, servers and similar) follow the same rule. A non-operator reads only the rows linked to its projects. It sees only its own user record and its own memberships.
 - **Fleet summaries:** `list_vms`, `deployment_status` and `active_builds` return only the caller's projects. `step_timing_stats` and `change_failure_rate` need a `project` the caller can access. The cross-project form is for fleet operators.
 - **Still shared with every `user`:** the planning backlog and documents, insight situations, campaigns and cost allocation. Keep that in mind before inviting users from another organisation.
-- **Planning backlog for a `mission_user` (B-5423):** only tickets linked to a mission it is a member of, with their activity trail and claims. A ticket with no mission is not readable. Keys flagged `agent_principal` read the whole backlog, like a `user`. See [ticketing.md](ticketing.md#who-can-read-a-ticket).
+- **Planning backlog for a `mission_user` (B-5423):** tickets with no mission, tickets linked to a mission it is a member of, and tickets it requested or is assigned, with their activity trail and claims. Any other ticket is not readable. Keys flagged `agent_principal` read the whole backlog, like a `user`. See [ticketing.md](ticketing.md#who-can-read-a-ticket).
 - **App logs** (`get_logs` with `project`, `get_vm_logs`) are readable by members of that project. A tenant's LogsQL `filter` may not contain parentheses or pipes, so it cannot widen the query.
 - **Agent memory:** a project's memory belongs to its members. Every key can read the `ops`/`shared` pools, but only fleet operators can read `group:*`. The pools are written only by admins and keys flagged `agent_principal`.
 - **Project fields:**
@@ -323,9 +323,25 @@ Custom infrastructure UI components:
 
 Admins can comment on a ticket page (`/backlog/B-NNN`) and choose one other active admin to ask for an answer.
 
-- The question is listed under **Waiting for you** at the top of the Backlog page of the person asked, and counted in **Needs you** on Mission Control.
+- The question is listed under **Waiting for you** on the Inbox page and at the top of the Backlog page of the person asked, and counted in **Needs you** on Mission Control.
 - It stays there until that person writes a comment on the ticket page. One comment answers all their open questions on that ticket.
 - A comment over MCP does not count as the answer: an agent uses its owner's key, so its comments carry the owner's name.
 - No email is sent.
 
 **Privacy:** comments are readable by everyone who can see tickets, agents included, are kept with the ticket, and are copied to the connected ticket tracker. A Jira copy also carries the e-mail addresses of the writer and the person asked. Text that looks like a secret is refused, but the check only knows common patterns.
+
+## Inbox (B-5425)
+
+`/inbox` is open to every role and sits in the sidebar directly under Approvals. Its badge is the number of open questions plus pending assignments.
+
+- **Waiting for you** has two lists. *Questions* are the questions asked of you on a ticket (above). *Assigned to you* are the open tickets assigned to you: number, title, mission, who sent it and when, with **Accept**, **Decline** (asks for a reason) and **Hand on** (pick a person). An accepted ticket stays listed until it closes but no longer counts. A ticket that is assigned to you and also carries a question for you is listed once, under Assigned, marked "Question waiting".
+- **Sent by me** lists your open tickets with the assignee and the state. A declined ticket shows here.
+- **Send a ticket** takes a mission, a title, a description and optionally a person. You can choose the missions you are owner, admin or member of (a fleet operator: every mission). Without a person the ticket goes to the mission's ticket owner, or waits for an admin. `/inbox?new=1&mission=<slug>` opens the form with the mission chosen.
+
+The same section is at the top of the Backlog page, with at most five rows of each kind and a link to the Inbox when there are more. Mission Control's **Needs you** counts "Questions for you" and "Tickets assigned to you" (pending only); both link to the Inbox. All of them read `OpsCenter.Planning.Inbox`, so the numbers agree.
+
+Who can be picked as assignee: the active members of the ticket's missions and the platform admins. For a ticket with no mission a fleet operator picks from all active users, anyone else from the admins. The server checks the person again.
+
+The ticket page (`/backlog/B-NNN`) opens for anyone who may read the ticket; a ticket you may not read shows "not found". It shows who requested the ticket, who it is assigned to (and the agent, if one is named) and the state. An admin, the requester and the assignee can change or clear the assignee. The requester can comment; asking a named person stays for admins. The Backlog list has an Assignee column and an "Assigned to" filter (anyone, me, nobody, a person) and stays for fleet operators.
+
+The mission's ticket owner is set with the `set_ticket_owner` MCP tool; there is no field for it in the mission settings yet.

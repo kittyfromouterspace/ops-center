@@ -14,6 +14,12 @@ defmodule OpsCenterWeb.McpToolCallAuditTest do
   alias OpsCenter.Domain.McpToolCall
   alias OpsCenter.Factory
 
+  # B-5431: a new ticket names a mission.
+  setup do
+    Factory.create!(:project, %{slug: "fixture-m"})
+    :ok
+  end
+
   defp api_key_for(user, minter) do
     {:ok, key} = ApiKey.create(user.id, %{label: "test"}, actor: minter)
     key.__metadata__.plaintext_api_key
@@ -59,7 +65,7 @@ defmodule OpsCenterWeb.McpToolCallAuditTest do
   } do
     assert %{status: 200} =
              mcp_call(conn, key, "create_backlog_item", %{
-               "input" => %{"title" => "recorded"}
+               "input" => %{"project_slugs" => ["fixture-m"], "title" => "recorded"}
              })
 
     assert [call] = await_calls(1)
@@ -73,7 +79,7 @@ defmodule OpsCenterWeb.McpToolCallAuditTest do
     assert is_integer(call.duration_ms)
 
     # Argument SHAPE, not values — the title itself must not be stored.
-    assert call.argument_keys == ["input.title"]
+    assert call.argument_keys == ["input.project_slugs", "input.title"]
   end
 
   test "a FAILED call is recorded as an error despite the HTTP 200", %{conn: conn, key: key} do
@@ -95,7 +101,10 @@ defmodule OpsCenterWeb.McpToolCallAuditTest do
     user = Factory.create!(:user, %{platform_role: :user})
     user_key = api_key_for(user, admin)
 
-    mcp_call(conn, user_key, "create_backlog_item", %{"input" => %{"title" => "nope"}})
+    mcp_call(conn, user_key, "create_backlog_item", %{
+      "input" => %{"project_slugs" => ["fixture-m"], "title" => "nope"}
+    })
+
     assert [call] = await_calls(1)
     assert call.outcome == :error
 
@@ -124,8 +133,14 @@ defmodule OpsCenterWeb.McpToolCallAuditTest do
 
   describe "usage aggregation" do
     test "counts calls and errors per tool", %{conn: conn, key: key} do
-      mcp_call(conn, key, "create_backlog_item", %{"input" => %{"title" => "one"}})
-      mcp_call(conn, key, "create_backlog_item", %{"input" => %{"title" => "two"}})
+      mcp_call(conn, key, "create_backlog_item", %{
+        "input" => %{"project_slugs" => ["fixture-m"], "title" => "one"}
+      })
+
+      mcp_call(conn, key, "create_backlog_item", %{
+        "input" => %{"project_slugs" => ["fixture-m"], "title" => "two"}
+      })
+
       mcp_call(conn, key, "get_backlog_item", %{"input" => %{}})
 
       await_calls(3)

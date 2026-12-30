@@ -14,7 +14,7 @@ everything stack-shaped lives in three places: builder pipeline
 | `:php_plain` | php | 8080 | mariadb | Alpine phpNN for the PHP pin (no framework) | all |
 | `:flask` | python | 8000 | postgresql | python image, gunicorn | all |
 | `:nextjs` | node | 3000 | mariadb | node22 musl, `next start` standalone | all |
-| `:static` | — | 8080 | none | static file server in guest | all |
+| `:static` | — | 8080 | none | nginx in guest, platform start script and heartbeat (B-5432) | all |
 | `:custom` | — | 4000 | by `config["db_engine"]` | BYO builder + contract | all |
 
 **PHP version.** Pin it in the project's `.tool-versions`, like Erlang,
@@ -88,7 +88,18 @@ vars are stack-agnostic and always present):
 - **flask**: `PYTHONUNBUFFERED=1`, `PORT`, `DATABASE_URL` with the
   scheme for its engine (`postgresql://` default, `mysql://` when
   `db_engine` says mariadb).
-- **static**: `PORT`, `SERVER_NAME` only.
+- **static**: `PORT`, `SERVER_NAME` only (plus the heartbeat variables every
+  stack gets).
+
+**Static sites (B-5432).** The repository needs only its pages: `public/`
+when present, else the tree root, with an `index.html`. When it ships no
+executable `bin/<slug>`, the build writes the platform start script there:
+nginx on `PORT`, `/health` answering `ok`, no folder listings, `bin/` and dot
+files not served. The same script sends the in-VM heartbeat: every 30 s (3 s
+until nginx is up) it asks `/health` and, only when nginx answers, posts to
+`HEARTBEAT_ENDPOINT`. Without that heartbeat the control plane would hold the
+site at `await_heartbeat`. A repository that ships its own `bin/<slug>` keeps
+it, and then has to send the heartbeat itself.
 - **custom**: generic baseline (`PORT`, `SERVER_NAME`, syslog/VL URLs).
 
 ### OPS_CENTER_STAGE: test or production (B-26)

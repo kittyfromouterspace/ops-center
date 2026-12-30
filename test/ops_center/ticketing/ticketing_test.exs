@@ -99,7 +99,7 @@ defmodule OpsCenter.TicketingTest do
 
   defp create_item(attrs \\ %{}) do
     defaults = %{title: "Fix the widget", impact: 3, complexity: 2, project_slugs: ["demo"]}
-    {:ok, item} = BacklogItem.create(Map.merge(defaults, attrs), authorize?: false)
+    {:ok, item} = Factory.create_ticket(Map.merge(defaults, attrs), authorize?: false)
     item
   end
 

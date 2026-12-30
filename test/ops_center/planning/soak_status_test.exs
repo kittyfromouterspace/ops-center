@@ -18,19 +18,20 @@ defmodule OpsCenter.Planning.SoakStatusTest do
   @rule_name "OpsCenter.Monitoring.Rules.MeiliActivationLag"
 
   defp ticket(attrs \\ %{}) do
-    BacklogItem
-    |> Ash.Changeset.for_create(
-      :create,
-      Map.merge(
-        %{
-          title: "soak-test-#{System.unique_integer([:positive])}",
-          impact: 3,
-          complexity: 2
-        },
-        attrs
+    {:ok, item} =
+      OpsCenter.Factory.create_ticket(
+        Map.merge(
+          %{
+            title: "soak-test-#{System.unique_integer([:positive])}",
+            impact: 3,
+            complexity: 2
+          },
+          attrs
+        ),
+        authorize?: false
       )
-    )
-    |> Ash.create!(authorize?: false)
+
+    item
   end
 
   defp soak(item, args) do

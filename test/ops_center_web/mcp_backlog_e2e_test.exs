@@ -20,6 +20,12 @@ defmodule OpsCenterWeb.McpBacklogE2ETest do
 
   # Only admins can mint API keys, so issue them with an admin actor (as the
   # operator would when provisioning a collaborator).
+  # B-5431: a new ticket names a mission.
+  setup do
+    Factory.create!(:project, %{slug: "fixture-m"})
+    :ok
+  end
+
   defp api_key_for(user, minter) do
     {:ok, key} = ApiKey.create(user.id, %{label: "test"}, actor: minter)
     key.__metadata__.plaintext_api_key
@@ -49,6 +55,7 @@ defmodule OpsCenterWeb.McpBacklogE2ETest do
     conn =
       mcp_call(conn, key, "create_backlog_item", %{
         "input" => %{
+          "project_slugs" => ["fixture-m"],
           "number" => "B-330",
           "title" => "Filed via MCP",
           "body" => "created through the MCP server end to end"
@@ -100,7 +107,11 @@ defmodule OpsCenterWeb.McpBacklogE2ETest do
 
     assert %{status: 200} =
              mcp_call(conn, key, "create_backlog_item", %{
-               "input" => %{"number" => "B-799", "title" => "Read comments back"}
+               "input" => %{
+                 "project_slugs" => ["fixture-m"],
+                 "number" => "B-799",
+                 "title" => "Read comments back"
+               }
              })
 
     # B-804: the write tools address a ticket by its B-NNN, like everything
@@ -149,12 +160,17 @@ defmodule OpsCenterWeb.McpBacklogE2ETest do
     key = api_key_for(admin, admin)
 
     {:ok, _} =
-      BacklogItem.create(%{number: "B-870", title: "the current maximum"}, authorize?: false)
+      Factory.create_ticket(%{number: "B-870", title: "the current maximum"},
+        authorize?: false
+      )
 
     filed =
       conn
       |> mcp_call(key, "create_backlog_item", %{
-        "input" => %{"title" => "filed without guessing a number"}
+        "input" => %{
+          "project_slugs" => ["fixture-m"],
+          "title" => "filed without guessing a number"
+        }
       })
       |> tool_result()
 
@@ -174,7 +190,7 @@ defmodule OpsCenterWeb.McpBacklogE2ETest do
     key = api_key_for(user, admin)
 
     mcp_call(conn, key, "create_backlog_item", %{
-      "input" => %{"number" => "B-331", "title" => "nope"}
+      "input" => %{"project_slugs" => ["fixture-m"], "number" => "B-331", "title" => "nope"}
     })
 
     # Either the tool reports an error, or the request is rejected — but the row

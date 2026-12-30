@@ -68,6 +68,7 @@ defmodule OpsCenter.Agent.PolicyTest do
             :finding,
             :mission,
             :claim,
+            :inbox,
             :verdict,
             :review
           ])

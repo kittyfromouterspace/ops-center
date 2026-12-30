@@ -56,6 +56,7 @@ defmodule OpsCenter.Planning.BacklogItem do
     data_layer: AshPostgres.DataLayer,
     authorizers: [Ash.Policy.Authorizer]
 
+  alias OpsCenter.Accounts.User
   alias OpsCenter.Planning.BacklogActivity
   alias OpsCenter.Planning.Changes.AllocateNumber
   alias OpsCenter.Planning.Changes.AssignmentStep
@@ -64,10 +65,13 @@ defmodule OpsCenter.Planning.BacklogItem do
   alias OpsCenter.Planning.Changes.LogBacklogActivity
   alias OpsCenter.Planning.Changes.ManageProjectMembership
   alias OpsCenter.Planning.Changes.StampCodeReality
+  alias OpsCenter.Planning.Changes.SubmitTicket
   alias OpsCenter.Planning.Changes.WritePageComment
+  alias OpsCenter.Planning.InboxTools
   alias OpsCenter.Planning.SummaryPage
   alias OpsCenter.Planning.Validations.AskablePerson
   alias OpsCenter.Planning.Validations.NoSecrets
+  alias OpsCenter.Planning.Validations.RequireMission
 
   # B-835: `:soak` is DEPLOYED AND OBSERVING, NOT YET TRUSTED — a live status,
   # because the ticket still owes the decision at the end of the window.
@@ -97,7 +101,15 @@ defmodule OpsCenter.Planning.BacklogItem do
 
   # Loaded on every listing/lookup so "is anyone on this?" and "is there
   # discussion on this?" need no second call.
-  @claim_loads [:live_claim_count, :claimants, :implemented_local_claimants, :comment_count]
+  @claim_loads [
+    :live_claim_count,
+    :claimants,
+    :implemented_local_claimants,
+    :comment_count,
+    # B-5424: who asked and who is on it, as labels.
+    :requester_email,
+    :assignee_email
+  ]
 
   # A single-ticket lookup gets the discussion itself, not just its count
   # (B-799) — reading a ticket and reading what people said about it were two
@@ -110,6 +122,14 @@ defmodule OpsCenter.Planning.BacklogItem do
   postgres do
     table "backlog_items"
     repo OpsCenter.Repo
+
+    # B-5422: no foreign key for the people on a ticket (see the attributes).
+    # The relationships exist only to resolve a label.
+    references do
+      reference :requester, ignore?: true
+      reference :assignee, ignore?: true
+      reference :assigned_by, ignore?: true
+    end
 
     custom_indexes do
       # Ops-agent findings dedup: at most one LIVE (not shipped) ticket per
@@ -177,6 +197,10 @@ defmodule OpsCenter.Planning.BacklogItem do
     define :accept_assignment
     define :decline_assignment, args: [:reason]
     define :inbox
+    define :submit
+    define :assign_to_user
+    define :triage
+    define :withdraw
     define :sent
     define :soak
     define :soaking
@@ -193,7 +217,16 @@ defmodule OpsCenter.Planning.BacklogItem do
     end
 
     read :active do
-      filter expr(status != :shipped)
+      # B-5424: the `assignee` facet of list_backlog.
+      argument :assignee_id, :uuid
+      argument :unassigned, :boolean
+
+      filter expr(
+               status != :shipped and
+                 (is_nil(^arg(:assignee_id)) or assignee_id == ^arg(:assignee_id)) and
+                 (is_nil(^arg(:unassigned)) or is_nil(assignee_id))
+             )
+
       # The README leverage rule: high impact first, then low complexity first.
       prepare build(sort: [impact: :desc, complexity: :asc, number: :asc], load: @claim_loads)
     end
@@ -267,6 +300,17 @@ defmodule OpsCenter.Planning.BacklogItem do
       prepare build(sort: [inserted_at: :desc, number: :asc], load: @claim_loads)
     end
 
+    # B-5424: what an admin has to pick up. Open tickets that were declined
+    # (the assignee said no), or have no assignee and still need triage.
+    read :unowned do
+      filter expr(
+               status not in [:shipped, :superseded, :deferred] and
+                 (assignment_state == :declined or (is_nil(assignee_id) and needs_triage == true))
+             )
+
+      prepare build(sort: [inserted_at: :asc, number: :asc], load: @claim_loads)
+    end
+
     # Free-text + faceted search for the MCP tool (B-289). All arguments are
     # optional; a nil argument drops its clause. ILIKE so it's case-insensitive.
     # The `project` facet matches product membership (B-298); `mission_group`
@@ -279,12 +323,16 @@ defmodule OpsCenter.Planning.BacklogItem do
       argument :project, :string
       argument :family, :string
       argument :mission_group, :string
+      argument :assignee_id, :uuid
+      argument :unassigned, :boolean
 
       filter expr(
-               (is_nil(^arg(:query)) or
-                  fragment("? ILIKE '%' || ? || '%'", title, ^arg(:query)) or
-                  fragment("? ILIKE '%' || ? || '%'", body, ^arg(:query)) or
-                  fragment("? ILIKE '%' || ? || '%'", number, ^arg(:query))) and
+               (is_nil(^arg(:assignee_id)) or assignee_id == ^arg(:assignee_id)) and
+                 (is_nil(^arg(:unassigned)) or is_nil(assignee_id)) and
+                 (is_nil(^arg(:query)) or
+                    fragment("? ILIKE '%' || ? || '%'", title, ^arg(:query)) or
+                    fragment("? ILIKE '%' || ? || '%'", body, ^arg(:query)) or
+                    fragment("? ILIKE '%' || ? || '%'", number, ^arg(:query))) and
                  (is_nil(^arg(:status)) or status == ^arg(:status)) and
                  (is_nil(^arg(:family)) or family == ^arg(:family)) and
                  (is_nil(^arg(:project)) or exists(projects, slug == ^arg(:project))) and
@@ -313,8 +361,14 @@ defmodule OpsCenter.Planning.BacklogItem do
       argument :limit, :integer, allow_nil?: true, constraints: [min: 1]
       argument :offset, :integer, allow_nil?: true, constraints: [min: 0]
 
+      argument :assignee, :string do
+        allow_nil? true
+        description ~s(Optional: "me", an e-mail address, or "none" for unassigned tickets.)
+      end
+
       run fn input, context ->
-        SummaryPage.page(__MODULE__, :active, %{}, input.arguments, context.actor)
+        facets = InboxTools.assignee_facet(input.arguments[:assignee], context.actor)
+        SummaryPage.page(__MODULE__, :active, facets, input.arguments, context.actor)
       end
     end
 
@@ -370,10 +424,107 @@ defmodule OpsCenter.Planning.BacklogItem do
       argument :limit, :integer, allow_nil?: true, constraints: [min: 1]
       argument :offset, :integer, allow_nil?: true, constraints: [min: 0]
 
+      argument :assignee, :string do
+        allow_nil? true
+        description ~s(Optional: "me", an e-mail address, or "none" for unassigned tickets.)
+      end
+
       run fn input, context ->
-        facets = Map.take(input.arguments, [:query, :status, :project, :family, :mission_group])
+        facets =
+          input.arguments
+          |> Map.take([:query, :status, :project, :family, :mission_group])
+          |> Map.merge(InboxTools.assignee_facet(input.arguments[:assignee], context.actor))
+
         SummaryPage.page(__MODULE__, :search, facets, input.arguments, context.actor)
       end
+    end
+
+    # --- Inbox tools (B-5424). Generic actions so the answer is the compact
+    # row; each calls the resource action as the caller (InboxTools), so the
+    # assignment and submit policies decide.
+    action :my_inbox, :map do
+      description "Tickets assigned to the caller, plus the questions waiting for them."
+      argument :agent, :string, allow_nil?: true
+      argument :state, :atom, allow_nil?: true, constraints: [one_of: [:pending, :accepted]]
+      argument :project, :string, allow_nil?: true
+      argument :limit, :integer, allow_nil?: true, constraints: [min: 1]
+      argument :offset, :integer, allow_nil?: true, constraints: [min: 0]
+      run fn input, context -> InboxTools.my_inbox(input.arguments, context.actor) end
+    end
+
+    action :my_sent, :map do
+      description "Open tickets the caller requested."
+      argument :limit, :integer, allow_nil?: true, constraints: [min: 1]
+      argument :offset, :integer, allow_nil?: true, constraints: [min: 0]
+      run fn input, context -> InboxTools.my_sent(input.arguments, context.actor) end
+    end
+
+    action :unowned_queue, :map do
+      description "Open tickets that were declined, or are unassigned and need triage (admin)."
+      argument :limit, :integer, allow_nil?: true, constraints: [min: 1]
+      argument :offset, :integer, allow_nil?: true, constraints: [min: 0]
+      run fn input, context -> InboxTools.unowned(input.arguments, context.actor) end
+    end
+
+    action :send_ticket, :map do
+      description "Send a ticket to a mission."
+      argument :title, :string, allow_nil?: false
+      argument :body, :string, allow_nil?: true
+      argument :project, :string, allow_nil?: false
+      argument :to, :string, allow_nil?: true
+      argument :to_agent, :string, allow_nil?: true
+      run fn input, context -> InboxTools.send_ticket(input.arguments, context.actor) end
+    end
+
+    action :assign_ticket, :map do
+      description "Assign a ticket, by its B-NNN number."
+      argument :number, :string, allow_nil?: false
+      argument :to, :string, allow_nil?: false
+      argument :to_agent, :string, allow_nil?: true
+      argument :note, :string, allow_nil?: true
+      run fn input, context -> InboxTools.assign(input.arguments, context.actor) end
+    end
+
+    action :unassign_ticket, :map do
+      description "Clear a ticket's assignment, by its B-NNN number."
+      argument :number, :string, allow_nil?: false
+      argument :note, :string, allow_nil?: true
+      run fn input, context -> InboxTools.unassign(input.arguments, context.actor) end
+    end
+
+    action :accept_ticket, :map do
+      description "Accept a ticket assigned to the caller."
+      argument :number, :string, allow_nil?: false
+      argument :impact, :integer, allow_nil?: true, constraints: [min: 1, max: 5]
+      argument :complexity, :integer, allow_nil?: true, constraints: [min: 1, max: 5]
+      run fn input, context -> InboxTools.accept(input.arguments, context.actor) end
+    end
+
+    action :decline_ticket, :map do
+      description "Decline a ticket assigned to the caller, with a reason."
+      argument :number, :string, allow_nil?: false
+      argument :reason, :string, allow_nil?: false
+      run fn input, context -> InboxTools.decline(input.arguments, context.actor) end
+    end
+
+    action :withdraw_ticket, :map do
+      description "Withdraw a ticket the caller sent, while it still needs triage."
+      argument :number, :string, allow_nil?: false
+      argument :reason, :string, allow_nil?: true
+      run fn input, context -> InboxTools.withdraw(input.arguments, context.actor) end
+    end
+
+    action :assignees, :map do
+      description "Who the caller may assign a ticket of a mission to."
+      argument :project, :string, allow_nil?: false
+      run fn input, context -> InboxTools.assignees(input.arguments, context.actor) end
+    end
+
+    action :set_mission_ticket_owner, :map do
+      description "Set or clear a mission's ticket owner (admin)."
+      argument :project, :string, allow_nil?: false
+      argument :email, :string, allow_nil?: true
+      run fn input, context -> InboxTools.set_ticket_owner(input.arguments, context.actor) end
     end
 
     create :create do
@@ -405,8 +556,13 @@ defmodule OpsCenter.Planning.BacklogItem do
       # to guess could not see the real maximum (see NumberAllocator).
       allow_nil_input [:number]
 
-      argument :project_slugs, {:array, :string}
+      argument :project_slugs, {:array, :string} do
+        description "Required: the slug of each mission this ticket is about, at least one. A ticket with no mission would be readable by every signed-in user."
+      end
+
       validate NoSecrets
+      # B-5431: a new ticket names a mission. Existing tickets are untouched.
+      validate {RequireMission, on: :create}
 
       # B-5396: a number typed by a person must be a ticket number. The
       # import path (:upsert) is left as it is.
@@ -429,6 +585,34 @@ defmodule OpsCenter.Planning.BacklogItem do
             changeset
         end
       end
+    end
+
+    # B-5423: a member of a mission sends a ticket to it. The caller gives a
+    # title, a body, one mission and optionally an assignee; the server sets
+    # the rest (SubmitTicket). Scores, status, family, repo and number are not
+    # inputs.
+    create :submit do
+      accept [:title, :body]
+
+      argument :project, :string do
+        allow_nil? false
+
+        description "The mission the ticket is for (its slug). You must be a member of it, more than a viewer."
+      end
+
+      argument :to, :string do
+        description ~s(Optional assignee: an e-mail address or "me". Default: the mission's ticket owner.)
+      end
+
+      argument :to_agent, :string do
+        constraints max_length: 100
+        description "Optional agent name when the ticket is for one agent of the assignee."
+      end
+
+      validate NoSecrets
+      change AllocateNumber
+      change {LogBacklogActivity, action: :filed}
+      change SubmitTicket
     end
 
     update :update do
@@ -456,8 +640,12 @@ defmodule OpsCenter.Planning.BacklogItem do
         :soak_rule
       ]
 
-      argument :project_slugs, {:array, :string}
+      argument :project_slugs, {:array, :string} do
+        description "Replaces the ticket's missions. Leave it out to keep them. A ticket that has a mission keeps at least one."
+      end
+
       validate NoSecrets
+      validate {RequireMission, on: :update}
       validate {ValidateSoakWindow, []}
       change StampCodeReality
       change ManageProjectMembership
@@ -562,7 +750,7 @@ defmodule OpsCenter.Planning.BacklogItem do
         description ~s(The assignee: the e-mail address of an active user who can read the ticket, or "me".)
       end
 
-      argument :agent, :string do
+      argument :to_agent, :string do
         constraints max_length: 100
 
         description "Optional agent name (the name claims use) when the ticket is for one agent of that user."
@@ -578,6 +766,40 @@ defmodule OpsCenter.Planning.BacklogItem do
       argument :note, :string, constraints: [max_length: 10_000]
       validate {NoSecrets, arguments: [:note]}
       change {AssignmentStep, step: :unassign}
+    end
+
+    # Internal: assign by user id. Called by SubmitTicket (the named assignee
+    # or the mission's ticket owner); never an MCP tool.
+    update :assign_to_user do
+      require_atomic? false
+      argument :user_id, :uuid, public?: false
+      argument :to_agent, :string, public?: false
+      argument :via, :string, public?: false
+      change {AssignmentStep, step: :assign, by: :id}
+    end
+
+    # B-5423: an admin triages a ticket nobody accepted.
+    update :triage do
+      require_atomic? false
+      argument :impact, :integer, constraints: [min: 1, max: 5]
+      argument :complexity, :integer, constraints: [min: 1, max: 5]
+      change set_attribute(:needs_triage, false)
+      change set_attribute(:impact, arg(:impact)), where: [present(:impact)]
+      change set_attribute(:complexity, arg(:complexity)), where: [present(:complexity)]
+      change {LogBacklogActivity, action: :updated}
+    end
+
+    # B-5423: the requester takes a ticket back while nobody has triaged it.
+    # No new status: it becomes `deferred`, and the trail says who withdrew.
+    update :withdraw do
+      require_atomic? false
+      argument :reason, :string, constraints: [max_length: 10_000]
+      validate {NoSecrets, arguments: [:reason]}
+
+      validate attribute_equals(:needs_triage, true),
+        message: "This ticket has been triaged and can no longer be withdrawn. Ask the assignee or an admin."
+
+      change {AssignmentStep, step: :withdraw}
     end
 
     # Accepting is also triage: it clears `needs_triage`, and the scores can
@@ -678,25 +900,68 @@ defmodule OpsCenter.Planning.BacklogItem do
     end
 
     # B-5423: staff (admin, user, agent key) read every ticket. A mission user
-    # reads a ticket only when it is linked to a mission they are a member of;
-    # a ticket with no mission is not theirs to read. The same rule is on
-    # BacklogActivity, BacklogClaim and BacklogItemProject.
+    # reads a ticket that has no mission, or is linked to a mission they are a
+    # member of (owner decision 2026-12-27); a ticket linked only to other
+    # missions is hidden. The same rule is on BacklogActivity and BacklogClaim.
     policy action_type(:read) do
       authorize_if OpsCenter.Access.Checks.BacklogStaff
+      authorize_if expr(not exists(projects, true))
       authorize_if expr(exists(projects.memberships, user_id == ^actor(:id)))
+      # ...and what they asked for or are asked to do, even after a
+      # membership ends.
+      authorize_if expr(requester_id == ^actor(:id))
+      authorize_if expr(assignee_id == ^actor(:id))
+    end
+
+    # B-5424: the two admin-only tools among the inbox actions. The others
+    # are open to any key; the action they call decides.
+    policy action([:unowned_queue, :set_mission_ticket_owner]) do
+      authorize_if actor_attribute_equals(:platform_role, :admin)
     end
 
     # Decision #3/#4: only admins write. Enforced on the action, so a
     # user/mission_user MCP key (B-291) is rejected here, not merely unlisted.
-    policy action_type([:create, :destroy]) do
+    policy action_type(:destroy) do
       authorize_if actor_attribute_equals(:platform_role, :admin)
+    end
+
+    policy action_type(:create) do
+      authorize_if actor_attribute_equals(:platform_role, :admin)
+      authorize_if action(:submit)
+    end
+
+    # B-5423: sending a ticket to a mission is for its members (not viewers)
+    # and for fleet operators.
+    policy action(:submit) do
+      authorize_if OpsCenter.Access.Checks.MissionContributor
     end
 
     # Every applicable policy must pass: the assignment actions get through
     # here and are decided by their own policies below.
     policy action_type(:update) do
       authorize_if actor_attribute_equals(:platform_role, :admin)
-      authorize_if action([:assign, :unassign, :accept_assignment, :decline_assignment])
+
+      authorize_if action([
+                     :assign,
+                     :unassign,
+                     :accept_assignment,
+                     :decline_assignment,
+                     :comment,
+                     :comment_from_page,
+                     :withdraw
+                   ])
+    end
+
+    # B-5423: the requester may add to their own ticket. B-5425: on the
+    # ticket page too (the page offers "ask a person" to admins only).
+    policy action([:comment, :comment_from_page]) do
+      authorize_if actor_attribute_equals(:platform_role, :admin)
+      authorize_if expr(requester_id == ^actor(:id))
+    end
+
+    # Only the requester withdraws; an admin defers or supersedes instead.
+    policy action(:withdraw) do
+      authorize_if expr(requester_id == ^actor(:id))
     end
 
     # B-5422: an admin, the requester (their own ticket) or the current
@@ -976,6 +1241,24 @@ defmodule OpsCenter.Planning.BacklogItem do
       sort renewed_at: :desc
     end
 
+    # B-5422/B-5424: only to resolve a label (`requester_email`,
+    # `assignee_email`). No foreign key, the user may be gone.
+    belongs_to :requester, User do
+      define_attribute? false
+      source_attribute :requester_id
+    end
+
+    belongs_to :assignee, User do
+      define_attribute? false
+      source_attribute :assignee_id
+    end
+
+    # B-5425: who assigned it, for the "who sent" column of the Inbox.
+    belongs_to :assigned_by, User do
+      define_attribute? false
+      source_attribute :assigned_by_id
+    end
+
     # Product membership (B-298): which fleet projects this ticket concerns.
     # Many-to-many so cross-project tickets carry several links.
     many_to_many :projects, OpsCenter.Domain.Project do
@@ -1017,6 +1300,23 @@ defmodule OpsCenter.Planning.BacklogItem do
     # (`comments`) or the `backlog_activity` tool.
     count :comment_count, :comments do
       public? true
+    end
+
+    # B-5424: who asked and who is on it, readable. `authorize? false` for the
+    # reason `BacklogActivity.actor_email` gives: a mission user may read only
+    # their own User row, and whoever may read a ticket may see its people.
+    first :requester_email, :requester, :email do
+      public? true
+      authorize? false
+    end
+
+    first :assignee_email, :assignee, :email do
+      public? true
+      authorize? false
+    end
+
+    first :assigned_by_email, :assigned_by, :email do
+      authorize? false
     end
   end
 

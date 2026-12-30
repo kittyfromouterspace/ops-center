@@ -295,7 +295,14 @@ defmodule OpsCenterWeb.MissionControlLive do
         id: "questions",
         label: "Questions for you",
         count: c.questions,
-        href: "/backlog#waiting-for-you"
+        href: "/inbox"
+      },
+      # B-5425: pending only; an accepted ticket no longer asks for anything.
+      %{
+        id: "assigned",
+        label: "Tickets assigned to you",
+        count: Map.get(c, :assigned, 0),
+        href: "/inbox"
       },
       %{
         id: "approvals",

@@ -64,6 +64,8 @@ defmodule OpsCenter.Domain do
     :domain,
     :domains,
     :mission_group,
+    # B-5423: the mission's ticket owner, a user id. Not secret.
+    :ticket_owner_id,
     # B-5260: test/live environment and the live project's test slug.
     :environment,
     :environment_of,

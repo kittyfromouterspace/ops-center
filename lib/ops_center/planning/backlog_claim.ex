@@ -288,10 +288,13 @@ defmodule OpsCenter.Planning.BacklogClaim do
 
     # Reads mirror BacklogItem (B-5423). Seeing who is on a ticket is exactly as
     # sensitive as seeing the ticket: staff read every claim, a mission user
-    # only the claims on a ticket of their missions.
+    # the claims on a ticket with no mission or of one of their missions.
     policy action_type(:read) do
       authorize_if OpsCenter.Access.Checks.BacklogStaff
+      authorize_if expr(not exists(backlog_item.projects, true))
       authorize_if expr(exists(backlog_item.projects.memberships, user_id == ^actor(:id)))
+      authorize_if expr(backlog_item.requester_id == ^actor(:id))
+      authorize_if expr(backlog_item.assignee_id == ^actor(:id))
     end
 
     # Claiming is neither an infra mutation nor a ticket edit — it is a report
@@ -568,6 +571,7 @@ defmodule OpsCenter.Planning.BacklogClaim do
   defp do_mark_implemented(args, actor) do
     with {:ok, item} <- fetch_item(args.number, actor),
          :ok <- refuse_if_shipped(item, "mark implemented"),
+         :ok <- may_flip_status(item, actor),
          {:ok, claim} <- fetch_or_open_claim(item, args, actor) do
       attrs = %{branch: args[:branch] || claim.branch, commit_sha: args[:commit]}
 
@@ -618,7 +622,8 @@ defmodule OpsCenter.Planning.BacklogClaim do
 
   # Staff (admin, user, agent key) fetch privileged: claims by them are never
   # refused. B-5423: for anyone else the BacklogItem read policy decides, so a
-  # mission user reaches only tickets of their missions. A ticket they may not
+  # mission user reaches tickets with no mission and tickets of their
+  # missions. A ticket they may not
   # read answers exactly like a number that does not exist; the response of a
   # claim carries the title, the status and the other claimants.
   defp fetch_item(number, actor) do
@@ -635,6 +640,36 @@ defmodule OpsCenter.Planning.BacklogClaim do
       {:error, error} -> {:error, tool_error("could not read #{number}: #{describe(error)}")}
     end
   end
+
+  # mark_implemented flips the ticket's status, so it is a write. A mission
+  # user reads tickets with no mission (B-5423) but may flip only a ticket of
+  # one of their missions. Claiming and releasing are reports about the
+  # caller's own work and follow the read rule.
+  defp may_flip_status(item, actor) do
+    if OpsCenter.Access.backlog_staff?(actor) or member_of_item_mission?(item, actor) or
+         assignee?(item, actor) do
+      :ok
+    else
+      {:error,
+       tool_error(
+         "#{item.number} can be marked implemented only by staff, its assignee or a member of one of its missions. You can still claim it."
+       )}
+    end
+  end
+
+  defp member_of_item_mission?(item, %{id: actor_id}) when is_binary(actor_id) do
+    # authz: this is the authorization decision, over the actor's own memberships.
+    BacklogItem
+    |> Ash.Query.filter(id == ^item.id and exists(projects.memberships, user_id == ^actor_id))
+    |> Ash.exists?(authorize?: false)
+  end
+
+  defp member_of_item_mission?(_item, _actor), do: false
+
+  # B-5422: the assignee is the one asked to do the work.
+  defp assignee?(%{assignee_id: assignee_id}, %{id: actor_id}) when is_binary(assignee_id), do: assignee_id == actor_id
+
+  defp assignee?(_item, _actor), do: false
 
   defp refuse_if_shipped(%{status: :shipped, number: number}, verb),
     do: {:error, tool_error("#{number} is already shipped — nothing to #{verb}.")}
