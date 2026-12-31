@@ -296,6 +296,10 @@ defmodule OpsCenter.Monitoring.Registry do
     OpsCenter.Monitoring.Rules.AppHeartbeatStale,
     # B-1550: the app prober itself went quiet (frozen app_probe_at, fresh pump).
     OpsCenter.Monitoring.Rules.AppProbeStale,
+    # B-87: an HTTP app that does not answer the host probe while its VM is up
+    # and its in-VM heartbeat is fresh or was never sent (runtimes that send the
+    # heartbeat from their own loop, sites that send none). Notify after 180 s.
+    OpsCenter.Monitoring.Rules.AppNotServing,
     # B-608 (Pillar 1 of B-607): a node that is BEATING but self-reports it cannot
     # make progress — the "mode B" wedge (DB pool exhausted / Oban producer
     # stalled) a wall-clock heartbeat can't see. Reads the in-VM ReplicaState

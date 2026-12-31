@@ -113,7 +113,10 @@ defmodule OpsCenter.Monitoring.Rules.AppNotServingTest do
       project =
         Factory.create!(
           :project,
-          Map.merge(%{slug: "ans#{System.unique_integer([:positive])}", health_check_strategy: :http}, attrs)
+          Map.merge(
+            %{slug: "ans#{System.unique_integer([:positive])}", health_check_strategy: :http},
+            attrs
+          )
         )
 
       ProjectIntent
@@ -135,7 +138,7 @@ defmodule OpsCenter.Monitoring.Rules.AppNotServingTest do
           %{
             observed_ip: "172.20.1.50",
             app_last_heartbeat_at: now,
-            app_probe_at: DateTime.add(now, -20, :second)
+            app_probe_at: DateTime.shift(now, second: -20)
           },
           attrs
         )

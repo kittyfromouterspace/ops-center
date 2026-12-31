@@ -597,6 +597,9 @@ defmodule OpsCenter.Domain.Alert do
                     # B-1550: the host-side app prober stopped producing
                     # readings while the host heartbeats (a frozen probe clock)
                     :app_probe_stale,
+                    # B-87: an HTTP app that does not answer the host probe
+                    # while its VM is up and its heartbeat is fresh or absent
+                    :app_not_serving,
                     # B-860: how far a serving host's RECEIVED hwm trails the
                     # builder's newest cut — the ship half as an outcome rather
                     # than an error, so it also covers a send that is never
