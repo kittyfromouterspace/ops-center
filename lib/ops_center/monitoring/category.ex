@@ -38,6 +38,7 @@ defmodule OpsCenter.Monitoring.Category do
     app_down_vm_present: :availability,
     app_health_critical: :availability,
     app_heartbeat_stale: :availability,
+    app_not_serving: :availability,
     app_degraded: :availability,
     health_signal_stale: :availability,
     ha_proxy_down: :availability,
