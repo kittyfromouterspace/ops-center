@@ -60,6 +60,8 @@ No database migrations. The Elixir libraries stay at v1.1.0.
   nightly MySQL dumps by setting `db_backup_mysql_enabled: true` for its
   replica host. See `infrastructure/runbooks/database-backups.md`, "MySQL and
   MariaDB", for which host, the off-site limits and how to restore.
+- `deploy-backups.yml --check --diff` no longer prints the internal API
+  token: the env file task shows no diff.
 - `backup_stale` names the engine of a MySQL/MariaDB database
   (`shop (mysql)`) and carries `engine` in its metadata. It no longer fires
   for Redis rows, which nothing dumps. No migration.

@@ -396,6 +396,14 @@ defmodule OpsCenter.Infrastructure.DbBackupScriptTest do
              "MYSQL_MAX_REPLICA_LAG_SECONDS={{ db_backup_mysql_max_replica_lag }}"
   end
 
+  # The env file holds the internal API token: `--check --diff` must not print it.
+  test "the env file task never shows a diff" do
+    tasks = File.read!(Path.expand("../../infrastructure/roles/db_backup/tasks/main.yml", __DIR__))
+
+    [_, task] = Regex.run(~r/- name: Write db-backup env file\n(.*?)\n\n/s, tasks)
+    assert task =~ ~r/^  diff: false$/m
+  end
+
   test "the root password never appears on a command line", ctx do
     run(ctx, ["MYSQL_BACKUP_ENABLED=true"], [{"FAKE_PG_DBS", "app"}, {"FAKE_SQL_DBS", "shop"}])
     log = File.read!(Path.join(ctx.out, "podman.log"))

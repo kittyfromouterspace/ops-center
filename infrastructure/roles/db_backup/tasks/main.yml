@@ -185,6 +185,8 @@
     owner: root
     group: root
     mode: "0600"
+  # The file holds the internal API token: `--diff` would print it.
+  diff: false
 
 - name: Install db-backup script
   ansible.builtin.copy:
