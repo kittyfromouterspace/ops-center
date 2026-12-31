@@ -28,7 +28,11 @@ nftables_guest_l2_tap_prefixes:
   - "t-exam-"   # example_app
   - "t-ops--"   # ops_center
 nftables_guest_l2_ops_tap_prefix: "t-ops-"
-# HealthChecker probes `project.port || 4000` (build_agent listens on 4001).
+# The control plane reaches same-host guests on these ports only (its health
+# request and cron runs go to `project.port || 4000`; build_agent listens on
+# 4001). An app on another port (static and Laravel 8080, Node 3000) is not
+# reachable this way on its own host: add its port here. The health row does
+# not depend on it (B-86: it falls back to the host agent's probe).
 nftables_guest_l2_app_ports: "4000, 4001"
 # true = ENFORCE (since 2026-11-14). false = OBSERVE: other guest<->guest frames are accepted, counted
 # (`b2715-guest-l2-other`) and their tap pair recorded in @denied_pairs.
