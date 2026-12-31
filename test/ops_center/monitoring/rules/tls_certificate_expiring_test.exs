@@ -145,6 +145,14 @@ defmodule OpsCenter.Monitoring.Rules.TlsCertificateExpiringTest do
       assert TlsCertificateExpiring.findings_for(rows, @now) == []
     end
 
+    test "B-100: the same never-public names certificate issuing refuses" do
+      rows =
+        for d <- ~w(ops-center.internal box.lan app.local),
+            do: row(domain: d, checked_at: DateTime.shift(@now, day: -2))
+
+      assert TlsCertificateExpiring.findings_for(rows, @now) == []
+    end
+
     test "a real domain that has never been read still warns" do
       [_] =
         TlsCertificateExpiring.findings_for(

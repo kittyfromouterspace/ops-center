@@ -92,6 +92,55 @@ defmodule OpsCenter.Jobs.TenantCertificatesTest do
     end
   end
 
+  describe "CertExpiryCheck drops the status of a domain nobody serves any more (B-100)" do
+    setup do
+      prev = Application.get_env(:ops_center, :cert_probe_fun)
+      on_exit(fn -> restore(:cert_probe_fun, prev) end)
+
+      expiry = DateTime.utc_now() |> DateTime.shift(day: 60) |> DateTime.truncate(:second)
+
+      Application.put_env(:ops_center, :cert_probe_fun, fn _domain -> {:ok, expiry, "Test CA"} end)
+
+      :ok
+    end
+
+    defp served_project do
+      project =
+        Factory.create!(:project, %{
+          domain: "shop-#{System.unique_integer([:positive])}.example.org"
+        })
+
+      ProjectIntent
+      |> Ash.Changeset.for_create(
+        :upsert_for_project,
+        %{project_id: project.id, desired_version: "v1", replica_servers: ["server1"]},
+        authorize?: false
+      )
+      |> Ash.create!()
+
+      project
+    end
+
+    test "the row of a domain that left the list is removed; a served domain's row stays" do
+      project = served_project()
+      # A project's earlier name: recorded once, never served again.
+      {:ok, _} = record("old-name.example.org", nil, "{:connect, :nxdomain}")
+
+      assert :ok = perform_job(CertExpiryCheck, %{})
+
+      assert row_for("old-name.example.org") == nil
+      assert row_for(project.domain)
+    end
+
+    test "with no served domain nothing is removed (an unreadable list must not wipe the table)" do
+      {:ok, _} = record("kept.example.org", nil, "{:connect, :timeout}")
+
+      assert :ok = perform_job(CertExpiryCheck, %{})
+
+      assert row_for("kept.example.org")
+    end
+  end
+
   describe "Project.update requests certificates for new names" do
     test "a provisioned project's new domain is requested" do
       project = provisioned_project()

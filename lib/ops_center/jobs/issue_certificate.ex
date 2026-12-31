@@ -74,6 +74,13 @@ defmodule OpsCenter.Jobs.IssueCertificate do
 
   @reserved_suffixes ~w(.internal .local .lan .localhost .test .invalid .example)
 
+  @doc """
+  Suffixes that can never carry a public certificate (reserved or private
+  names). One list: `TlsCertificateExpiring` judges no row for these either.
+  """
+  @spec reserved_suffixes() :: [String.t()]
+  def reserved_suffixes, do: @reserved_suffixes
+
   @doc false
   def issuable_name?(domain) do
     name = String.downcase(domain)
