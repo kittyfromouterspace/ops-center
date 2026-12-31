@@ -239,7 +239,7 @@ defmodule OpsCenter.VictoriaLogs.Client do
     # Query cluster nodes (each has its own local VictoriaLogs)
     node_tasks =
       Enum.map(all_nodes, fn target_node ->
-        Task.async(fn -> {target_node, query_on_node(target_node, query_string, opts)} end)
+        {target_node, Task.async(fn -> query_on_node(target_node, query_string, opts) end)}
       end)
 
     # B-1613: a peer ops_center node that is not connected would silently drop
@@ -249,28 +249,21 @@ defmodule OpsCenter.VictoriaLogs.Client do
     # Query remote VictoriaLogs endpoints directly over HTTP
     remote_tasks =
       Enum.map(remote_endpoints() ++ fallbacks, fn {name, url} ->
-        Task.async(fn -> {name, query_remote(url, query_string, opts)} end)
+        {name, Task.async(fn -> query_remote(url, query_string, opts) end)}
       end)
 
-    all_tasks = node_tasks ++ remote_tasks
+    sourced = node_tasks ++ remote_tasks
 
-    {logs, errors} =
-      all_tasks
+    yields =
+      sourced
+      |> Enum.map(&elem(&1, 1))
       |> Task.yield_many(timeout)
-      |> Enum.reduce({[], []}, fn
-        {_task, {:ok, {_source, {:ok, entries}}}}, {logs, errors} ->
-          {logs ++ entries, errors}
-
-        {_task, {:ok, {source, {:error, reason}}}}, {logs, errors} ->
-          {logs, [{source, reason} | errors]}
-
-        {task, nil}, {logs, errors} ->
-          Task.shutdown(task, :brutal_kill)
-          {logs, errors}
-
-        _, {logs, errors} ->
-          {logs, errors}
+      |> Enum.zip_with(sourced, fn {task, result}, {source, _task} ->
+        if is_nil(result), do: Task.shutdown(task, :brutal_kill)
+        {source, result}
       end)
+
+    {logs, errors} = collect_results(yields)
 
     merged =
       logs
@@ -281,6 +274,31 @@ defmodule OpsCenter.VictoriaLogs.Client do
       |> Enum.take(limit)
 
     {:ok, merged, gap_errors ++ errors}
+  end
+
+  @doc """
+  Fold per-source results into `{entries, errors}` (pure; public for tests).
+
+  B-84: a source that did not answer in time, or whose task exited, is an
+  ERROR. It used to be dropped, which made an incomplete result look complete
+  — and "no lines" must only ever read as "nothing is failing" when every
+  source answered.
+  """
+  @spec collect_results([
+          {term(), {:ok, {:ok, [map()]} | {:error, term()}} | {:exit, term()} | nil}
+        ]) ::
+          {[map()], [{term(), term()}]}
+  def collect_results(yields) do
+    {logs, errors} =
+      Enum.reduce(yields, {[], []}, fn
+        {_source, {:ok, {:ok, entries}}}, {logs, errors} -> {[entries | logs], errors}
+        {source, {:ok, {:error, reason}}}, {logs, errors} -> {logs, [{source, reason} | errors]}
+        {source, nil}, {logs, errors} -> {logs, [{source, :timeout} | errors]}
+        {source, {:exit, reason}}, {logs, errors} -> {logs, [{source, {:exit, reason}} | errors]}
+        {source, other}, {logs, errors} -> {logs, [{source, {:unexpected, other}} | errors]}
+      end)
+
+    {logs |> Enum.reverse() |> Enum.concat(), Enum.reverse(errors)}
   end
 
   defp query_on_node(target_node, query_string, opts) when target_node == node() do

@@ -74,8 +74,9 @@ defmodule OpsCenter.LogAnalysis.Rules.TransportErrorClass do
   # Scopes are `<service>/<class>` (the `/` lets Attribution read the project
   # from the scope, like `<project>/<package>` on dep alerts); a scan covers every class of every service
   # it saw lines for, so a class that stopped while the service keeps logging
-  # other transport errors resolves. (A service that went fully quiet is not
-  # covered; the correlator ages such findings out by last re-detection.)
+  # other transport errors resolves even when the result page was full. (A
+  # service that went fully quiet resolves through the scanner's complete-scan
+  # coverage, B-84.)
   @impl true
   def scopes(entries) do
     entries

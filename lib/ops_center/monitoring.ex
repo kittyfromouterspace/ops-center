@@ -422,6 +422,27 @@ defmodule OpsCenter.Monitoring do
   end
 
   @doc """
+  Resolve every active alert of `rule_module`'s type EXCEPT those whose scope
+  is in `keep_scope_keys` (B-84). For an out-of-band detector whose pass saw
+  its whole domain: whatever it did not re-detect has cleared. The caller
+  must only use this after a complete observation — an incomplete one must
+  go through `resolve_scoped/2` with the scopes it actually covered.
+  """
+  @spec resolve_scoped_except(module(), [term()]) :: :ok
+  def resolve_scoped_except(rule_module, keep_scope_keys) do
+    type = alert_type(rule_module)
+    keep = MapSet.new(keep_scope_keys, &service_name(rule_module, &1))
+
+    Enum.each(safe_active_alerts(), fn alert ->
+      if alert.alert_type == type and not MapSet.member?(keep, alert.service_name) do
+        resolve(alert)
+      end
+    end)
+
+    :ok
+  end
+
+  @doc """
   Partial dispatch: upserts findings without resolving other active alerts.
 
   Used by out-of-band finders (e.g. `ReconcilerWatchdog`) that submit a

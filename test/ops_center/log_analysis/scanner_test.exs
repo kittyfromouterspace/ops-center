@@ -201,6 +201,72 @@ defmodule OpsCenter.LogAnalysis.ScannerTest do
     assert status_of(:success_rule, "svc-loud") == :new
   end
 
+  describe "a service that went fully quiet (B-84)" do
+    # Every rule queries problem lines only, so a service whose problem is
+    # really fixed returns NO lines. Before B-84 that scope was "not covered"
+    # and its finding (and alert) stayed open for ever.
+
+    test "a complete scan with no lines for a scope resolves its finding" do
+      active_finding(:success_rule, "svc-silent")
+      active_finding(:success_rule, "svc-loud")
+
+      set_response({:ok, [%{"service" => "svc-loud", "detect" => true, "_msg" => "still failing"}], []})
+
+      assert :ok = Scanner.run_all_rules([SuccessRule])
+
+      assert status_of(:success_rule, "svc-silent") == :resolved
+      assert status_of(:success_rule, "svc-loud") == :new
+    end
+
+    test "a complete scan that returned nothing at all resolves the rule's findings" do
+      active_finding(:success_rule, "svc-silent")
+      set_response({:ok, [], []})
+
+      assert :ok = Scanner.run_all_rules([SuccessRule])
+
+      assert status_of(:success_rule, "svc-silent") == :resolved
+    end
+
+    test "an empty result with a peer error resolves nothing" do
+      active_finding(:success_rule, "svc-silent")
+      set_response({:ok, [], [{"peer-2", :timeout}]})
+
+      assert :ok = Scanner.run_all_rules([SuccessRule])
+
+      assert status_of(:success_rule, "svc-silent") == :new
+    end
+
+    test "a result cut at the rule's limit covers only the scopes it saw" do
+      active_finding(:success_rule, "svc-unseen")
+      active_finding(:success_rule, "svc-seen")
+
+      # SuccessRule keeps the default limit (200): a full page may have cut
+      # svc-unseen's lines off, so only svc-seen (observed, not detected) resolves.
+      page = for _ <- 1..SuccessRule.limit(), do: %{"service" => "svc-seen", "_msg" => "noise"}
+      set_response({:ok, page, []})
+
+      assert :ok = Scanner.run_all_rules([SuccessRule])
+
+      assert status_of(:success_rule, "svc-unseen") == :new
+      assert status_of(:success_rule, "svc-seen") == :resolved
+    end
+
+    test "one rule's complete scan does not resolve another rule's findings" do
+      active_finding(:success_rule, "svc-silent")
+      active_finding(:failing_rule, "svc-silent")
+
+      set_response(fn
+        "fake-success" -> {:ok, [], []}
+        "fake-failure" -> {:error, :timeout}
+      end)
+
+      assert :ok = Scanner.run_all_rules([SuccessRule, FailingRule])
+
+      assert status_of(:success_rule, "svc-silent") == :resolved
+      assert status_of(:failing_rule, "svc-silent") == :new
+    end
+  end
+
   describe "a log rule's escalated Alert resolves with its condition (B-2192)" do
     alias OpsCenter.Domain.Alert
     alias OpsCenter.LogAnalysis.Rules.ErrorRateSpike
@@ -244,6 +310,26 @@ defmodule OpsCenter.LogAnalysis.ScannerTest do
 
       refute spike_active?("b2192-calm")
       assert spike_active?("b2192-loud")
+    end
+
+    test "B-84: a service with no error lines at all has its alert resolved" do
+      spike_alert("b84-silent")
+      spike_alert("b84-loud")
+
+      set_response({:ok, for(_ <- 1..20, do: error_at("b84-loud", 10)), []})
+
+      assert :ok = Scanner.run_all_rules([ErrorRateSpike])
+
+      refute spike_active?("b84-silent")
+      assert spike_active?("b84-loud")
+    end
+
+    test "B-84: an empty result with a peer error resolves no alert" do
+      spike_alert("b84-unseen")
+      set_response({:ok, [], [{"peer-2", :timeout}]})
+
+      assert :ok = Scanner.run_all_rules([ErrorRateSpike])
+      assert spike_active?("b84-unseen")
     end
 
     test "a failed query resolves no alert" do

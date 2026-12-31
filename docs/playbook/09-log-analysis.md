@@ -71,7 +71,17 @@ Key modules:
 4. **Formatted** — `DiagnosticFormat` produces agent-actionable text stored in `agent_context`
 5. **Alerted** (critical only) — `AlertManager.submit_findings/1` for `:critical` severity
 6. **Displayed** — `/log-analysis` shows active findings with drill-down
-7. **Resolved** — automatically when the pattern is no longer detected on the next scan
+7. **Resolved** — automatically when the pattern is no longer detected on the next scan, together with the alert a critical finding raised
+
+Resolution needs evidence that the scan could have seen the problem (B-1465, B-84):
+
+| Scan of the rule | What resolves |
+|---|---|
+| Complete: every VictoriaLogs peer answered and the result is below the rule's `limit` | Every open finding of the rule that was not re-detected, including one whose service logs nothing any more |
+| Clean but cut at `limit` | Only findings whose scope appears in the returned lines (`scopes/1`) |
+| Query failed, detector crashed, a peer errored or timed out | Nothing |
+
+A rule's query matches problem lines only, so a fixed service returns no lines. That silence is the all-clear, and it only counts when the scan was complete.
 
 ---
 

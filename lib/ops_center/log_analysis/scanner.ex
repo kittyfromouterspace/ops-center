@@ -48,10 +48,19 @@ defmodule OpsCenter.LogAnalysis.Scanner do
   Run every rule and resolve stale findings.
 
   Returns `:ok`. A rule's run reports its COVERAGE separately from its
-  detections: only scopes covered by a fully-successful scan of that rule may
-  have that rule's stale findings resolved (same shape B-1071 gave the
-  alerting side). A failed query, a crashed detector or a partial peer result
-  is a coverage gap, never an all-clear.
+  detections (same shape B-1071 gave the alerting side). A failed query, a
+  crashed detector or a partial peer result is a coverage gap, never an
+  all-clear.
+
+  Two kinds of coverage (B-84):
+
+    * a **complete** scan — every peer answered and the result was not cut at
+      the rule's limit — covers every scope of that rule. Rules query problem
+      lines only, so a service whose problem is fixed returns no lines at
+      all; that silence is the all-clear, and it is only trustworthy when the
+      scan was complete;
+    * a clean but **truncated** scan covers only the scopes it saw (B-1465):
+      a scope missing from a full page may simply have been cut off.
   """
   def run_all_rules(rules \\ Registry.rules()) do
     results = Enum.map(rules, &run_rule/1)
@@ -60,11 +69,17 @@ defmodule OpsCenter.LogAnalysis.Scanner do
     # covers its scopes. Findings detected under a partial peer result are
     # still persisted (they are real), but nothing resolves.
     covered_pairs =
-      for {:ok, rule, covered, _persists, []} <- results,
+      for {:ok, rule, covered, _persists, [], _complete?} <- results,
           scope <- MapSet.to_list(covered) do
         # Keyed on the rule's FINDING name, not the module: LogFinding rows
         # (and therefore resolution) speak {rule_name, scope_key}.
         {rule.rule_name(), scope}
+      end
+
+    # B-84: rules whose scan was complete cover ALL their scopes.
+    complete_rules =
+      for {:ok, rule, _covered, _persists, [], true} <- results, into: MapSet.new() do
+        to_string(rule.rule_name())
       end
 
     # Every detected-or-attempted scope counts as "still active", including
@@ -72,7 +87,7 @@ defmodule OpsCenter.LogAnalysis.Scanner do
     persisted_keys =
       results
       |> Enum.flat_map(fn
-        {:ok, _rule, _covered, persists, _errors} -> persists
+        {:ok, _rule, _covered, persists, _errors, _complete?} -> persists
         {:error, _} -> []
       end)
       |> MapSet.new(fn
@@ -80,7 +95,7 @@ defmodule OpsCenter.LogAnalysis.Scanner do
         {:error, {rule_name, scope_key}, _reason} -> {rule_name, scope_key}
       end)
 
-    resolve_stale(covered_pairs, persisted_keys)
+    resolve_stale(covered_pairs, complete_rules, persisted_keys)
     resolve_stale_alerts(results, persisted_keys)
     :ok
   end
@@ -92,16 +107,20 @@ defmodule OpsCenter.LogAnalysis.Scanner do
   # loop behind one of them was fixed). Clear the alert with the same
   # coverage rule as the LogFinding: a scope a fully-successful scan of the
   # owning rule covered and did not re-detect.
+  #
+  # B-84: after a COMPLETE scan every alert of the rule that was not
+  # re-detected clears, whether or not its service still logs anything.
   defp resolve_stale_alerts(results, persisted_keys) do
-    for {:ok, rule, covered, _persists, []} <- results do
-      quiet =
-        covered
-        |> MapSet.to_list()
-        |> Enum.reject(&MapSet.member?(persisted_keys, {rule.rule_name(), &1}))
+    for {:ok, rule, covered, _persists, [], complete?} <- results do
+      still_active = scopes_of(persisted_keys, rule.rule_name())
 
       # Per rule: one rule's failure must not skip the others' resolution.
       try do
-        Monitoring.resolve_scoped(rule, quiet)
+        if complete? do
+          Monitoring.resolve_scoped_except(rule, still_active)
+        else
+          Monitoring.resolve_scoped(rule, MapSet.to_list(covered) -- still_active)
+        end
       rescue
         e ->
           Logger.warning("LogAnalysis.Scanner: resolving #{inspect(rule)} alerts failed: #{Exception.message(e)}")
@@ -109,6 +128,11 @@ defmodule OpsCenter.LogAnalysis.Scanner do
     end
 
     :ok
+  end
+
+  defp scopes_of(persisted_keys, rule_name) do
+    name = to_string(rule_name)
+    for {rule, scope} <- persisted_keys, to_string(rule) == name, do: scope
   end
 
   # B-1465 (MON-01): a rule run reports its COVERAGE separately from its
@@ -137,7 +161,10 @@ defmodule OpsCenter.LogAnalysis.Scanner do
           |> rule_module.detect()
           |> Enum.map(&persist_finding(&1, rule_module))
 
-        {:ok, rule_module, covered, persists, errors}
+        # B-84: complete = every peer answered AND the page was not full.
+        complete? = errors == [] and length(entries) < limit
+
+        {:ok, rule_module, covered, persists, errors, complete?}
 
       {:error, reason} ->
         Logger.warning("LogAnalysis.Scanner: #{inspect(rule_module)} query failed: #{inspect(reason)}")
@@ -304,8 +331,12 @@ defmodule OpsCenter.LogAnalysis.Scanner do
   # by a fully-successful scan of the OWNING rule this pass AND the rule did
   # not re-detect it. Everything else — uncovered scopes, failed queries,
   # crashed detectors, partial peers, failed persists — keeps the finding.
-  defp resolve_stale(covered_pairs, persisted_keys) do
-    covered = MapSet.new(covered_pairs)
+  #
+  # B-84: a complete scan covers every scope of its rule, so a finding whose
+  # service logs nothing any more resolves too.
+  defp resolve_stale(covered_pairs, complete_rules, persisted_keys) do
+    covered = MapSet.new(covered_pairs, fn {rule, scope} -> {to_string(rule), scope} end)
+    persisted = MapSet.new(persisted_keys, fn {rule, scope} -> {to_string(rule), scope} end)
 
     LogFinding
     |> Ash.Query.filter(status in [:new, :acknowledged])
@@ -313,9 +344,11 @@ defmodule OpsCenter.LogAnalysis.Scanner do
     |> case do
       {:ok, active} ->
         Enum.each(active, fn finding ->
-          key = {finding.rule_name, finding.scope_key}
+          rule = to_string(finding.rule_name)
+          key = {rule, finding.scope_key}
+          covered? = MapSet.member?(complete_rules, rule) or MapSet.member?(covered, key)
 
-          if MapSet.member?(covered, key) and not MapSet.member?(persisted_keys, key) do
+          if covered? and not MapSet.member?(persisted, key) do
             Ash.update!(finding, %{}, action: :resolve, authorize?: false)
           end
         end)
