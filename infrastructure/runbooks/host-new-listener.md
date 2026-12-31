@@ -2,7 +2,7 @@
 
 ## Symptom
 
-A TCP socket in LISTEN state was detected on an unexpected port by PeriodicScanner's network scan. The port is not in the `host_expected_listening_ports` list.
+A TCP socket in LISTEN state was detected on an unexpected port by PeriodicScanner's network scan. The port is neither in the host agent's built-in list for the standard stack nor in `FUSEBOX_EXPECTED_LISTENER_PORTS` in the agent's env file. The `fusebox` role writes that line from the host services the inventory enables on the host (SQL, Redis, Mailpit) plus `fusebox_expected_listener_ports_extra`.
 
 ## Likely Causes
 
@@ -30,9 +30,10 @@ ss -tnlp | awk '{print $4}' | grep -oP ':\d+$' | sort -u
 ## Remediation
 
 1. **Identify the process** using `ss -tnlp`.
-2. **If legitimate**, add the port to `host_expected_listening_ports` in `infrastructure/roles/falco/defaults/main.yml` and re-run the playbook.
-3. **If not expected**, kill the process: `kill <pid>`.
-4. **If the process respawns**, find its parent and the managing service.
+2. **If it belongs to a shipped host service** (SQL, Redis, Mailpit): the service was enabled after the last run of the `fusebox` role. Run the `fusebox` tag on the host; the env line is recomputed.
+3. **If legitimate and site-specific**, add the port to `fusebox_expected_listener_ports_extra` in the inventory and run the `fusebox` tag.
+4. **If not expected**, kill the process: `kill <pid>`.
+5. **If the process respawns**, find its parent and the managing service.
 
 ## Escalation
 

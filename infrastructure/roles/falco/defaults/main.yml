@@ -144,7 +144,7 @@ host_allowed_binaries:
   # B-170: node_exporter / vmagent / victoria-metrics are RETIRED (metrics now
   # ride the fusebox heartbeat). Kept whitelisted only to avoid Falco noise on
   # the not-yet-decommissioned server1/2 where the units may still linger; drop
-  # these (and port 8428 below) once the old boxes are torn down ([[B-168]]).
+  # these once the old boxes are torn down ([[B-168]]).
   - /usr/bin/node_exporter
   - /usr/bin/vmagent
   - /usr/bin/victoria-metrics-prod
@@ -182,16 +182,3 @@ host_internal_networks:
   - "192.168."
   - "127."
 
-host_expected_listening_ports:
-  - 22
-  - 4000
-  - 5432
-  - 6432
-  - 8008
-  # 8428 = VictoriaMetrics — retired (B-170); kept until server1/2 teardown (B-168).
-  - 8428
-  - 9090
-  - 9428
-  - 9429  # VictoriaLogs store (B-3079)
-  - 9100
-  - 51820

@@ -26,7 +26,10 @@ defmodule OpsCenter.Monitoring.Rules.HostNewListener do
   @impl true
   def remediation_hint do
     "Identify the process listening on the port: `ss -tnlp | grep <port>`. " <>
-      "If legitimate, add the port to host_expected_listening_ports in Ansible. " <>
+      "A listener of a shipped host service (SQL, Redis, Mailpit) is expected once the " <>
+      "fusebox role has run with that service enabled in the inventory. Anything else " <>
+      "legitimate: add the port to fusebox_expected_listener_ports_extra and run the " <>
+      "fusebox role. " <>
       "If not, investigate and stop the process."
   end
 

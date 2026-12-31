@@ -104,3 +104,9 @@ fusebox_outbound_internal_cidrs: []
 # using the shared bearer. Register its SHA-256 in OpsCenter first
 # (register_host_grant MCP tool), then run this role.
 fusebox_host_grant: "{{ (vault_host_grants | default({}))[inventory_hostname] | default('') }}"
+
+# B-96: extra TCP ports the host security scan accepts as listeners on this
+# host (FUSEBOX_EXPECTED_LISTENER_PORTS). The ports of the SQL, Redis and
+# Mailpit host services are added by the env template when the inventory
+# enables them on the host; list here only what your site adds on top.
+fusebox_expected_listener_ports_extra: []
