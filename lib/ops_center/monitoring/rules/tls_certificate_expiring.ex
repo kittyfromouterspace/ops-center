@@ -95,14 +95,16 @@ defmodule OpsCenter.Monitoring.Rules.TlsCertificateExpiring do
   # RFC 2606 / RFC 6761 names can never carry a public certificate. 2026-10-12:
   # `gone.test` / `shared.test` (+ www.) reached a prod project's domains and
   # raised four "never read successfully" warnings for 4.5 h.
-  @reserved_tlds ~w(test example invalid localhost local)
-
+  #
+  # B-100: the list is the one certificate issuing refuses
+  # (`IssueCertificate.reserved_suffixes/0`), so `.internal` and `.lan` are
+  # covered too: nothing can issue for them, so nothing can be done about a
+  # finding for them.
   @doc false
   def reserved_domain?(%{domain: domain}) when is_binary(domain) do
-    tld =
-      domain |> String.trim_trailing(".") |> String.split(".") |> List.last() |> String.downcase()
+    name = "." <> (domain |> String.trim_trailing(".") |> String.downcase())
 
-    tld in @reserved_tlds
+    String.ends_with?(name, OpsCenter.Jobs.IssueCertificate.reserved_suffixes())
   end
 
   def reserved_domain?(_), do: false

@@ -6,6 +6,8 @@ defmodule OpsCenter.Jobs.CertExpiryCheck do
   60 days — checking them at the monitoring tick's cadence would perform ~14,000
   needless handshakes a day and put network I/O on the tick B-447 has to bound.
 
+  A row whose domain is no longer served is removed (B-100).
+
   Domain list comes from `PublicEndpointProbe.list_domains(:tls)` — the same
   source of truth as the uptime probe (Project `domain` + `domains`), but filtered
   for a DIFFERENT question. Deriving the list separately here would be a second
@@ -49,13 +51,41 @@ defmodule OpsCenter.Jobs.CertExpiryCheck do
       end)
 
     failed = Enum.count(results, &(&1 == :error))
+    dropped = drop_unserved(previous, domains)
 
     Logger.info(
       "CertExpiryCheck: #{length(results)} domain(s) checked, #{failed} failed" <>
-        if(failed > 0, do: " (previous expiry retained for those)", else: "")
+        if(failed > 0, do: " (previous expiry retained for those)", else: "") <>
+        if(dropped > 0, do: ", #{dropped} no longer served and removed", else: "")
     )
 
     :ok
+  end
+
+  # B-100: a status row belongs to a domain some project serves. When a domain
+  # is changed or removed its row used to stay, with its last `checked_at`, and
+  # `tls_certificate_expiring` reported "never read successfully (last attempt
+  # Nh ago)" for ever — an age that reads like a probe that stopped retrying.
+  #
+  # Not with an empty list: `list_domains/1` answers `[]` when it cannot read
+  # the intents, and a failed read must not wipe what we know.
+  defp drop_unserved(_previous, []), do: 0
+
+  defp drop_unserved(previous, domains) do
+    served = MapSet.new(domains, & &1.domain)
+
+    previous
+    |> Enum.reject(fn {domain, _row} -> MapSet.member?(served, domain) end)
+    |> Enum.count(fn {domain, row} ->
+      case Ash.destroy(row, authorize?: false) do
+        :ok ->
+          true
+
+        {:error, reason} ->
+          Logger.warning("CertExpiryCheck: failed to remove #{domain}: #{inspect(reason)}")
+          false
+      end
+    end)
   end
 
   defp check_and_record(domain, slug, prev) do
