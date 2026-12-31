@@ -44,7 +44,52 @@ No database migrations. The Elixir libraries stay at v1.1.0.
   It needs a builder from v1.1.10 or later: an older builder ignores
   `verify_tag`, and the channel refuses its builds as unverified.
 
-## Next release: MySQL backups on an async replica (B-85)
+## v1.1.48
+
+Upgrade core, ops-center-host and ops-center-builder together (the release
+channel does this). Host and builder change only their version. No database
+migration.
+
+**Check before upgrading: declare Mailpit where it runs (B-95).** An install
+that runs the `mailpit` role adds `"mailpit"` to that server's `capabilities`
+in the fleet declaration (`FLEET_SEED_JSON`) before the rollout, so the
+rollout's seed declares `mailpit.service` there. Without it the
+`undeclared_unit` alert for that unit stays.
+
+**Run after upgrading: the `fusebox` tag on every compute host (B-96).** The
+role now writes `FUSEBOX_EXPECTED_LISTENER_PORTS` from the host services the
+inventory enables on that host (SQL, Redis, Sentinel, the primary-check
+helper, Mailpit), plus `fusebox_expected_listener_ports_extra`. Until the run,
+`host_new_listener` keeps firing for those ports. The run restarts the host
+agent. `host_expected_listening_ports` in the `falco` role never fed this
+scan; the hint and the runbook now name the variable that does.
+
+- **Log findings resolve when a service goes quiet (B-84).** A complete,
+  untruncated scan of a rule now covers every scope of that rule, so a
+  finding whose lines stopped altogether resolves, and so does its alert.
+  Expect old log findings and their alerts to clear on the first scan after
+  the upgrade. A peer that times out is now reported as an error by the
+  cluster log query instead of being dropped.
+- **The health row no longer shows a healthy app as critical (B-86).** When
+  the direct request to a replica gets no answer and the host's own probe of
+  the same replica has a current `ok`, the row passes and names the path.
+- **New rule `AppNotServing` (B-87).** A warning (notify, 180 s grace) when an
+  HTTP-serving replica's VM is up, the host probe says the app does not
+  answer, and its heartbeat is fresh or was never sent. Quiet for paused,
+  deploying and worker placements. It is live, not shadow.
+- **Units of shipped roles are declared (B-95).** `mariadb.service` and
+  `redis.service` on the servers in the control plane's SQL and Redis host
+  config, `redis-sentinel.service` and `mailpit.service` by capability,
+  `systemd-timesyncd.service` and `epmd.service` on any host.
+- **Certificate status rows follow the served domains (B-100).** A domain
+  that left every project loses its status row at the next check, and the
+  rule skips `.internal` and `.lan` names, like certificate issuing does.
+- **Vendor advisory findings carry the advisory's rating (B-101).** Critical
+  gives critical, low gives info, anything else warning; an artifact outside
+  the execution path stays info. Routing stays notify. Expect open
+  `vendor_artifact_stale` advisory alerts to change severity.
+
+**MySQL backups on an async replica (B-85).**
 
 - **Only hosts with the MySQL backup pass on (`db_backup_mysql_enabled`).**
   Run `deploy-backups.yml` for them to get the new script.
@@ -66,7 +111,7 @@ No database migrations. The Elixir libraries stay at v1.1.0.
   (`shop (mysql)`) and carries `engine` in its metadata. It no longer fires
   for Redis rows, which nothing dumps. No migration.
 
-## Next release: names in Jira copies (B-83)
+**Names in Jira copies (B-83).**
 
 - A comment copied to Jira now starts with the e-mail address of its writer
   and, for a question, of the person asked. Everyone who can read the Jira
