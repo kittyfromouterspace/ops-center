@@ -19,11 +19,27 @@ defmodule OpsCenter.Jobs.HealthChecker do
   inventory at `observed_ip`), NOT the legacy `Project.status`/`Vm` tables the
   reconciler world abandoned — reading those froze this job on 2026-05-27. We
   probe the freshest-heartbeat replica per project that reports an `observed_ip`.
+
+  ## When the direct request cannot get through (B-86)
+
+  The request goes from this VM straight to the replica. That path is not always
+  open: for a replica on the same host the frames pass the guest-to-guest
+  firewall (`table bridge guest_l2`, role `nftables`), which opens only a fixed
+  list of app ports to the control plane. An app on another port never sees the
+  SYN and the request times out, although the app is serving.
+
+  The host agent asks the same question from the host, over the bridge, on the
+  VM's own port (`Fusebox.AppLivenessProbe`), and reports the answer as
+  `ReplicaState.app_probe_status`. So a request that fails at connection level
+  is checked against that reading for the SAME replica: a current `ok` makes the
+  row `:passing` (the output names the path), anything else leaves it
+  `:critical`. A direct answer, good or bad, is always used as it is.
   """
 
   use Oban.Worker, queue: :default, max_attempts: 1
 
   alias OpsCenter.ControlPlane.Placements
+  alias OpsCenter.Domain.AppReachability
   alias OpsCenter.Domain.HealthCheck
   alias OpsCenter.Domain.Project
   alias OpsCenter.Domain.ReplicaState
@@ -110,7 +126,7 @@ defmodule OpsCenter.Jobs.HealthChecker do
         return_no_vms(project)
 
       [replica | _] ->
-        result = check_vm_health(project, replica.observed_ip)
+        result = project |> check_vm_health(replica.observed_ip) |> with_host_probe(replica, now)
         persist_result(project, result)
     end
   end
@@ -222,7 +238,9 @@ defmodule OpsCenter.Jobs.HealthChecker do
             output: "Connection failed: #{inspect(reason)}",
             response_time_ms: nil,
             metadata: %{},
-            vm_ip: ip
+            vm_ip: ip,
+            # B-86: no answer at all, so the host probe may know better.
+            direct_error: inspect(reason)
           }
       end
     rescue
@@ -234,6 +252,54 @@ defmodule OpsCenter.Jobs.HealthChecker do
           metadata: %{},
           vm_ip: ip
         }
+    end
+  end
+
+  @doc """
+  B-86: settle a direct request that got no answer with the host agent's own
+  probe of the same replica. Results that carry no `:direct_error` (the app
+  answered, whatever it said) pass through untouched.
+
+  Only a CURRENT reading counts (`AppReachability.probe_fresh_seconds/0`): the
+  pump stops sending the field once its reading is old, so `app_probe_at` stops
+  advancing and an `ok` from before the app died cannot keep the row green.
+  """
+  def with_host_probe(%{direct_error: reason} = result, replica, now) do
+    result = Map.delete(result, :direct_error)
+
+    case current_host_probe(replica, now) do
+      {"ok", age} ->
+        %{
+          result
+          | status: :passing,
+            output:
+              "App answered the host probe #{age}s ago; the direct request failed " <>
+                "(#{reason}): no open path from the control plane to this replica",
+            metadata: %{
+              "source" => "host_probe",
+              "host_probe_age_s" => age,
+              "direct_error" => reason
+            }
+        }
+
+      {status, age} ->
+        %{result | output: result.output <> " (host probe: #{status} #{age}s ago)"}
+
+      nil ->
+        result
+    end
+  end
+
+  def with_host_probe(result, _replica, _now), do: result
+
+  defp current_host_probe(replica, now) do
+    with status when is_binary(status) <- Map.get(replica, :app_probe_status),
+         %DateTime{} = at <- Map.get(replica, :app_probe_at),
+         age = DateTime.diff(now, at, :second),
+         true <- age <= AppReachability.probe_fresh_seconds() do
+      {status, max(age, 0)}
+    else
+      _ -> nil
     end
   end
 
