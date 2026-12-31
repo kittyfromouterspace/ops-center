@@ -53,6 +53,10 @@ db_backup_log_dir: /var/log/db-backup
 db_backup_pg_enabled: true
 db_backup_mysql_enabled: false
 db_backup_mysql_container: "{{ mariadb_container_name | default('mariadb') }}"
+# B-85: without a group (async primary/replica pair) turn the MySQL pass on
+# for the replica host. The replica is dumped only while its replication runs
+# and is at most this many seconds behind; otherwise the run counts as failed.
+db_backup_mysql_max_replica_lag: 300
 
 db_backup_exclude_table_data:
   - ops_center.public.metrics

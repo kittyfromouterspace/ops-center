@@ -53,6 +53,30 @@ defmodule OpsCenter.Monitoring.Rules.BackupStaleTest do
       end
     end
 
+    # B-85
+    test "a MySQL or MariaDB database is named with its engine" do
+      for engine <- [:mysql, :mariadb] do
+        [finding] = BackupStale.finding_for(db(%{name: "shop", engine: engine}), @now)
+
+        assert finding.message =~ "shop (#{engine})"
+        assert finding.metadata["engine"] == to_string(engine)
+        assert finding.scope_key == "shop"
+      end
+    end
+
+    test "a PostgreSQL database keeps its message and says its engine in the metadata" do
+      [finding] = BackupStale.finding_for(db(%{engine: :postgresql}), @now)
+
+      assert finding.message ==
+               "Database backup stale: example_app has NEVER been backed up successfully"
+
+      assert finding.metadata["engine"] == "postgresql"
+    end
+
+    test "a Redis row never alerts: db-backup does not dump Redis" do
+      assert BackupStale.finding_for(db(%{name: "shop", engine: :redis}), @now) == []
+    end
+
     test "a brand-new database is not accused before its first nightly run" do
       never_dumped_but_new =
         db(%{last_backup_at: nil, inserted_at: DateTime.shift(@now, hour: -1)})
@@ -99,6 +123,13 @@ defmodule OpsCenter.Monitoring.Rules.BackupStaleTest do
       # the db_voter host as a systemd unit.
       assert hint =~ "db-backup"
       assert hint =~ "server3"
+    end
+
+    test "the hint covers MySQL: the pass is opt-in and runs where a member is local" do
+      hint = BackupStale.remediation_hint()
+
+      assert hint =~ "db_backup_mysql_enabled"
+      assert hint =~ "MySQL"
     end
   end
 end

@@ -41,6 +41,10 @@ DUMP_EXCLUDE_TABLE_DATA="${DUMP_EXCLUDE_TABLE_DATA:-}"
 PG_BACKUP_ENABLED="${PG_BACKUP_ENABLED:-true}"
 MYSQL_BACKUP_ENABLED="${MYSQL_BACKUP_ENABLED:-false}"
 MYSQL_CONTAINER="${MYSQL_CONTAINER:-mariadb}"
+# B-85: outside a group the MySQL pass may run on an async replica (the
+# primary is not slowed). Its replication must run and be at most this many
+# seconds behind, or the pass fails: an old dump must not look fresh.
+MYSQL_MAX_REPLICA_LAG_SECONDS="${MYSQL_MAX_REPLICA_LAG_SECONDS:-300}"
 
 # --- Load config ---
 ENV_FILE="${DB_BACKUP_ENV_FILE:-/etc/db-backup/db-backup.env}"
@@ -173,6 +177,7 @@ get_databases() {
 # or in `podman exec`'s arguments.
 #   engine        mysql | mariadb
 #   query <sql>   one statement, tab-separated rows, no header
+#   replica       SHOW REPLICA STATUS, one "Field: value" per line (B-85)
 #   dump <db>     a consistent dump of one database on stdout
 # --single-transaction: an InnoDB snapshot, no table locks.
 # --set-gtid-purged=OFF (MySQL): restoring into a running group must create
@@ -187,6 +192,7 @@ fi
 case "$1" in
   engine) echo "$engine" ;;
   query) exec "$cli" -uroot -N -B -e "$2" ;;
+  replica) exec "$cli" -uroot -e "SHOW REPLICA STATUS\G" ;;
   dump) exec "$dump" -uroot --single-transaction --quick --routines --triggers --events $gtid --databases "$2" ;;
   *) exit 2 ;;
 esac'
@@ -204,6 +210,26 @@ sql_member_state() {
         return 0
     fi
     sql query "SELECT IFNULL((SELECT MEMBER_STATE FROM performance_schema.replication_group_members WHERE MEMBER_ID=@@server_uuid), 'NONE')"
+}
+
+# B-85: is an async replica fit to be dumped? Reads SHOW REPLICA STATUS on
+# stdin and prints why not (nothing when it is fit, or when the server is no
+# replica at all: no row). MySQL says Replica_*/Seconds_Behind_Source, MariaDB
+# Slave_*/Seconds_Behind_Master. Only asked outside a group: a group member
+# lists its group channels here too, and those have no IO thread.
+sql_replica_problem() {
+    awk -v max="$MYSQL_MAX_REPLICA_LAG_SECONDS" '
+        NF { rows = 1 }
+        $1 ~ /^(Replica|Slave)_(IO|SQL)_Running:$/ {
+            seen = 1
+            if ($2 != "Yes") { print "replication is not running (" $1 " " $2 ")"; bad = 1; exit }
+        }
+        $1 ~ /^Seconds_Behind_(Source|Master):$/ {
+            if ($2 !~ /^[0-9]+$/) { print "replication lag is unknown (" $1 " " $2 ")"; bad = 1; exit }
+            if ($2 + 0 > max + 0) { print "replica is " $2 " s behind its source (limit " max " s)"; bad = 1; exit }
+        }
+        END { if (!bad && rows && !seen) print "replication state is unreadable" }
+    '
 }
 
 backup_sql() {
@@ -228,8 +254,42 @@ backup_sql() {
         return 0
     fi
 
-    mapfile -t SQL_DATABASES < <(sql query "SELECT schema_name FROM information_schema.schemata WHERE schema_name NOT IN ('mysql','sys','information_schema','performance_schema') ORDER BY schema_name" 2>>"$LOG_FILE")
-    log "MySQL (${SQL_ENGINE}, member ${state}): ${SQL_DATABASES[*]:-no databases}"
+    # B-85: outside a group this may be an async replica. Dump it only while
+    # its replication runs and is not behind.
+    local role="member ${state}"
+    if [[ "$state" == "NONE" ]]; then
+        local replica_status problem
+        if ! replica_status=$(sql replica 2>>"$LOG_FILE"); then
+            log "MySQL: could not read the replication state; nothing dumped"
+            FAILED+=("mysql:*")
+            return 0
+        fi
+        problem=$(sql_replica_problem <<<"$replica_status")
+        if [[ -n "$problem" ]]; then
+            log "MySQL: ${problem}; not dumping a replica that may be behind"
+            FAILED+=("mysql:*")
+            return 0
+        fi
+        if [[ -n "$replica_status" ]]; then
+            role="replica, replication running"
+        else
+            role="no group, no replica"
+        fi
+    fi
+
+    # B-85: keep the query's exit status. Read through a process substitution,
+    # a failed listing looked like a server without databases and the run was
+    # green.
+    local listing
+    if ! listing=$(sql query "SELECT schema_name FROM information_schema.schemata WHERE schema_name NOT IN ('mysql','sys','information_schema','performance_schema') ORDER BY schema_name" 2>>"$LOG_FILE"); then
+        log "MySQL: could not list the databases; nothing dumped"
+        FAILED+=("mysql:*")
+        return 0
+    fi
+    if [[ -n "$listing" ]]; then
+        mapfile -t SQL_DATABASES <<<"$listing"
+    fi
+    log "MySQL (${SQL_ENGINE}, ${role}): ${SQL_DATABASES[*]:-no databases}"
 
     local db dump_file size
     for db in "${SQL_DATABASES[@]}"; do

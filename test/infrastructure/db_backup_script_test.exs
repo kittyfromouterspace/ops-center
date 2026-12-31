@@ -44,8 +44,13 @@ defmodule OpsCenter.Infrastructure.DbBackupScriptTest do
       query)
         case "$arg" in
           *MEMBER_STATE*) echo "${FAKE_MEMBER_STATE:-ONLINE}" ;;
-          *schemata*) for db in ${FAKE_SQL_DBS:-}; do echo "$db"; done ;;
+          *schemata*)
+            [[ "${FAKE_LIST_FAIL:-}" == yes ]] && exit 1
+            for db in ${FAKE_SQL_DBS:-}; do echo "$db"; done ;;
         esac ;;
+      replica)
+        [[ "${FAKE_REPLICA_FAIL:-}" == yes ]] && exit 1
+        printf '%b' "${FAKE_REPLICA_STATUS:-}" ;;
       dump)
         [[ " ${FAKE_DUMP_FAIL:-} " == *" $arg "* ]] && exit 1
         echo "-- mysql dump of $arg" ;;
@@ -206,6 +211,189 @@ defmodule OpsCenter.Infrastructure.DbBackupScriptTest do
     assert status["databases"] == []
     assert status["sql_databases"] == ["shop"]
     assert File.exists?(Path.join(ctx.out, "reported.json"))
+  end
+
+  # B-85: outside a group the pass may run on an async replica. It must be a
+  # healthy one: a replica that stopped or lags gives an old dump that looks
+  # fresh.
+  @replica_ok "*************************** 1. row ***************************\\n" <>
+                "             Replica_IO_State: Waiting for source to send event\\n" <>
+                "           Replica_IO_Running: Yes\\n" <>
+                "          Replica_SQL_Running: Yes\\n" <>
+                "        Seconds_Behind_Source: 0\\n" <>
+                "    Replica_SQL_Running_State: Replica has read all relay log\\n"
+
+  defp replica_run(ctx, status, extra \\ []) do
+    run(
+      ctx,
+      ["MYSQL_BACKUP_ENABLED=true"] ++ extra,
+      [
+        {"FAKE_PG_DBS", "app"},
+        {"FAKE_SQL_DBS", "shop"},
+        {"FAKE_MEMBER_STATE", "NONE"},
+        {"FAKE_REPLICA_STATUS", status}
+      ]
+    )
+  end
+
+  test "a healthy async replica is dumped", ctx do
+    {code, out, status} = replica_run(ctx, @replica_ok)
+
+    assert code == 0
+    assert status["sql_databases"] == ["shop"]
+    assert out =~ "replica"
+  end
+
+  test "a replica whose replication stopped is not dumped", ctx do
+    stopped = String.replace(@replica_ok, "Replica_SQL_Running: Yes", "Replica_SQL_Running: No")
+    {code, out, status} = replica_run(ctx, stopped)
+
+    assert code == 1
+    assert status["status"] == "partial"
+    assert status["sql_databases"] == []
+    assert "mysql:*" in status["failed"]
+    assert out =~ "Replica_SQL_Running"
+    refute Enum.any?(files(ctx), &String.starts_with?(&1, "mysql-"))
+  end
+
+  test "a replica that is still connecting is not dumped", ctx do
+    connecting =
+      String.replace(@replica_ok, "Replica_IO_Running: Yes", "Replica_IO_Running: Connecting")
+
+    {code, _out, status} = replica_run(ctx, connecting)
+
+    assert code == 1
+    assert "mysql:*" in status["failed"]
+  end
+
+  test "a replica behind the limit is not dumped, and the limit is configurable", ctx do
+    lagging =
+      String.replace(@replica_ok, "Seconds_Behind_Source: 0", "Seconds_Behind_Source: 900")
+
+    {code, out, status} = replica_run(ctx, lagging)
+    assert code == 1
+    assert "mysql:*" in status["failed"]
+    assert out =~ "900"
+    assert out =~ "300"
+
+    {code, _out, status} = replica_run(ctx, lagging, ["MYSQL_MAX_REPLICA_LAG_SECONDS=3600"])
+    assert code == 0
+    assert status["sql_databases"] == ["shop"]
+  end
+
+  test "a replica with unknown lag (NULL) is not dumped", ctx do
+    unknown =
+      String.replace(@replica_ok, "Seconds_Behind_Source: 0", "Seconds_Behind_Source: NULL")
+
+    {code, out, status} = replica_run(ctx, unknown)
+
+    assert code == 1
+    assert "mysql:*" in status["failed"]
+    assert out =~ "unknown"
+  end
+
+  test "MariaDB's field names are understood", ctx do
+    mariadb_stopped =
+      "*************************** 1. row ***************************\\n" <>
+        "             Slave_IO_Running: No\\n" <>
+        "            Slave_SQL_Running: Yes\\n" <>
+        "        Seconds_Behind_Master: NULL\\n"
+
+    {code, out, status} =
+      run(ctx, ["MYSQL_BACKUP_ENABLED=true"], [
+        {"FAKE_PG_DBS", "app"},
+        {"FAKE_SQL_DBS", "shop"},
+        {"FAKE_SQL_ENGINE", "mariadb"},
+        {"FAKE_REPLICA_STATUS", mariadb_stopped}
+      ])
+
+    assert code == 1
+    assert "mysql:*" in status["failed"]
+    assert out =~ "Slave_IO_Running"
+
+    mariadb_ok =
+      mariadb_stopped
+      |> String.replace("Slave_IO_Running: No", "Slave_IO_Running: Yes")
+      |> String.replace("Seconds_Behind_Master: NULL", "Seconds_Behind_Master: 2")
+
+    {code, _out, status} =
+      run(ctx, ["MYSQL_BACKUP_ENABLED=true"], [
+        {"FAKE_PG_DBS", "app"},
+        {"FAKE_SQL_DBS", "shop"},
+        {"FAKE_SQL_ENGINE", "mariadb"},
+        {"FAKE_REPLICA_STATUS", mariadb_ok}
+      ])
+
+    assert code == 0
+    assert status["sql_engine"] == "mariadb"
+    assert status["sql_databases"] == ["shop"]
+  end
+
+  test "a replication state that cannot be read fails the pass", ctx do
+    {code, _out, status} =
+      run(ctx, ["MYSQL_BACKUP_ENABLED=true"], [
+        {"FAKE_PG_DBS", "app"},
+        {"FAKE_SQL_DBS", "shop"},
+        {"FAKE_MEMBER_STATE", "NONE"},
+        {"FAKE_REPLICA_FAIL", "yes"}
+      ])
+
+    assert code == 1
+    assert "mysql:*" in status["failed"]
+    assert status["sql_databases"] == []
+  end
+
+  test "a group member is judged by its group state, not by replica channels", ctx do
+    # A group member also lists its group channels in SHOW REPLICA STATUS
+    # (no IO thread there). ONLINE is the whole answer for it.
+    group_channel =
+      String.replace(@replica_ok, "Replica_IO_Running: Yes", "Replica_IO_Running: No")
+
+    {code, _out, status} =
+      run(ctx, ["MYSQL_BACKUP_ENABLED=true"], [
+        {"FAKE_PG_DBS", "app"},
+        {"FAKE_SQL_DBS", "shop"},
+        {"FAKE_MEMBER_STATE", "ONLINE"},
+        {"FAKE_REPLICA_STATUS", group_channel}
+      ])
+
+    assert code == 0
+    assert status["sql_databases"] == ["shop"]
+  end
+
+  # B-85: a failed listing used to look like a server without databases.
+  test "a failed database listing fails the pass instead of dumping nothing", ctx do
+    {code, out, status} =
+      run(ctx, ["MYSQL_BACKUP_ENABLED=true"], [
+        {"FAKE_PG_DBS", "app"},
+        {"FAKE_SQL_DBS", "shop"},
+        {"FAKE_LIST_FAIL", "yes"}
+      ])
+
+    assert code == 1
+    assert status["status"] == "partial"
+    assert "mysql:*" in status["failed"]
+    assert status["databases"] == ["app"]
+    assert out =~ "could not list"
+  end
+
+  test "a server without databases is still a clean run", ctx do
+    {code, _out, status} =
+      run(ctx, ["MYSQL_BACKUP_ENABLED=true"], [{"FAKE_PG_DBS", "app"}])
+
+    assert code == 0
+    assert status["sql_databases"] == []
+    assert status["failed"] == []
+  end
+
+  test "the role hands the lag limit to the script" do
+    role = Path.expand("../../infrastructure/roles/db_backup", __DIR__)
+
+    assert File.read!(Path.join(role, "defaults/main.yml")) =~
+             ~r/^db_backup_mysql_max_replica_lag: 300$/m
+
+    assert File.read!(Path.join(role, "templates/db-backup.env.j2")) =~
+             "MYSQL_MAX_REPLICA_LAG_SECONDS={{ db_backup_mysql_max_replica_lag }}"
   end
 
   test "the root password never appears on a command line", ctx do

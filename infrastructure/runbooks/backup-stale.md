@@ -44,6 +44,48 @@ the summary `Dump complete: N succeeded, M failed`.
   `INTERNAL_API_TOKEN`, same credential the B-118 witness prober uses) and
   confirm ops_center is reachable from server3.
 
+## MySQL / MariaDB databases (B-45, B-85)
+
+The alert names the engine: `Database backup stale: shop (mysql) ...`. These
+are dumped by the same `db-backup` run, but only where **both** are true:
+
+* the MySQL pass is on for that host: `db_backup_mysql_enabled: true`
+  (`MYSQL_BACKUP_ENABLED=true` in `/etc/db-backup/db-backup.env`). It is
+  **off by default**;
+* a member of the SQL host service runs **on that host**. The pass dumps the
+  local member inside its container; it never dials another host.
+
+Which host that is depends on the topology (see
+`database-backups.md`, "MySQL and MariaDB"): the db voter in a Group
+Replication fleet, the replica host of an async pair.
+
+**"NEVER been backed up" for every MySQL database** almost always means the
+pass is not enabled anywhere, or is enabled on a host without a member. Check
+the journal of the host that should run it:
+
+```sh
+journalctl -u db-backup -n 60 | grep -E 'MySQL|mysql'
+```
+
+| Line | Meaning | Do |
+| --- | --- | --- |
+| no `MySQL` line at all | the pass is off on this host | enable it in the inventory, run `deploy-backups.yml` for that host |
+| `no container ... on this host` | pass on, no member here | enable it on a host that runs a member instead |
+| `local member is RECOVERING/OFFLINE/ERROR, not ONLINE` | group member not in the group | runbook `sql-redis-failover.md`; the dump resumes by itself once it is ONLINE |
+| `replication is not running (...)` | async replica stopped | fix replication first; a stopped replica holds old data |
+| `replica is N s behind its source (limit M s)` | async replica lags | wait or find the cause; raise `db_backup_mysql_max_replica_lag` only if the lag is normal for this fleet |
+| `replication lag is unknown` | the replica is not connected to its source | as for stopped replication |
+| `could not list the databases` / `could not read the replication state` | the server did not answer the query | `systemctl status mariadb`, then re-run |
+| `FAILED: mysql <db>` | that one dump failed | the dump error is just above the line in `/var/log/db-backup/` |
+
+A refused pass is a **failed run** on purpose (`mysql:*` in `failed`, exit 1):
+a member that is behind must not produce a backup that looks fresh.
+PostgreSQL dumps of the same run are still taken and reported.
+
+After fixing, re-run and look for `OK: mysql <db>` lines and
+`Dump complete: N succeeded, 0 failed`. The alert clears on the next rule
+evaluation after the report arrives.
+
 ## The known failure: recovery conflicts (B-821)
 
 ```
@@ -105,8 +147,11 @@ tarsnap --keyfile /etc/tarsnap/tarsnap.key --cachedir /var/cache/tarsnap \
         -tf db-all-full-<TIMESTAMP> | grep -oE '[a-z_]+_2026[0-9TZ]+\.sql\.gz'
 ```
 
-Every expected database should appear. If one is missing, the backup is
-incomplete regardless of what the service reported.
+Every expected database should appear (MySQL dumps as `mysql-<db>_<ts>.sql.gz`).
+If one is missing, the backup is incomplete regardless of what the service
+reported. A host that is not the off-site uploader (Tarsnap off, or a compute
+host that is not the PostgreSQL leader) keeps **local copies only**: see
+`database-backups.md`.
 
 ## Notes
 

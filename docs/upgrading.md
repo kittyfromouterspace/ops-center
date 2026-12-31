@@ -44,6 +44,26 @@ No database migrations. The Elixir libraries stay at v1.1.0.
   It needs a builder from v1.1.10 or later: an older builder ignores
   `verify_tag`, and the channel refuses its builds as unverified.
 
+## Next release: MySQL backups on an async replica (B-85)
+
+- **Only hosts with the MySQL backup pass on (`db_backup_mysql_enabled`).**
+  Run `deploy-backups.yml` for them to get the new script.
+  - Outside a group, the pass now reads the replication state. A replica
+    whose replication stopped, or that is more than
+    `db_backup_mysql_max_replica_lag` seconds behind (default 300), is not
+    dumped and the run fails (`mysql:*`). Before, it was dumped as if
+    current. A primary, a standalone server and a group member behave as
+    before.
+  - A failed database listing now fails the run instead of dumping nothing
+    and reporting success.
+- **An install on the async primary/replica pair** (no MySQL group) gets
+  nightly MySQL dumps by setting `db_backup_mysql_enabled: true` for its
+  replica host. See `infrastructure/runbooks/database-backups.md`, "MySQL and
+  MariaDB", for which host, the off-site limits and how to restore.
+- `backup_stale` names the engine of a MySQL/MariaDB database
+  (`shop (mysql)`) and carries `engine` in its metadata. It no longer fires
+  for Redis rows, which nothing dumps. No migration.
+
 ## Next release: names in Jira copies (B-83)
 
 - A comment copied to Jira now starts with the e-mail address of its writer
