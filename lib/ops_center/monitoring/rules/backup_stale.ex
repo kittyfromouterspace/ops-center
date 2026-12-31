@@ -73,6 +73,10 @@ defmodule OpsCenter.Monitoring.Rules.BackupStale do
   # finally means something.
   @never_backed_up ~w(postgres template0 template1)
 
+  # B-85: engines `db-backup` has no pass for. A Redis row (one per project
+  # ACL user on the shared instance) can never carry a timestamp either.
+  @engines_not_dumped [:redis]
+
   @impl true
   def runbook_path, do: "backup-stale.md"
 
@@ -92,6 +96,11 @@ defmodule OpsCenter.Monitoring.Rules.BackupStale do
     "A database has no successful dump inside the window. The backups run on the " <>
       "db_voter host (server3) as `db-backup.service`, NOT in ops_center: " <>
       "`systemctl status db-backup` and `journalctl -u db-backup -n 50` there. " <>
+      "A MySQL/MariaDB database (the message names the engine) is dumped only where " <>
+      "the MySQL pass is on (`db_backup_mysql_enabled`) AND a member runs locally: " <>
+      "the db voter in a group, the replica host of an async pair. Never backed up " <>
+      "usually means the pass is off; a `MySQL:` line in the journal says why a run " <>
+      "refused (member not ONLINE, replication stopped or behind). " <>
       "A per-database `FAILED:` line with `canceling statement due to conflict with " <>
       "recovery` means the dump outran the replica's conflict window — that is B-821 " <>
       "(fixed with hot_standby_feedback=on + max_standby_streaming_delay=900s in " <>
@@ -117,6 +126,9 @@ defmodule OpsCenter.Monitoring.Rules.BackupStale do
     cond do
       # Excluded from the dump by design — it can never carry a timestamp.
       db.name in @never_backed_up ->
+        []
+
+      engine(db) in @engines_not_dumped ->
         []
 
       # Never backed up, but too young to blame.
@@ -149,14 +161,25 @@ defmodule OpsCenter.Monitoring.Rules.BackupStale do
       rule_module: __MODULE__,
       scope_key: db.name,
       severity: if(is_nil(age), do: :critical, else: :warning),
-      message: "Database backup stale: #{db.name} #{phrase}",
+      message: "Database backup stale: #{label(db)} #{phrase}",
       metadata: %{
         "database" => db.name,
+        "engine" => to_string(engine(db)),
         "last_backup_at" => db.last_backup_at && DateTime.to_iso8601(db.last_backup_at),
         "age_seconds" => age,
         "max_age_seconds" => @max_age_seconds
       }
     }
+  end
+
+  # B-85: rows are keyed on (engine, name). PostgreSQL keeps the bare name.
+  defp engine(db), do: Map.get(db, :engine) || :postgresql
+
+  defp label(db) do
+    case engine(db) do
+      :postgresql -> db.name
+      other -> "#{db.name} (#{other})"
+    end
   end
 
   defp hours(seconds), do: Float.round(seconds / 3600, 1)

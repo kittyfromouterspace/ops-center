@@ -30,6 +30,111 @@ that class of gap.)
 - Local: 7 days of `.sql.gz` files
 - Tarsnap: 7 daily, 4 weekly, 12 monthly archives
 
+## MySQL and MariaDB (B-45, B-85)
+
+Opt-in per host: `db_backup_mysql_enabled: true`. The same nightly run then
+also dumps **every database of the local member** of the SQL host service
+(`roles/mariadb`), inside the member's container:
+
+- `mysqldump` / `mariadb-dump` with `--single-transaction --quick --routines
+  --triggers --events --databases <db>` (MySQL adds `--set-gtid-purged=OFF`).
+  `--single-transaction` reads one InnoDB snapshot and takes no table locks.
+  Tables on another engine are not consistent in the dump; the role disables
+  those engines in a group.
+- One file per database: `mysql-<db>_<timestamp>.sql.gz`, next to the
+  PostgreSQL dumps, with the same local retention and in the same off-site
+  archive.
+- The root password is read inside the container from its own environment.
+  It is not in `/etc/db-backup/db-backup.env` and never on a command line.
+- The report to OpsCenter carries `sql_engine` and `sql_databases`;
+  `backup_stale` watches every MySQL/MariaDB database by name.
+
+**Which host runs the pass**
+
+| Topology | Enable it on | Guard |
+| --- | --- | --- |
+| Group Replication (three or more members) | the db voter (`db_voters`) | the member must be `ONLINE` |
+| Async primary/replica pair | the replica host (host vars) | replication running, at most `db_backup_mysql_max_replica_lag` (300) seconds behind |
+| Single server | that host | none |
+
+Enable it on one host. A second host would only add another copy of the same
+data. After a failover of an async pair the pass keeps working on the new
+primary (a snapshot dump takes no locks, it only costs I/O); move the setting
+to the new replica when the pair is whole again.
+
+**Off-site.** The dumps ride in the host's own Tarsnap archive. A compute
+host uploads only while it is the PostgreSQL leader
+(`db_backup_tarsnap_leader_only`), so on an async pair the replica's MySQL
+dumps are usually **local copies only**. Losing that host loses them. If the
+MySQL data must survive the loss of a host, run the pass on the dedicated
+backup host (the group topology), which uploads every night.
+
+**A dump holds the application's data in clear text** (gzip only), readable
+by root on the backup host for the local retention, and by whoever holds the
+Tarsnap key for the off-site retention. A test database filled from live
+data is personal data like the live one.
+
+### Test restore (changes nothing that runs)
+
+Restore into a throwaway server on the backup host. It has no network and is
+removed afterwards, together with its data:
+
+```bash
+# The image of the local member (mysql:8.4 or mariadb:11)
+IMG=$(podman inspect mariadb --format '{{.ImageName}}')
+DUMP=/var/backups/postgres/mysql-<db>_<timestamp>.sql.gz
+
+# MySQL image. For MariaDB: -e MARIADB_ALLOW_EMPTY_ROOT_PASSWORD=1 and the `mariadb` client.
+podman run -d --name restore-check --network none -e MYSQL_ALLOW_EMPTY_PASSWORD=yes "$IMG"
+until podman exec restore-check mysql -uroot --protocol=TCP -e 'SELECT 1' >/dev/null 2>&1; do sleep 2; done
+
+gunzip -c "$DUMP" | podman exec -i restore-check mysql -uroot
+podman exec restore-check mysql -uroot -e \
+  "SELECT table_schema, COUNT(*) AS tables, SUM(table_rows) AS approx_rows
+     FROM information_schema.tables WHERE table_schema = '<db>' GROUP BY 1"
+
+podman rm -f -v restore-check          # -v removes the restored data too
+```
+
+The dump recreates the database under its own name, so the check compares
+like with like: the table count must match the live database, and a few
+tables the application owner picks should be counted exactly
+(`SELECT COUNT(*) FROM <db>.<table>`).
+
+### Restore into the running service
+
+A restore **replaces** the tables of that database (`DROP TABLE IF EXISTS`
+before each `CREATE TABLE`), and it replicates to every member.
+
+1. Pause the project in OpsCenter so nothing writes meanwhile.
+2. Copy the dump to the **primary** (a replica or a group secondary is
+   read-only). In a group: `opscenter-mysql-group state` names it.
+3. On the primary:
+
+   ```bash
+   gunzip -c mysql-<db>_<timestamp>.sql.gz \
+     | podman exec -i mariadb sh -c 'MYSQL_PWD="${MYSQL_ROOT_PASSWORD:-$MARIADB_ROOT_PASSWORD}" exec "$(command -v mariadb || command -v mysql)" -uroot'
+   ```
+
+   The dump was taken with `--set-gtid-purged=OFF`, so the primary writes it
+   with new transaction ids and the other members follow.
+4. Check the replicas or the group caught up, then resume the project.
+
+To restore under **another name** (to compare, or to pull single rows), drop
+the two lines that name the database and give the target explicitly:
+
+```bash
+gunzip -c mysql-<db>_<timestamp>.sql.gz \
+  | sed -e '/^CREATE DATABASE .*`<db>`/d' -e '/^USE `<db>`;$/d' \
+  | podman exec -i mariadb sh -c 'MYSQL_PWD="${MYSQL_ROOT_PASSWORD:-$MARIADB_ROOT_PASSWORD}" exec "$(command -v mariadb || command -v mysql)" -uroot <other_db>'
+```
+
+Create `<other_db>` first and drop it when done; it replicates like any
+other database.
+
+From Tarsnap: extract as in "Restore from Tarsnap" below; the files are
+`var/backups/postgres/mysql-<db>_<timestamp>.sql.gz`.
+
 ## Backup staging volume (server3, 2026-08-25)
 
 `/var/backups/postgres` on server3 is a **dedicated 50 GB the hosting provider volume**
