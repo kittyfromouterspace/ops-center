@@ -62,6 +62,24 @@ role. The schema lives in `OpsCenter.FleetSeed`. The same check runs when the va
 `set_config_key`), so an invalid declaration is refused there instead of
 failing the next boot of the control plane.
 
+### Declared host services
+
+Every long-running systemd unit on a host must be a declared `ManagedService`
+row, or `undeclared_unit` reports it. The rows are seeded by `Release.migrate`
+from `OpsCenter.Release`; which hosts a row covers follows from configuration
+the installation already has:
+
+| Unit | Declared on |
+|------|-------------|
+| HAProxy, Fusebox, PgBouncer, VictoriaLogs, unbound, Patroni, Falco | hosts of the matching class in `FLEET_SEED_JSON` |
+| `mariadb.service`, `redis.service` | the servers named in `MARIADB_HOSTS_JSON` / `REDIS_HOSTS_JSON` |
+| `mailpit.service` | servers with the capability `mailpit` |
+| `redis-sentinel.service` | servers with the capability `redis_sentinel` |
+| base-OS units (ssh, journald, time sync, `epmd`, ...) | any host, kind `ignored` |
+
+A role that installs a new long-running unit adds its row in the same change;
+`managed_service_seed_test` fails for a quadlet container without one.
+
 ## Host Services
 
 | Service | Port | Listens On | Purpose |
@@ -83,7 +101,7 @@ failing the next boot of the control plane.
 
 ### Mailpit (test-mail catcher, opt-in)
 
-For test sites that must never send real mail. Enable with `mailpit_enabled: true` (role `mailpit`) and `nftables_mailpit_enabled: true` (role `nftables`), then run the nftables play first and the `mailpit` tag second.
+For test sites that must never send real mail. Enable with `mailpit_enabled: true` (role `mailpit`) and `nftables_mailpit_enabled: true` (role `nftables`), then run the nftables play first and the `mailpit` tag second. Add `"mailpit"` to the `capabilities` of `mailpit_host` in `FLEET_SEED_JSON`, so `mailpit.service` is a declared unit there (see "Declared host services" above).
 
 - **Guests** send to their local bridge gateway, port 1025, with or without credentials: any login is accepted. An optional fixed name answers each host's own gateway:
   `unbound_internal_hosts: {"mailpit.internal": "{{ fc_bridge_ip }}"}`. Then apps use `mailpit.internal:1025` on every host.

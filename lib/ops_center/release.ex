@@ -670,7 +670,13 @@ defmodule OpsCenter.Release do
   #   * `{:classes, [class]}` — every host of those inventory classes
   #   * `{:role, key}` — the host list under that key (e.g. `:backup_hosts`)
   #   * `:meili` — compute + build hosts minus `:meili_disabled_hosts`
-  #   * `:epmd` — build hosts + `:build_server_hosts` + db voters
+  #   * `:mariadb` / `:redis` — the servers the control plane administers that
+  #     service on (`config :ops_center, :mariadb_hosts` / `:redis_hosts`).
+  #     Provisioning needs that config anyway, so the declaration follows from
+  #     it and an install that turned the role off gets no row (B-95)
+  #   * `{:capability, name}` — fleet servers that list the capability; for a
+  #     service the control plane holds no endpoint for (B-95)
+  #   * `:any` — every host (`hosts: []`), for a row with its own reason text
 
   # B-836: base-OS furniture. Default-deny for units means every running service
   # must be accounted for, and ~19 of the ~27 on each host are distro plumbing
@@ -735,6 +741,7 @@ defmodule OpsCenter.Release do
     systemd-logind.service
     systemd-networkd.service
     systemd-resolved.service
+    systemd-timesyncd.service
     systemd-udevd.service
     unattended-upgrades.service
     user@.service
@@ -839,6 +846,51 @@ defmodule OpsCenter.Release do
         "systemctl restart falco-modern-bpf; ansible role `falco`. FalcoSilent already covers event-flow silence; this row covers the unit itself."
     },
 
+    # --- host data services installed by roles (B-95) ------------------------
+    #
+    # The `mariadb`, `redis` and `mailpit` roles shipped without a row, so every
+    # install raised UndeclaredUnit for a unit its own playbook had started.
+    # `managed_service_seed_test` now fails for a quadlet role without one.
+    %{
+      name: "mariadb.service",
+      kind: :host_unit,
+      hosts: :mariadb,
+      criticality: :high,
+      recovery:
+        "Quadlet container (MariaDB or MySQL, role `mariadb`). Find the member that takes " <>
+          "writes before touching anything; restarting it interrupts every SQL-backed " <>
+          "project. A replica: systemctl restart mariadb. Config: ansible role `mariadb`. " <>
+          "Failover and replication repair: docs/profiles.md."
+    },
+    %{
+      name: "redis.service",
+      kind: :host_unit,
+      hosts: :redis,
+      criticality: :high,
+      recovery:
+        "Quadlet container (role `redis`). Check which member is the primary first " <>
+          "(the HAProxy frontend on each host forwards to it). A replica: systemctl " <>
+          "restart redis. Config and ACL bootstrap: ansible role `redis`."
+    },
+    %{
+      name: "redis-sentinel.service",
+      kind: :host_unit,
+      hosts: {:capability, "redis_sentinel"},
+      criticality: :normal,
+      recovery:
+        "Quadlet container (role `redis`, three-member topology). systemctl restart " <>
+          "redis-sentinel; one Sentinel down keeps the quorum, two down stops failover."
+    },
+    %{
+      name: "mailpit.service",
+      kind: :host_unit,
+      hosts: {:capability, "mailpit"},
+      criticality: :low,
+      recovery:
+        "Quadlet container (role `mailpit`), the test-mail catcher. systemctl restart " <>
+          "mailpit; caught mail is kept on disk. While down, test sites cannot send mail."
+    },
+
     # --- host units, compute + db_voter --------------------------------------
     %{
       name: "patroni.service",
@@ -909,34 +961,26 @@ defmodule OpsCenter.Release do
 
     # --- known-and-unmanaged (B-836 default-deny for units) ------------------
     #
-    # `epmd.service` runs wherever apt Erlang is installed: the build hosts,
-    # the build-server host (the build server by role even though its class is `compute`), and
-    # the db voter via the Patroni/backup tooling layer. That asymmetry was invisible
-    # until default-deny for units, and it is exactly the "why is this here?"
-    # the rule exists to raise.
+    # `epmd.service` comes with the distro Erlang package: Debian ships it as a
+    # socket-activated unit. The `common` role installs distro Erlang on every
+    # host that runs a BEAM (compute and build hosts; a db voter that carries the
+    # tooling), so it is furniture on any host, not a property of one class.
     #
-    # Resolved rather than merely silenced: `erlang-base` (1:27.3.4.6) is
-    # installed from apt on the build hosts because the build role needs a
-    # system Erlang toolchain, and Debian's packaging ships epmd as a
-    # socket-activated unit. a compute host has no apt Erlang — fusebox is a release
-    # with bundled ERTS — hence the split. It is deliberate, a consequence of the
-    # host class/role, and not load-bearing for anything we run: every BEAM here
-    # talks to its own epmd. Left running rather than masked, because masking it
-    # is a change with a cost and no benefit.
+    # B-95: this row used to name build hosts, build-server hosts and db voters
+    # only, on the assumption that a compute host has no distro Erlang. That held
+    # for one fleet and raised UndeclaredUnit on every compute host of the next.
+    # Kept as its own row rather than in @base_os_units because its reason is
+    # not "present on every host".
     %{
       name: "epmd.service",
       kind: :ignored,
-      # B-3216: the build-server host was missing here because the old list used only
-      # @build_hosts ++ ["the db voter"]. It is the `build_server` role host in the
-      # inventory and has apt Erlang, so UndeclaredUnit kept raising it there.
-      hosts: :epmd,
+      hosts: :any,
       criticality: :low,
       owner: "platform",
       liveness: %{
         "reason" =>
-          "Debian erlang-base packaging on the build hosts and the build-server " <>
-            "role host; socket-activated, not load-bearing (each BEAM runs its " <>
-            "own epmd). Absent on hosts that run only release-bundled ERTS."
+          "distro Erlang packaging (role `common`); socket-activated, owned by apt. " <>
+            "Present wherever distro Erlang is installed, absent on hosts without it."
       },
       recovery: "None needed — apt owns this unit. Removing it means removing erlang-base."
     },
@@ -1002,8 +1046,18 @@ defmodule OpsCenter.Release do
 
   defp resolve_hosts(:meili), do: class_hosts(~w(compute build_hosts)) -- role_hosts(:meili_disabled_hosts)
 
-  defp resolve_hosts(:epmd),
-    do: Enum.uniq(class_hosts(~w(build_hosts)) ++ role_hosts(:build_server_hosts) ++ class_hosts(~w(db_voters)))
+  defp resolve_hosts(:any), do: :any
+
+  # B-95: only the server NAMES are read; the endpoint config stays where it is.
+  defp resolve_hosts(:mariadb), do: OpsCenter.Infrastructure.MariaDBAdmin.host_names()
+
+  defp resolve_hosts(:redis), do: OpsCenter.Infrastructure.RedisAdmin.hosts() |> Map.keys() |> Enum.sort()
+
+  defp resolve_hosts({:capability, capability}) do
+    for %{name: name} = server <- Map.get(fleet_seed(), :servers, []),
+        capability in Map.get(server, :capabilities, []),
+        do: name
+  end
 
   # Host-scoped declarations resolved against the configured fleet; a
   # declaration whose selector names no host is skipped (an empty `hosts`
@@ -1012,10 +1066,18 @@ defmodule OpsCenter.Release do
     Enum.flat_map(@managed_services, fn decl ->
       case resolve_hosts(decl.hosts) do
         [] -> []
+        :any -> [%{decl | hosts: []}]
         hosts -> [%{decl | hosts: hosts}]
       end
     end)
   end
+
+  @doc """
+  Every unit name the seed can declare, whatever the fleet (B-95). For the
+  test that holds the roles under `infrastructure/roles` to the registry.
+  """
+  @spec declared_unit_names() :: [String.t()]
+  def declared_unit_names, do: Enum.map(@managed_services ++ @base_os_services, & &1.name)
 
   @doc """
   Seed the ManagedService registry (B-825).

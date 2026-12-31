@@ -255,6 +255,117 @@ defmodule OpsCenter.ManagedServiceSeedTest do
     assert row.liveness["max_success_age_seconds"] == 129_600
   end
 
+  describe "B-95: units installed by shipped roles are declared" do
+    defp with_env(key, value) do
+      prev = Application.fetch_env(:ops_center, key)
+      Application.put_env(:ops_center, key, value)
+
+      on_exit(fn ->
+        case prev do
+          {:ok, v} -> Application.put_env(:ops_center, key, v)
+          :error -> Application.delete_env(:ops_center, key)
+        end
+      end)
+    end
+
+    defp reseed do
+      :ok = OpsCenter.Release.seed_managed_services()
+      ManagedService.list!(authorize?: false)
+    end
+
+    test "the SQL and Redis units are declared on the hosts the control plane administers" do
+      with_env(:mariadb_hosts, %{
+        "compute-2" => %{"host" => "192.0.2.2", "port" => 3306},
+        "compute-1" => %{"host" => "192.0.2.1", "port" => 3306}
+      })
+
+      with_env(:redis_hosts, %{"compute-1" => %{"host" => "192.0.2.1", "port" => 6380}})
+
+      rows = reseed()
+
+      sql = by_name(rows, "mariadb.service")
+      assert sql.kind == :host_unit
+      assert sql.hosts == ~w(compute-1 compute-2)
+      assert sql.criticality == :high
+
+      redis = by_name(rows, "redis.service")
+      assert redis.kind == :host_unit
+      assert redis.hosts == ~w(compute-1)
+    end
+
+    test "no SQL or Redis row without configured hosts", %{rows: rows} do
+      # The role can be turned off; a row seeded anyway would report a unit
+      # that is down by design.
+      refute by_name(rows, "mariadb.service")
+      refute by_name(rows, "redis.service")
+    end
+
+    test "capability-scoped units follow the fleet declaration", %{rows: rows} do
+      # The fixture fleet declares neither capability.
+      refute by_name(rows, "mailpit.service")
+      refute by_name(rows, "redis-sentinel.service")
+
+      fleet = OpsCenter.FleetSeedFixture.config()
+
+      servers =
+        Enum.map(fleet.servers, fn
+          %{name: "compute-1"} = s ->
+            %{s | capabilities: ["mailpit", "redis_sentinel" | s.capabilities]}
+
+          %{name: "voter-1"} = s ->
+            %{s | capabilities: ["redis_sentinel" | s.capabilities]}
+
+          s ->
+            s
+        end)
+
+      Application.put_env(:ops_center, :fleet_seed, %{fleet | servers: servers})
+      rows = reseed()
+
+      mailpit = by_name(rows, "mailpit.service")
+      assert mailpit.kind == :host_unit
+      assert mailpit.hosts == ~w(compute-1)
+      assert mailpit.criticality == :low
+
+      assert by_name(rows, "redis-sentinel.service").hosts == ~w(compute-1 voter-1)
+    end
+
+    test "base-OS time sync and the distro epmd are declared on any host", %{rows: rows} do
+      # A default Debian install runs systemd-timesyncd where others run chrony.
+      for name <- ~w(systemd-timesyncd.service chrony.service) do
+        row = by_name(rows, name)
+        assert row, "#{name} must be declared"
+        assert row.kind == :ignored
+        assert row.hosts == []
+      end
+
+      # epmd comes with the distro Erlang the `common` role installs on every
+      # BEAM host, compute hosts included.
+      epmd = by_name(rows, "epmd.service")
+      assert epmd.kind == :ignored
+      assert epmd.hosts == []
+      assert epmd.liveness["reason"] =~ "distro"
+    end
+
+    test "every quadlet container a shipped role installs has a declaration" do
+      # Nothing else ties "a role installs a unit" to "a row exists": three
+      # roles shipped without one and raised undeclared_unit on every install.
+      declared = MapSet.new(OpsCenter.Release.declared_unit_names())
+
+      units =
+        "infrastructure/roles/*/templates/*.container.j2"
+        |> Path.wildcard()
+        |> Enum.map(&(Path.basename(&1, ".container.j2") <> ".service"))
+
+      assert units != [], "no quadlet templates found: the glob is wrong"
+
+      for unit <- units do
+        assert MapSet.member?(declared, unit),
+               "#{unit} is installed by a role but has no ManagedService declaration in OpsCenter.Release"
+      end
+    end
+  end
+
   test "with no fleet configured only host-agnostic rows are declared" do
     Application.delete_env(:ops_center, :fleet_seed)
 
