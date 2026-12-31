@@ -330,7 +330,7 @@ defmodule OpsCenter.Jobs.VendorArtifactCheck do
     %Finding{
       rule_module: VendorArtifactStale,
       scope_key: scope,
-      severity: :info,
+      severity: advisory_severity(artifact, advisories),
       message:
         "#{artifact.name} #{artifact.declared_version}: upstream publishes " <>
           "#{length(advisories)} advisory(ies) (worst: #{worst}) — " <>
@@ -364,6 +364,41 @@ defmodule OpsCenter.Jobs.VendorArtifactCheck do
   defp cleared_note([]), do: ""
 
   defp cleared_note(cleared), do: " (#{length(cleared)} more are fixed at or below our pin, or waived, and not counted)"
+
+  @doc """
+  The alert severity of an advisory finding (pure; B-101).
+
+  It used to be `:info` always, from the time the finding listed everything
+  upstream had published. What reaches a finding now is unpatched at the pin,
+  not waived, and either inside its parsed range or unparseable — so it
+  carries the advisory's rating, as `DependencyFreshnessCheck` (B-1432) and
+  `HostPackageScan` do. Severity drives display and ordering; the rule's tier
+  (`:notify`) decides paging, so a truthful rating wakes nobody.
+
+    * not in the execution path → `:info` (installed, no callers);
+    * worst CONFIRMED advisory (pin inside its range): critical → `:critical`,
+      low → `:info`, anything else or unrated → `:warning`;
+    * an unparseable range is undecided: at least `:warning`, never
+      `:critical` on its own.
+  """
+  @spec advisory_severity(map(), [map()]) :: :critical | :warning | :info
+  def advisory_severity(%{in_execution_path?: false}, _advisories), do: :info
+
+  def advisory_severity(artifact, advisories) do
+    {confirmed, undecided} = Enum.split_with(advisories, &(affects_pin?(artifact, &1) == :in))
+
+    rated =
+      case confirmed do
+        [] -> :info
+        _ -> confirmed |> worst_severity() |> alert_severity()
+      end
+
+    if undecided != [] and rated == :info, do: :warning, else: rated
+  end
+
+  defp alert_severity("critical"), do: :critical
+  defp alert_severity("low"), do: :info
+  defp alert_severity(_other), do: :warning
 
   @severity_order %{"critical" => 4, "high" => 3, "medium" => 2, "low" => 1}
 

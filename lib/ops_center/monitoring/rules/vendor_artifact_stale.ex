@@ -26,14 +26,19 @@ defmodule OpsCenter.Monitoring.Rules.VendorArtifactStale do
   with zero advisories. `python-pip` was the inverse (B-1482): current for its
   pocket, three USNs outstanding.
 
-  ## Severity reflects the execution path
+  ## Severity reflects the rating and the execution path
+
+  A currency finding is `:info`: a bump to schedule. An advisory finding carries
+  the rating of the worst advisory confirmed to affect the pin (B-101; see
+  `VendorArtifactCheck.advisory_severity/2`), because by the time it is raised
+  the patched, out-of-range and waived advisories are already gone.
 
   `VendorArtifacts` records `in_execution_path?`, and it changes what a finding
   means. Firecracker's `jailer` is affected by GHSA-36j2-f825-qvgc, but Fusebox
   invokes `firecracker` directly — 0 jailer processes on a compute host — so the
   vulnerable binary has no callers. Still reported, because it is installed and
-  a future change could start invoking it, but reported as what it is rather
-  than as a live exposure.
+  a future change could start invoking it, but as `:info` whatever its rating:
+  what it is, rather than a live exposure.
 
   ## Notify, and it will stay lit
 
