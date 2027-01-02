@@ -78,8 +78,7 @@ defmodule OpsCenter.Security.VendorArtifactsTest do
     @copies [
       {"roles/build_container/files/init-extra.sh", ~r/BUILD_ERLANG_VERSION:=([^}"]+)\}/,
        ~r/BUILD_ELIXIR_VERSION:=([^}"]+)\}/},
-      {"playbooks/provision-build-vm.yml", ~r/BUILD_ERLANG_VERSION:-([^}"]+)\}/,
-       ~r/BUILD_ELIXIR_VERSION:-([^}"]+)\}/},
+      {"playbooks/provision-build-vm.yml", ~r/BUILD_ERLANG_VERSION:-([^}"]+)\}/, ~r/BUILD_ELIXIR_VERSION:-([^}"]+)\}/},
       {"playbooks/refresh-build-agent-env.yml", ~r/build_erlang_version:\s*"([^"]+)"/,
        ~r/build_elixir_version:\s*"([^"]+)"/},
       {"playbooks/update-build-agent-env.yml", ~r/build_erlang_version:\s*"([^"]+)"/,
@@ -92,8 +91,11 @@ defmodule OpsCenter.Security.VendorArtifactsTest do
       for {file, erlang_re, elixir_re} <- @copies do
         body = File.read!(Path.join(@infra, file))
 
-        for {var, re} <- [{"build_erlang_version", erlang_re}, {"build_elixir_version", elixir_re}] do
-          found = Regex.scan(re, body, capture: :all_but_first) |> List.flatten() |> Enum.uniq()
+        for {var, re} <- [
+              {"build_erlang_version", erlang_re},
+              {"build_elixir_version", elixir_re}
+            ] do
+          found = re |> Regex.scan(body, capture: :all_but_first) |> List.flatten() |> Enum.uniq()
 
           assert found == [pins[var]],
                  "#{file}: #{var} is #{inspect(found)}, the role default is #{pins[var]}. " <>
