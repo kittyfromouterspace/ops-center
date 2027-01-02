@@ -23,7 +23,7 @@ postgresql_work_mem: "32MB"
 postgresql_maintenance_work_mem: "512MB"
 
 elixir_version: "1.20.5"
-erlang_version: "29.1.2"
+erlang_version: "29.2"
 node_version: "22"
 
 admin_ssh_keys: []

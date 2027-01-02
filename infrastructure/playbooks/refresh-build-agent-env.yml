@@ -27,7 +27,7 @@
       server2: "10.80.2.1"
     # Toolchain versions — must match roles/build_container/defaults/main.yml
     # and build_agent/lib/build_agent/build_pipeline.ex.
-    build_erlang_version: "28.5.0.8"
+    build_erlang_version: "28.5.0.11"
     build_elixir_version: "1.20.5-otp-28"
     build_nodejs_version: "22.23.2"
   pre_tasks:

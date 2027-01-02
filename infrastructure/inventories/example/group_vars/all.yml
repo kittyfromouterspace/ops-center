@@ -194,7 +194,7 @@ dns_resolvers:
   - "1.1.1.1"
   - "9.9.9.9"
 elixir_version: "1.20.5"
-erlang_version: "29.1.2"
+erlang_version: "29.2"
 node_version: "22"
 
 # Optional operator workstation on the WireGuard mesh.

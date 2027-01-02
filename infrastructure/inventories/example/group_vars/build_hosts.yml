@@ -15,7 +15,7 @@ victorialogs_syslog_listen: "{{ wireguard_ip }}:5140"
 server_id: "{{ inventory_hostname_short }}"
 subnet: "10.80.{{ server_id.split('.')[3] }}.0/24"
 elixir_version: "1.20.5"
-erlang_version: "29.1.2"
+erlang_version: "29.2"
 node_version: "22"
 
 fusebox_cookie: "{{ vault_fusebox_mgmt_cookie }}"

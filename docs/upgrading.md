@@ -44,6 +44,28 @@ No database migrations. The Elixir libraries stay at v1.1.0.
   It needs a builder from v1.1.10 or later: an older builder ignores
   `verify_tag`, and the channel refuses its builds as unverified.
 
+## Next release
+
+**Patched OTP releases (B-91).** Core and the builder are now built with OTP
+29.2, the host agent with OTP 28.5.0.11, and the build default moves from
+28.5.0.8 to 28.5.0.11. This closes the OTP advisories published up to
+2026-12-31, among them a TLS 1.2 client flaw that affected the host agent's
+calls to the control plane. No database migration and no configuration
+change.
+
+- The first build of each platform project after the upgrade installs the new
+  OTP on the build VM. Where no precompiled build exists this is a compile of
+  about ten minutes, once per OTP release.
+- Run `playbooks/update-build-agent-env.yml` after the upgrade so an existing
+  build VM's default follows. A project with its own `.tool-versions` is built
+  with that version either way; move your own projects to a patched release
+  too.
+- The vendor check reads the declared build default, not what a release was
+  built with. Its erlang advisory alert clears with this upgrade whether or
+  not the playbook has run.
+- `playbooks/bootstrap-builder.yml` now pulls the toolchain image for OTP
+  29.2 on the same Alpine release as before.
+
 ## v1.1.48
 
 Upgrade core, ops-center-host and ops-center-builder together (the release

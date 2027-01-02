@@ -55,7 +55,7 @@
           server1: "10.80.1.1"
           server2: "10.80.2.1"
         fusebox_cookie: "{{ vault_fusebox_mgmt_cookie }}"
-        build_erlang_version: "28.5.0.8"
+        build_erlang_version: "28.5.0.11"
         build_elixir_version: "1.20.5-otp-28"
         build_nodejs_version: "22.23.2"
 

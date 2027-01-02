@@ -186,7 +186,7 @@ defmodule OpsCenter.Security.VendorArtifacts do
     },
     %{
       name: "erlang",
-      declared_version: "28.5.0.8",
+      declared_version: "28.5.0.11",
       ansible_var: "build_erlang_version",
       upstream: {:github_releases, "erlang/otp"},
       advisories: {:github_advisories, "erlang/otp"},
