@@ -127,7 +127,7 @@ fi
 # Defaults match build_agent/lib/build_agent/build_pipeline.ex's
 # @asdf_*_version module attributes — Ansible's build_container env
 # file overrides them at runtime if needed.
-: "${BUILD_ERLANG_VERSION:=28.5.0.8}"
+: "${BUILD_ERLANG_VERSION:=28.5.0.11}"
 : "${BUILD_ELIXIR_VERSION:=1.20.5-otp-28}"
 : "${BUILD_NODEJS_VERSION:=22}"
 

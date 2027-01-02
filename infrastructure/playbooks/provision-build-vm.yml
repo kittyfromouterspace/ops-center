@@ -147,7 +147,7 @@
                 -o UserKnownHostsFile=/dev/null -o LogLevel=ERROR \
                 root@{{ vm_ip }} 'set -a; . /etc/app.env 2>/dev/null; set +a;
                   /usr/local/sbin/setup-toolchain.sh \
-                    "${BUILD_ERLANG_VERSION:-28.5.0.8}" \
+                    "${BUILD_ERLANG_VERSION:-28.5.0.11}" \
                     "${BUILD_ELIXIR_VERSION:-1.20.5-otp-28}" \
                     "${BUILD_NODEJS_VERSION:-22.23.2}"'
           async: 2400

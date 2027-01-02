@@ -156,7 +156,7 @@ ansible-playbook playbooks/deploy-zfs.yml --limit <host>
 #    then umount both.
 #    Also write /build/.tool-versions on the sidecar (the cache root) with the
 #    versions pinned in build_agent's build_pipeline.ex:
-#      erlang 28.5.0.8
+#      erlang 28.5.0.11
 #      elixir 1.20.5-otp-28
 #    cache_heal runs `rebar3 version` from /build; rebar3 is an escript, and
 #    without a version file asdf exits 126 ("No version is set for command

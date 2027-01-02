@@ -21,7 +21,7 @@
   gather_facts: false
   vars:
     # Must match the Alpine, OpenSSL and libc of the runtime-base image.
-    builder_toolchain_image: docker.io/hexpm/elixir:1.20.5-erlang-29.1.2-alpine-3.21.9
+    builder_toolchain_image: docker.io/hexpm/elixir:1.20.5-erlang-29.2-alpine-3.21.9
     builder_base_size_mb: 8192
     builder_work_dir: /var/lib/firecracker/builder-bootstrap
     builder_out: "{{ builder_work_dir }}/out-{{ ops_center_release_ref }}"

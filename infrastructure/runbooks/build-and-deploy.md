@@ -161,7 +161,7 @@ fusebox-ctl ssh build-agent "
   export MIX_ENV=prod
 
   # If .tool-versions doesn't match build VM, override:
-  # echo 'erlang 28.5.0.8' > .tool-versions
+  # echo 'erlang 28.5.0.11' > .tool-versions
   # echo 'elixir 1.20.5-otp-28' >> .tool-versions
   # echo 'nodejs 22.14.0' >> .tool-versions
 

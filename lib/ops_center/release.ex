@@ -383,7 +383,7 @@ defmodule OpsCenter.Release do
     "ASDF_DIR" => "/root/.asdf",
     "HEX_HOME" => "/build/.hex",
     "MIX_HOME" => "/build/.mix",
-    "BUILD_ERLANG_VERSION" => "28.5.0.8",
+    "BUILD_ERLANG_VERSION" => "28.5.0.11",
     "BUILD_ELIXIR_VERSION" => "1.20.5-otp-28",
     "BUILD_NODEJS_VERSION" => "22.23.2",
     "RELEASE_DISTRIBUTION" => "name"

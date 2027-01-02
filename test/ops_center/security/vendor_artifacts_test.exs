@@ -68,6 +68,49 @@ defmodule OpsCenter.Security.VendorArtifactsTest do
     end
   end
 
+  describe "every copy of the build toolchain default agrees (B-91)" do
+    # The build default is written in more places than the role default and
+    # the manifest: the build agent's env in `Release`, the guest's first-boot
+    # script, and three playbooks. A bump that misses one leaves a build VM
+    # installing the old toolchain while the vendor check reports the new one.
+    @infra Path.expand("../../../infrastructure", __DIR__)
+
+    @copies [
+      {"roles/build_container/files/init-extra.sh", ~r/BUILD_ERLANG_VERSION:=([^}"]+)\}/,
+       ~r/BUILD_ELIXIR_VERSION:=([^}"]+)\}/},
+      {"playbooks/provision-build-vm.yml", ~r/BUILD_ERLANG_VERSION:-([^}"]+)\}/,
+       ~r/BUILD_ELIXIR_VERSION:-([^}"]+)\}/},
+      {"playbooks/refresh-build-agent-env.yml", ~r/build_erlang_version:\s*"([^"]+)"/,
+       ~r/build_elixir_version:\s*"([^"]+)"/},
+      {"playbooks/update-build-agent-env.yml", ~r/build_erlang_version:\s*"([^"]+)"/,
+       ~r/build_elixir_version:\s*"([^"]+)"/}
+    ]
+
+    test "the playbooks and the first-boot script carry the role default" do
+      pins = ansible_pins()
+
+      for {file, erlang_re, elixir_re} <- @copies do
+        body = File.read!(Path.join(@infra, file))
+
+        for {var, re} <- [{"build_erlang_version", erlang_re}, {"build_elixir_version", elixir_re}] do
+          found = Regex.scan(re, body, capture: :all_but_first) |> List.flatten() |> Enum.uniq()
+
+          assert found == [pins[var]],
+                 "#{file}: #{var} is #{inspect(found)}, the role default is #{pins[var]}. " <>
+                   "Bump every copy together."
+        end
+      end
+    end
+
+    test "the build agent's env carries the role default" do
+      pins = ansible_pins()
+      config = OpsCenter.Release.build_agent_config()
+
+      assert config["BUILD_ERLANG_VERSION"] == pins["build_erlang_version"]
+      assert config["BUILD_ELIXIR_VERSION"] == pins["build_elixir_version"]
+    end
+  end
+
   describe "manifest shape" do
     test "names are unique" do
       names = Enum.map(VendorArtifacts.all(), & &1.name)
